@@ -11,6 +11,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
 pub mod aaf_omf;
+pub mod anchor;
 pub mod autosave;
 pub mod captions;
 pub mod clip_ops;
@@ -40,6 +41,7 @@ mod palette;
 pub mod panels;
 pub mod paste_media;
 pub mod perf;
+mod premiere;
 pub mod presets;
 pub mod previews;
 pub mod prfpset;
@@ -1425,6 +1427,8 @@ const MAX_SUBCLIP_CHAIN: usize = 16;
 #[cfg(test)]
 mod aaf_omf_tests;
 #[cfg(test)]
+mod anchor_tests;
+#[cfg(test)]
 mod animated_image_tests;
 #[cfg(test)]
 mod audio_effects_tests;
@@ -1562,6 +1566,9 @@ mod source_placement_tests;
 mod frame_export_tests;
 #[cfg(test)]
 mod wasm_clock_tests;
+
+#[cfg(test)]
+mod premiere_tests;
 
 #[cfg(all(test, unix))]
 mod private_temp_dir_tests {

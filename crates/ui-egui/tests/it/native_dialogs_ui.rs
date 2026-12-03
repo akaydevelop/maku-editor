@@ -180,7 +180,7 @@ fn export_location_browse_works_with_the_runner_and_with_synchronous_pickers() {
 }
 
 /// An empty folder for one test in Cargo's temporary folder.
-fn fresh_dir(name: &str) -> PathBuf {
+pub(crate) fn fresh_dir(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("native-dialogs").join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -189,6 +189,72 @@ fn fresh_dir(name: &str) -> PathBuf {
 
 fn s(p: &std::path::Path) -> String {
     p.to_string_lossy().into_owned()
+}
+
+/// A Premiere project in `dir` whose one media file is missing: it imports, with warnings.
+pub(crate) fn premiere_project(dir: &std::path::Path) -> PathBuf {
+    let xml = format!(
+        r#"<PremiereData><Sequence ObjectUID="s"><Name>Sequence 01</Name><TrackGroups><TrackGroup><Second ObjectRef="1"/></TrackGroup></TrackGroups></Sequence><VideoTrackGroup ObjectID="1"><TrackGroup><FrameRate>8467191533</FrameRate><Tracks><Track ObjectURef="t"/></Tracks></TrackGroup></VideoTrackGroup><VideoClipTrack ObjectUID="t"><ClipTrack><Track><Index>0</Index></Track><ClipItems><TrackItems><TrackItem ObjectRef="2"/></TrackItems></ClipItems></ClipTrack></VideoClipTrack><VideoClipTrackItem ObjectID="2"><ClipTrackItem><TrackItem><Start>0</Start><End>254016000000</End></TrackItem><SubClip ObjectRef="3"/></ClipTrackItem></VideoClipTrackItem><SubClip ObjectID="3"><Name>missing.png</Name></SubClip><Media><Title>missing.png</Title><FilePath>{}</FilePath></Media></PremiereData>"#,
+        dir.join("missing.png").display()
+    );
+    let path = dir.join("warnings.prproj");
+    std::fs::write(&path, xml).unwrap();
+    path
+}
+
+/// File ▸ Import of a Premiere project says in the status line how many warnings its import
+/// reported, and the first, whether the dialog answers at once or later (a dialog answered later
+/// drops the command's result).
+#[test]
+fn a_premiere_import_shows_its_warnings_in_the_status_line() {
+    let dir = fresh_dir("premiere-warnings");
+    let project = s(&premiere_project(&dir));
+    // at once (mod: a project import runs on a worker behind the loading screen, and the status
+    // line sums up its report when it is done)
+    let mut d = Driver::new(false);
+    let picked = project.clone();
+    d.app().hooks.pick_files = Some(Box::new(move |_| vec![picked.clone()]));
+    d.app().ui.status.clear();
+    let result = d.ok("ui.menu.invoke", json!({"id": "file.import"}));
+    assert_eq!(result, json!({"background": true}));
+    d.frames(2);
+    let expected = d.app().ui.status.clone();
+    assert!(expected.starts_with("Imported with ") && expected.contains(" warning(s): "), "{expected}");
+    // later: the same project again, through the host's runner
+    let mut d = Driver::new(true);
+    d.app().ui.status.clear();
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.import"})), json!({"dialog": "open"}));
+    let (_, answer) = d.asked();
+    answer.send(vec![project]).unwrap();
+    d.frames(2);
+    assert!(!d.app().native_dialog_open());
+    assert_eq!(d.app().ui.status, expected);
+    // and the status bar shows it
+    let shown = d.ok("ui.elements", json!({"prefix": "status.text"}));
+    let label = shown.as_array().and_then(|elements| elements.iter().find(|e| e["id"] == "status.text")).map(|e| e["label"].clone());
+    assert_eq!(label, Some(json!(expected)), "{shown}");
+}
+
+/// File ▸ Import From ▸ Premiere Pro Project… opens a `.prproj` file picker and imports the project.
+#[test]
+fn import_from_premiere_menu_opens_prproj_picker_and_imports() {
+    let dir = fresh_dir("premiere-menu-import");
+    let project = s(&premiere_project(&dir));
+    let mut d = Driver::new(true);
+    let items = filmcraft_ui_egui::menus::menu_items(d.app());
+    assert!(
+        items.iter().any(|it| it.id == "premiere.import" && it.label == "Premiere Pro Project…" && it.path == ["File", "Import From"]),
+        "premiere.import should appear under File ▸ Import From"
+    );
+    d.app().ui.status.clear();
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "premiere.import"})), json!({"dialog": "open"}));
+    let (dialog, answer) = d.asked();
+    assert!(matches!(dialog, FileDialog::OpenFile { ref exts, .. } if exts == &["prproj"]), "{dialog:?}");
+    answer.send(vec![project]).unwrap();
+    d.frames(2);
+    assert!(!d.app().native_dialog_open());
+    assert!(d.app().ui.status.starts_with("Imported with "), "status was: {}", d.app().ui.status);
+    assert!(d.app().session.state.active_sequence.is_some());
 }
 
 /// #1644: GTK's file chooser saves the name as typed. Save As adds `.fcproj` when the name has no

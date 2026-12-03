@@ -274,6 +274,8 @@ fn build_effects() -> Vec<EffectDef> {
                 ang("rotation", "Rotation", 0.0),
                 pt("anchor", "Anchor Point", f64::NAN, f64::NAN),
                 fs("anti_flicker", "Anti-flicker Filter", 0.0, (0.0, 1.0), (0.0, 1.0), "", 2),
+                b("motion_blur", "Motion Blur", false),
+                f("shutter_angle", "Shutter Angle", 180.0, 0.0, 360.0, ""),
             ],
             intrinsic: true,
             accelerated: true,

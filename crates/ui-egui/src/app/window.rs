@@ -77,6 +77,10 @@ impl FilmcraftApp {
     }
 
     pub fn show_panel(&mut self, p: PanelKind) {
+        // Mod: Home has no dock; a panel asked for from there shows in Edit
+        if self.ui.mode == crate::state::Mode::Import {
+            self.ui.mode = crate::state::Mode::Edit;
+        }
         // closed while floating: it floats again where it was (#1985); taken before the Timeline's
         // own restore below docks it
         let open = self.ui.dock.contains(&p);
@@ -94,6 +98,20 @@ impl FilmcraftApp {
                     .into_iter()
                     .find(|k| self.ui.dock.contains(k))
                     .unwrap_or(PanelKind::Program),
+                PanelKind::Assets => [PanelKind::Project, PanelKind::MediaBrowser, PanelKind::Libraries]
+                    .into_iter()
+                    .find(|k| self.ui.dock.contains(k))
+                    .unwrap_or(PanelKind::Program),
+                PanelKind::AnchorPoint | PanelKind::Cutflow | PanelKind::DownFlow | PanelKind::CurveEditor => {
+                    [PanelKind::EffectControls, PanelKind::Effects, PanelKind::Project]
+                        .into_iter()
+                        .find(|k| self.ui.dock.contains(k))
+                        .unwrap_or(PanelKind::Program)
+                }
+                // CEP extension panels dock cleanly beside Properties / Effects / Project (never covering Program/Timeline)
+                PanelKind::Extension(_) => {
+                    [PanelKind::Properties, PanelKind::Effects, PanelKind::Project].into_iter().find(|k| self.ui.dock.contains(k)).unwrap_or(PanelKind::Program)
+                }
                 PanelKind::LumetriColor | PanelKind::EssentialGraphics | PanelKind::EssentialSound | PanelKind::Properties => PanelKind::Program,
                 PanelKind::Source
                 | PanelKind::EffectControls

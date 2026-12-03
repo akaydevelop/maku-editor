@@ -13,8 +13,8 @@ use craft_behavior::dock::{Action, Layout, Node, Permissions, Workspace};
 use craft_host::target::WindowKind;
 use craft_ui::contract::{Bind, BodyCx, Tracked};
 use craft_ui::docking::{
-    DividerKind, DockCommands, DockConfig, DockEvent, DockPanels, DockScene, DockSizes, DockSource, DockTo, DragUnit, FloatSpace, PanelSpec, PanelSpecs,
-    SourceKind, actions, move_actions,
+    DividerKind, DockCommands, DockConfig, DockEvent, DockPanels, DockScene, DockSizes, DockSource, DockTo, DragUnit, FloatSpace, GroupAt, PanelSpec,
+    PanelSpecs, SourceKind, actions, move_actions,
 };
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::windows::ResizeEdge;
@@ -39,6 +39,63 @@ fn sources_id() -> egui::Id {
 /// The app's focused panel at the end of the last dock pass.
 fn app_focus_id() -> egui::Id {
     egui::Id::unique("filmcraft-dock-app-focus")
+}
+
+/// Whether a dock panel/tab/window-grip drag was active in the last dock pass (used to hide
+/// embedded native CEP panels while drop-zone overlays are painted).
+fn dock_dragging_id() -> egui::Id {
+    egui::Id::unique("filmcraft-dock-dragging")
+}
+
+/// Where each docked CEP extension body was drawn this pass, measured in the window that drew it.
+fn ext_bodies_id() -> egui::Id {
+    egui::Id::unique("filmcraft-dock-extension-bodies")
+}
+
+/// A docked CEP extension's body: its rect in FilmCraft's main-window client points (a floating
+/// panel in its own OS window is offset by where that window sits), and the rects of that
+/// window's popups, menus and windows drawn over it, relative to the body's top-left corner.
+#[derive(Clone, Debug)]
+struct ExtBody {
+    slot: u32,
+    rect: Rect,
+    occlusions: Vec<Rect>,
+}
+
+/// Records the body of extension panel `slot` drawn at `rect` on `layer`, with the layers of its
+/// own window above it. Runs in the window's own pass, where `ctx.memory` holds that window's
+/// areas: a menu opened in a floating panel's OS window is only known there.
+fn record_extension_body(ctx: &egui::Context, slot: u32, rect: Rect, layer: egui::LayerId) {
+    let mut occlusions = Vec::new();
+    ctx.memory(|m| {
+        let layers: Vec<egui::LayerId> = m.layer_ids().collect();
+        let mine = layers.iter().position(|l| *l == layer);
+        for (i, other) in layers.iter().enumerate() {
+            if mine.is_some_and(|r| i <= r) || !m.areas().is_visible(other) {
+                continue;
+            }
+            if let Some(area) = m.area_rect(other.id) {
+                let inter = area.intersect(rect);
+                if inter.width() > 0.5 && inter.height() > 0.5 {
+                    occlusions.push(inter.translate(-rect.min.to_vec2()));
+                }
+            }
+        }
+    });
+    // a floating panel's own OS window: move its rect into main-window client points
+    let viewport = ctx.viewport_id();
+    let offset = if viewport == egui::ViewportId::ROOT {
+        egui::Vec2::ZERO
+    } else {
+        let here = ctx.input(|i| i.viewport().inner_rect);
+        let root = ctx.input_for(egui::ViewportId::ROOT, |i| i.viewport().inner_rect);
+        match (here, root) {
+            (Some(h), Some(r)) => h.min - r.min,
+            _ => return,
+        }
+    };
+    let body = ExtBody { slot, rect: rect.translate(offset), occlusions };
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<ExtBody>>(ext_bodies_id()).push(body));
 }
 
 /// The panel of the group that held key focus in the last pass, as the dock area reported it.
@@ -99,10 +156,17 @@ const PANEL_COMMANDS: [&str; 9] = [
 #[derive(Clone, Debug, Default, PartialEq, craft_ui::contract::PlainData)]
 pub(crate) struct FilmSpecs {
     timeline_title: Option<String>,
+    extension_titles: std::collections::BTreeMap<u32, String>,
 }
 
 impl PanelSpecs<PanelKind> for FilmSpecs {
     fn spec(&self, panel: &PanelKind) -> PanelSpec {
+        if let PanelKind::Extension(slot) = panel {
+            let title = self.extension_titles.get(slot).cloned().unwrap_or_else(|| crate::i18n::t("Extension").to_string());
+            // Keep CEP panels anchored to FilmCraft's main HWND (both docked and in-window floated)
+            // so the embedded Chromium window tracks client coordinates cleanly.
+            return PanelSpec::new(title).window_kind(WindowKind::Tool).allow_native(false);
+        }
         let title = match (panel, &self.timeline_title) {
             (PanelKind::Timeline, Some(title)) => title.clone(),
             _ => crate::i18n::t(panel.title()).to_string(),
@@ -407,6 +471,33 @@ impl FilmcraftApp {
         if self.dock_specs.timeline_title != timeline_title {
             self.dock_specs.edit(|specs| specs.timeline_title = timeline_title);
         }
+        // Keep CEP extension tab titles in sync with the running CEP host and drain reverse events.
+        if let Some(host) = &self.extensions {
+            let titles = host.titles_by_slot();
+            if self.dock_specs.extension_titles != titles {
+                self.dock_specs.edit(|specs| specs.extension_titles = titles);
+            }
+            let events = host.take_events();
+            for ev in events {
+                match ev {
+                    crate::extensions::ExtensionEvent::Focus(id) => {
+                        let p = PanelKind::extension(&id);
+                        if self.ui.dock.contains(&p) {
+                            self.ui.focused = p;
+                        }
+                    }
+                    crate::extensions::ExtensionEvent::Close(id) => {
+                        let p = PanelKind::extension(&id);
+                        if self.ui.dock.contains(&p) {
+                            let _ = self.apply_dock(Action::close(p));
+                        }
+                    }
+                    crate::extensions::ExtensionEvent::Open(id) => {
+                        let _ = self.open_extension_panel(&id);
+                    }
+                }
+            }
+        }
         self.sync_live();
         // The app moved its panel focus itself since the last pass (Source after `source.open`, a
         // panel a shortcut or menu focused) while key focus is in another panel's group: that key
@@ -454,6 +545,7 @@ impl FilmcraftApp {
             menu: None,
             seq_menu_viewport: egui::ViewportId::ROOT,
             bodies: Vec::new(),
+            group_frames: Vec::new(),
             menu_windows: Vec::new(),
             pressed: None,
             blocked,
@@ -466,10 +558,17 @@ impl FilmcraftApp {
             area = area.focus(panel);
         }
         let output = area.show(&mut child);
-        let FilmPanels { seq_actions, mut menu, seq_menu_viewport, bodies, pressed, .. } = panels;
+        let FilmPanels { seq_actions, mut menu, seq_menu_viewport, bodies, group_frames, pressed, .. } = panels;
         self.dock_specs = specs;
         ctx.data_mut(|data| data.insert_temp(bodies_id(), bodies));
         self.dock_windows = output.windows;
+        let dragged = ctx.dragged_id();
+        let dock_dragging = dragged.is_some()
+            && output
+                .sources
+                .iter()
+                .any(|s| Some(s.id) == dragged && matches!(s.kind, SourceKind::Tab(_) | SourceKind::GroupBar(_) | SourceKind::WindowGrip(_)));
+        ctx.data_mut(|data| data.insert_temp(dock_dragging_id(), dock_dragging));
         self.register_dock_sources(&ctx, &output.sources);
         if output.float_space.is_some() {
             self.dock_float_space = output.float_space;
@@ -486,6 +585,7 @@ impl FilmcraftApp {
                 self.raise_program_for_timeline();
             }
         }
+        self.paint_group_marks(&ctx, &child, &output.sources, &group_frames);
         // The fallback delivers a drop once. Keep it until root input drains it, even if
         // another layout pass publishes an empty output before the next root frame.
         self.window_files.extend(output.window_files);
@@ -568,6 +668,148 @@ impl FilmcraftApp {
         panels::panel_menu_popup(self, ui);
     }
 
+    /// Opens a CEP extension by id: dockable `Panel` / `Dashboard` extensions open directly inside
+    /// FilmCraft's dock (`PanelKind::Extension`), while `ModalDialog` / `Modeless` dialogs open as
+    /// owned floating windows.
+    pub fn open_extension_panel(&mut self, id: &str) -> Result<Value, String> {
+        let info = {
+            let host = self.extensions.as_ref().ok_or("the CEP extension host is not running")?;
+            host.panel_by_id(id)
+        };
+        if let Some(panel) = &info
+            && !panel.dockable
+        {
+            let host = self.extensions.as_ref().ok_or("the CEP extension host is not running")?;
+            return host.open(id);
+        }
+        let kind = PanelKind::extension(id);
+        if let Some(panel) = &info {
+            let slot = PanelKind::extension_slot(&panel.id);
+            if self.dock_specs.extension_titles.get(&slot).map(String::as_str) != Some(panel.name.as_str()) {
+                self.dock_specs.edit(|specs| {
+                    specs.extension_titles.insert(slot, panel.name.clone());
+                });
+            }
+        }
+        if let Some(host) = &self.extensions
+            && host.is_popped_out(id)
+        {
+            host.set_popped_out(id, false);
+        }
+        self.ui.mode = crate::state::Mode::Edit;
+        self.show_panel(kind);
+        self.sync_live();
+        Ok(json!({"id": id, "docked": true}))
+    }
+
+    /// The underline under each visible group's active tab (accent on the focused group) and the
+    /// focus outline around the focused group, painted over the dock after `area.show`.
+    fn paint_group_marks(
+        &self,
+        ctx: &egui::Context,
+        child: &egui::Ui,
+        sources: &[DockSource<PanelKind>],
+        group_frames: &[(PanelKind, Rect, egui::LayerId, egui::ViewportId)],
+    ) {
+        let t = self.tokens;
+        // Indicate the active/open tab of every visible panel group with a bottom underline
+        // (accent color on the focused group, active tab ink on unfocused groups).
+        for source in sources {
+            if let SourceKind::Tab(panel) = source.kind
+                && let Some(&(_, frame, layer, _)) = group_frames.iter().find(|(active, _, _, vp)| *active == panel && *vp == egui::ViewportId::ROOT)
+            {
+                let tab = source.rect;
+                let pad = 6.0_f32.min(tab.width() * 0.25);
+                let x0 = tab.left() + pad;
+                let x1 = tab.right() - pad;
+                if x1 > x0 {
+                    let clip = if layer == child.layer_id() { child.clip_rect().intersect(frame) } else { frame };
+                    let y = tab.bottom() - 1.5;
+                    let col = if panel == self.ui.focused { t.accent } else { t.tab_text_active.gamma_multiply(0.75) };
+                    ctx.layer_painter(layer).with_clip_rect(clip).line_segment([egui::pos2(x0, y), egui::pos2(x1, y)], Stroke::new(2.0, col));
+                }
+            }
+        }
+        // Painted after `area.show` so the focus outline frames the whole panel group (header and
+        // body, flush with the dock's outer border) and neither child backgrounds nor the dock's
+        // grey frame stroke can cover it (#1075).
+        if let Some(&(_, frame, layer, _)) = group_frames.iter().find(|(panel, _, _, vp)| *panel == self.ui.focused && *vp == egui::ViewportId::ROOT) {
+            let clip = if layer == child.layer_id() { child.clip_rect() } else { frame };
+            ctx.layer_painter(layer).with_clip_rect(clip).rect_stroke(frame, 0.0, Stroke::new(1.0, t.focus), StrokeKind::Inside);
+        }
+    }
+
+    /// Syncs every docked CEP extension panel's physical client rect, visibility, and egui
+    /// occlusion clip regions to `cep-host` once per frame (deduplicated; zero traffic while idle).
+    pub(crate) fn sync_extensions(&mut self, ctx: &egui::Context) {
+        let Some(host) = &self.extensions else { return };
+        let open_slots: Vec<u32> = self
+            .ui
+            .dock
+            .panels()
+            .into_iter()
+            .filter_map(|p| match *p {
+                PanelKind::Extension(slot) => Some(slot),
+                _ => None,
+            })
+            .collect();
+        let in_edit = self.ui.mode == crate::state::Mode::Edit && !self.ui.fullscreen_program;
+        let dock_dragging = ctx.data(|d| d.get_temp::<bool>(dock_dragging_id())).unwrap_or(false);
+        let hide_all = !in_edit || self.modal_open(ctx) || dock_dragging;
+        // taken, so a pass that draws no dock (Import / Export mode) finds none
+        let bodies = ctx.data_mut(|d| d.remove_temp::<Vec<ExtBody>>(ext_bodies_id())).unwrap_or_default();
+        let ppp = ctx.pixels_per_point().max(0.5);
+
+        let mut open_ids = Vec::with_capacity(open_slots.len());
+        let mut panels = Vec::with_capacity(open_slots.len());
+        let mut any_visible = false;
+
+        for slot in open_slots {
+            let Some(ext) = host.panel_by_slot(slot) else { continue };
+            open_ids.push(ext.id.clone());
+            if host.is_popped_out(&ext.id) {
+                continue;
+            }
+            let body = (!hide_all).then(|| bodies.iter().find(|b| b.slot == slot)).flatten();
+            if let Some(body) = body
+                && body.rect.width() > 6.0
+                && body.rect.height() > 6.0
+            {
+                let rect = body.rect;
+                // Leave a 1 pt inset on left/right/bottom so FilmCraft's crisp focus border stays visible.
+                let inset = Rect::from_min_max(
+                    egui::pos2(rect.min.x + 1.0, rect.min.y),
+                    egui::pos2((rect.max.x - 1.0).max(rect.min.x + 2.0), (rect.max.y - 1.0).max(rect.min.y + 2.0)),
+                );
+                let x = (inset.min.x * ppp).round() as i32;
+                let y = (inset.min.y * ppp).round() as i32;
+                let w = (inset.width() * ppp).round().max(1.0) as i32;
+                let h = (inset.height() * ppp).round().max(1.0) as i32;
+                let shift = inset.min - rect.min;
+                let occlusions = body
+                    .occlusions
+                    .iter()
+                    .filter_map(|o| {
+                        let o = o.translate(-shift);
+                        let ox0 = (o.min.x * ppp).floor().max(0.0) as i32;
+                        let oy0 = (o.min.y * ppp).floor().max(0.0) as i32;
+                        let ox1 = (o.max.x * ppp).ceil().min(w as f32) as i32;
+                        let oy1 = (o.max.y * ppp).ceil().min(h as f32) as i32;
+                        (ox1 > ox0 && oy1 > oy0).then_some([ox0, oy0, ox1, oy1])
+                    })
+                    .collect();
+                any_visible = true;
+                panels.push(crate::extensions::DockedPanelLayout { id: ext.id, visible: true, x, y, w, h, occlusions });
+            } else {
+                panels.push(crate::extensions::DockedPanelLayout { id: ext.id, visible: false, x: 0, y: 0, w: 0, h: 0, occlusions: Vec::new() });
+            }
+        }
+        // Any click landing on FilmCraft's own UI while a docked CEP panel is visible returns Win32
+        // keyboard focus to FilmCraft so Spacebar / J-K-L / Ctrl+Z work immediately.
+        let focus_owner = any_visible && ctx.input(|i| i.pointer.any_pressed());
+        host.sync_dock(crate::extensions::DockSyncState { panels, open_ids }, focus_owner);
+    }
+
     /// Automation ids for the dock area's gesture sources: `panel.tab.<Panel>`, `panel.drag.<Panel>`
     /// (the group's drag bar), `panel.float.<n>.move` and `.resize` (`.resize.<Edge>` for the other
     /// grips), `dock.gutter.<path>` (`a`/`b` per split level), and next's column dividers as
@@ -646,6 +888,8 @@ struct FilmPanels<'a> {
     /// The viewport of the Timeline header whose sequence tab menu was opened this pass.
     seq_menu_viewport: egui::ViewportId,
     bodies: Vec<(PanelKind, Rect, egui::LayerId)>,
+    /// Outer frame rect of each shown panel group (header + body), for the active-panel focus outline.
+    group_frames: Vec<(PanelKind, Rect, egui::LayerId, egui::ViewportId)>,
     /// The floating OS windows whose ≡ menu was drawn this pass.
     menu_windows: Vec<egui::ViewportId>,
     /// The panel whose body a pointer press landed in this pass.
@@ -682,6 +926,9 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         ui.painter().rect_filled(rect.union(cx.rect), 0.0, t.panel_bg);
         self.block_native(ui);
         self.bodies.push((*panel, rect, ui.layer_id()));
+        if let PanelKind::Extension(slot) = *panel {
+            record_extension_body(ui.ctx(), slot, rect, ui.layer_id());
+        }
         // A panel in its own OS window draws in that window's coordinates: its automation
         // elements carry the window so they are not matched against main-window points.
         let viewport = ui.ctx().viewport_id();
@@ -711,10 +958,23 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         self.app.auto.viewport = egui::ViewportId::ROOT;
         // The body fills its frame; allocating it lets a floated panel take its full size.
         ui.allocate_rect(rect, Sense::hover());
-        // Painted after the body so child backgrounds cannot hide the focus outline (#1075).
-        if self.app.ui.focused == *panel {
-            ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, t.focus), StrokeKind::Inside);
+        // Native floating OS windows draw outside ROOT, so paint their outer focus outline on a
+        // layer above the dock group's own frame stroke.
+        if self.app.ui.focused == *panel && viewport != egui::ViewportId::ROOT {
+            let frame = self.group_frames.iter().rev().find(|(p, _, _, vp)| p == panel && *vp == viewport).map_or(rect, |&(_, f, _, _)| f);
+            let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique(("panel-focus-outline", panel.id())));
+            ui.ctx().layer_painter(layer).with_clip_rect(frame).rect_stroke(frame, 0.0, Stroke::new(1.0, t.focus), StrokeKind::Inside);
         }
+    }
+
+    fn group_view(&mut self, panels: &[PanelKind], active: usize, ui: &mut egui::Ui, at: GroupAt, _cx: &mut BodyCx<'_>) -> Option<f32> {
+        if let GroupAt::Show(rect) = at
+            && !ui.is_sizing_pass()
+            && let Some(&panel) = panels.get(active)
+        {
+            self.group_frames.push((panel, rect, ui.layer_id(), ui.ctx().viewport_id()));
+        }
+        None
     }
 
     /// The Timeline's sequence tabs while the Timeline is shown, then the ≡ panel menu of the
@@ -726,7 +986,10 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         let t = self.tokens;
         let sequences = active == PanelKind::Timeline && !self.seqs.open.is_empty();
         let width = if sequences { (self.seq_width + MENU_W).min(ui.available_width() * 2.0 / 3.0).max(MENU_W) } else { MENU_W };
-        let (header, _) = ui.allocate_exact_size(vec2(width, t.tab_h), Sense::hover());
+        // Match craft-ui's panel tab height (`size.panel_header`) so the ≡ button and sequence
+        // tabs align vertically with the panel tabs beside them.
+        let line = craft_ui::runtime::env::Env::of(ui).tokens.size.panel_header;
+        let (header, _) = ui.allocate_exact_size(vec2(width, line), Sense::hover());
         // A sizing pass only measures the header: its widgets and their elements are the shown pass's.
         if ui.is_sizing_pass() {
             return;

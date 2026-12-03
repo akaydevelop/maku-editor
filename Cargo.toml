@@ -153,6 +153,15 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 
+# Mod: a quick optimised build for trying changes (`cargo build --profile fast -p filmcraft`,
+# exe in target/fast/): parallel codegen, no cross-crate LTO, incremental. A few percent slower
+# at run time than `release`, many minutes faster to build after a change.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+
 # Keep the complete egui family and native event bridge on reviewed fork commits.
 [patch.crates-io]
 ecolor = { git = "https://github.com/storytold/egui.git", rev = "f5025284445ea19c35f746d96fc0b75468b3f560" }

@@ -429,7 +429,7 @@ pub fn effect_cost_ms(id: &str) -> f64 {
         | "vr_glow"
         | "vr_denoise"
         | "vr_sharpen" => 50.0,
-        "vertical_flip" | "horizontal_flip" | "crop" | "timecode" | "black_white" | "extract" | "clip_name" | "strobe" | "mosaic" | "mirror"
+        "vertical_flip" | "horizontal_flip" | "crop" | "transform" | "timecode" | "black_white" | "extract" | "clip_name" | "strobe" | "mosaic" | "mirror"
         | "simple_text" | "track_matte" => 6.0,
         _ => 20.0,
     }
@@ -491,20 +491,31 @@ fn item_fx_cost(it: &TrackItem, px: f64) -> f64 {
     it.effects.iter().filter(|e| e.enabled && e.def().is_some_and(|d| !d.intrinsic)).map(|e| effect_cost_ms(&e.effect) * px).sum()
 }
 
+fn all_gpu_fx(it: &TrackItem) -> bool {
+    it.effects
+        .iter()
+        .filter(|e| e.enabled && e.def().is_some_and(|d| !d.intrinsic))
+        .all(|e| e.masks.iter().all(|m| m.mode == filmcraft_project::MaskMode::None) && crate::gpufx::GPU_EFFECTS.contains(&e.effect.as_str()))
+}
+
 fn cpu_layer(project: &Project, it: &TrackItem) -> bool {
-    let fx = it.effects.iter().any(|e| e.enabled && e.def().is_some_and(|d| !d.intrinsic)) || it.has_opacity_masks();
+    let cpu_fx = !all_gpu_fx(it) || it.has_opacity_masks();
     let blend = crate::opacity_blend(it, it.source_in).1 != crate::Blend::Normal;
     let nested = project.item(it.item).is_some_and(|p| matches!(p.kind, ItemKind::Sequence(_)));
-    fx || blend || nested
+    cpu_fx || blend || nested
 }
 
 fn layer_cost(project: &Project, it: &TrackItem, px: f64, force_cpu: bool) -> f64 {
     if project.item(it.item).is_some_and(|p| matches!(p.kind, ItemKind::AdjustmentLayer { .. })) {
-        return 10.0 * px + item_fx_cost(it, px);
+        let (op, bl) = crate::opacity_blend(it, it.source_in);
+        let gpu_adj = !force_cpu && op >= 1.0 - 1e-6 && bl == crate::Blend::Normal && !it.has_opacity_masks() && all_gpu_fx(it);
+        return if gpu_adj { 1.5 * px + item_fx_cost(it, px) * 0.25 } else { 10.0 * px + item_fx_cost(it, px) };
     }
     let decode = decode_cost_ms(project, it.item, 0);
-    let path = if force_cpu || cpu_layer(project, it) { 10.0 * px } else { 0.5 };
-    decode + path + item_fx_cost(it, px)
+    let is_cpu = force_cpu || cpu_layer(project, it);
+    let path = if is_cpu { 10.0 * px } else { 0.5 };
+    let fx = if is_cpu { item_fx_cost(it, px) } else { item_fx_cost(it, px) * 0.25 };
+    decode + path + fx
 }
 
 fn estimate_cost(project: &Project, seq: &Sequence, layers: &[Layer]) -> f64 {

@@ -3058,6 +3058,7 @@ dependencies = [
  "roxmltree",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "web-time",
@@ -3175,6 +3176,7 @@ dependencies = [
 name = "filmcraft-interchange"
 version = "0.21.0"
 dependencies = [
+ "base64",
  "craft-aaf",
  "craft-audio",
  "craft-timeline",
@@ -3184,6 +3186,7 @@ dependencies = [
  "filmcraft-media",
  "filmcraft-project",
  "filmcraft-time",
+ "flate2",
  "proptest",
  "roxmltree",
  "serde",

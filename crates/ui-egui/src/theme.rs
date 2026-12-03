@@ -419,14 +419,23 @@ pub fn font_families() -> Vec<FontFamily> {
 /// egui visuals. Document names keep their glyphs in every interface language.
 pub fn install(ctx: &egui::Context, t: &Tokens) {
     let mut fonts = FontDefinitions::default();
-    fonts.font_data.insert("inter".into(), Arc::new(FontData::from_static(filmcraft_text::fonts::INTER_REGULAR)));
-    fonts.font_data.insert("inter-medium".into(), Arc::new(FontData::from_static(filmcraft_text::fonts::INTER_MEDIUM)));
-    fonts.font_data.insert("inter-semibold".into(), Arc::new(FontData::from_static(filmcraft_text::fonts::INTER_SEMIBOLD)));
-    fonts.font_data.insert("jbmono".into(), Arc::new(FontData::from_static(filmcraft_text::fonts::JETBRAINS_MONO_REGULAR)));
-    fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "inter".into());
+    // UI typeface: DM Sans; Inter stays behind it as the fallback for scripts DM Sans lacks
+    // (Cyrillic, Greek)
+    let face = |b: &'static [u8]| Arc::new(FontData::from_static(b));
+    use filmcraft_text::fonts as f;
+    fonts.font_data.insert("dmsans".into(), face(f::DM_SANS_REGULAR));
+    fonts.font_data.insert("dmsans-medium".into(), face(f::DM_SANS_MEDIUM));
+    fonts.font_data.insert("dmsans-semibold".into(), face(f::DM_SANS_SEMIBOLD));
+    fonts.font_data.insert("inter".into(), face(f::INTER_REGULAR));
+    fonts.font_data.insert("inter-medium".into(), face(f::INTER_MEDIUM));
+    fonts.font_data.insert("inter-semibold".into(), face(f::INTER_SEMIBOLD));
+    fonts.font_data.insert("jbmono".into(), face(f::JETBRAINS_MONO_REGULAR));
+    let prop = fonts.families.entry(FontFamily::Proportional).or_default();
+    prop.insert(0, "inter".into());
+    prop.insert(0, "dmsans".into());
     fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "jbmono".into());
-    fonts.families.insert(FontFamily::Name("semibold".into()), vec!["inter-semibold".into(), "inter".into()]);
-    fonts.families.insert(FontFamily::Name("medium".into()), vec!["inter-medium".into(), "inter".into()]);
+    fonts.families.insert(FontFamily::Name("semibold".into()), vec!["dmsans-semibold".into(), "inter-semibold".into(), "dmsans".into(), "inter".into()]);
+    fonts.families.insert(FontFamily::Name("medium".into()), vec!["dmsans-medium".into(), "inter-medium".into(), "dmsans".into(), "inter".into()]);
     // Japanese before Chinese: the two share code points, and Japanese text must keep Japanese
     // glyph forms; Chinese faces still cover the hanzi Japanese fonts lack
     add_craft_fonts(&mut fonts);
@@ -713,7 +722,7 @@ mod tests {
         ctx.fonts_mut(|fonts| {
             let defs = fonts.definitions().clone();
             assert_eq!(defs.font_data.keys().filter(|k| k.starts_with("craft:")).count(), n);
-            assert_eq!(defs.families[&FontFamily::Proportional].first().map(String::as_str), Some("inter"));
+            assert_eq!(defs.families[&FontFamily::Proportional].first().map(String::as_str), Some("dmsans"));
             assert_eq!(defs.families[&FontFamily::Monospace].first().map(String::as_str), Some("jbmono"));
             assert!(fonts.has_glyph(&FontId::new(13.0, FontFamily::Proportional), 'A'));
             if n == 0 {

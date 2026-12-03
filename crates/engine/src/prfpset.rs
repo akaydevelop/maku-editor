@@ -347,12 +347,36 @@ fn parse_item<'a, 'input>(
     let mut first = true;
     let mut anchors = false;
 
+    // Premiere stores an audio effect once per channel layout (mono 0, stereo 1, 5.1 2) and
+    // applies only the copy matching the clip. Keep one layout — stereo when present — so the
+    // effect is not added three times.
+    let resolve = |elem: Node<'a, 'input>| match elem.attribute("ObjectRef").and_then(|r| objects.get(r)).copied() {
+        Some(n) => Some(n),
+        None if elem.attribute("ObjectID").is_some() => Some(elem),
+        None => None,
+    };
+    let channel_of = |fp: Node<'a, 'input>| {
+        fp.children()
+            .find(|n| n.tag_name().name() == "Component")
+            .and_then(|c| c.attribute("ObjectRef"))
+            .and_then(|r| objects.get(r))
+            // AudioFilterComponent › AudioComponent › ChannelType
+            .and_then(|c| {
+                child_text(*c, "ChannelType")
+                    .or_else(|| c.children().find(|n| n.tag_name().name() == "AudioComponent").and_then(|a| child_text(a, "ChannelType")))
+            })
+            .and_then(|s| parse_i64(&s))
+    };
+    let layouts: Vec<i64> = preset_nodes.iter().filter_map(|e| resolve(*e)).filter_map(channel_of).collect();
+    let keep_layout = if layouts.contains(&1) { Some(1) } else { layouts.iter().copied().min() };
+
     for elem in preset_nodes {
-        let fp = match elem.attribute("ObjectRef").and_then(|r| objects.get(r)).copied() {
-            Some(n) => n,
-            None if elem.attribute("ObjectID").is_some() => elem,
-            None => continue,
-        };
+        let Some(fp) = resolve(elem) else { continue };
+        if let (Some(keep), Some(layout)) = (keep_layout, channel_of(fp))
+            && layout != keep
+        {
+            continue;
+        }
         let match_name = child_text(fp, "FilterMatchName").unwrap_or_default();
         let match_name = match_name.trim();
         let component = fp.children().find(|n| n.tag_name().name() == "Component").and_then(|c| c.attribute("ObjectRef")).and_then(|r| objects.get(r)).copied();
@@ -1006,6 +1030,8 @@ fn parse_param(pdef: &ParamDef, effect_id: &str, premiere_id: i32, raw: &RawPara
                         value: ParamValue::Float(clamp_float(convert_float(effect_id, premiere_id, value), *min, *max)),
                         interp: k.interp,
                         in_influence: k.in_influence,
+                        out_y: 0.0,
+                        in_y: 0.0,
                         out_influence: k.out_influence,
                     });
                 }
@@ -1023,6 +1049,8 @@ fn parse_param(pdef: &ParamDef, effect_id: &str, premiere_id: i32, raw: &RawPara
                         value: ParamValue::Float(value),
                         interp: k.interp,
                         in_influence: k.in_influence,
+                        out_y: 0.0,
+                        in_y: 0.0,
                         out_influence: k.out_influence,
                     });
                 }
@@ -1040,6 +1068,8 @@ fn parse_param(pdef: &ParamDef, effect_id: &str, premiere_id: i32, raw: &RawPara
                         value: ParamValue::Vec2(value),
                         interp: k.interp,
                         in_influence: k.in_influence,
+                        out_y: 0.0,
+                        in_y: 0.0,
                         out_influence: k.out_influence,
                     });
                 }
@@ -1057,6 +1087,8 @@ fn parse_param(pdef: &ParamDef, effect_id: &str, premiere_id: i32, raw: &RawPara
                         value: ParamValue::Color(value),
                         interp: k.interp,
                         in_influence: k.in_influence,
+                        out_y: 0.0,
+                        in_y: 0.0,
                         out_influence: k.out_influence,
                     });
                 }

@@ -55,6 +55,7 @@ const OP_BOKEH_BOOST: u32 = 33u;
 const OP_BOKEH: u32 = 34u;
 const OP_BOKEH_UP: u32 = 35u;
 const OP_THREE_WAY: u32 = 36u;
+const OP_MOTION_RESAMPLE: u32 = 37u;
 
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));
@@ -730,17 +731,49 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
             return select(o, o * a, a < 1.0);
         }
         case OP_RESAMPLE: {
-            // inverse map p0 = (a b c d), p1 = (e f opacity valid); rect i1 = x0 x1 y0 y1
+            // inverse map p0 = (a b c d), p1 = (e f opacity valid), p2 = (sw sh 0 0); rect i1 = x0 x1 y0 y1
             if u.p1.w == 0.0 || u32(p.x) < u.i1.x || u32(p.x) >= u.i1.y || u32(p.y) < u.i1.z || u32(p.y) >= u.i1.w {
                 return vec4(0.0);
             }
+            let sr = vec2<i32>(i32(u.p2.x), i32(u.p2.y));
             let m0 = u.p0; let m1 = u.p1;
             let uu = m0.x * pc.x + m0.z * pc.y + m1.x;
             let vv = m0.y * pc.x + m0.w * pc.y + m1.y;
-            if uu < -1.0 || vv < -1.0 || uu > f32(s.x) + 1.0 || vv > f32(s.y) + 1.0 {
+            if uu < -1.0 || vv < -1.0 || uu > f32(sr.x) + 1.0 || vv > f32(sr.y) + 1.0 {
                 return vec4(0.0);
             }
-            return sample_bilinear(uu, vv) * m1.z;
+            return sample_bilinear_in(uu, vv, sr) * m1.z;
+        }
+        case OP_MOTION_RESAMPLE: {
+            // i1 = (count, sw, sh, 0); aux holds 3 texels per sample k in row 0:
+            // (3k+0): (a, b, c, d), (3k+1): (e, f, opacity, valid), (3k+2): (x0, x1, y0, y1)
+            let count = u.i1.x;
+            if count == 0u {
+                return vec4(0.0);
+            }
+            let sr = vec2<i32>(i32(u.i1.y), i32(u.i1.z));
+            let px = f32(p.x);
+            let py = f32(p.y);
+            var acc = vec4(0.0);
+            for (var k = 0u; k < count; k++) {
+                let base = i32(k * 3u);
+                let m1 = textureLoad(aux, vec2(base + 1, 0), 0);
+                if m1.w == 0.0 {
+                    continue;
+                }
+                let rc = textureLoad(aux, vec2(base + 2, 0), 0);
+                if px < rc.x || px >= rc.y || py < rc.z || py >= rc.w {
+                    continue;
+                }
+                let m0 = textureLoad(aux, vec2(base, 0), 0);
+                let uu = m0.x * pc.x + m0.z * pc.y + m1.x;
+                let vv = m0.y * pc.x + m0.w * pc.y + m1.y;
+                if uu < -1.0 || vv < -1.0 || uu > f32(sr.x) + 1.0 || vv > f32(sr.y) + 1.0 {
+                    continue;
+                }
+                acc += sample_bilinear_in(uu, vv, sr) * m1.z;
+            }
+            return acc / f32(count);
         }
         case OP_HFLIP: {
             return ld(vec2(s.x - 1 - p.x, p.y));

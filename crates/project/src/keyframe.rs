@@ -152,6 +152,18 @@ pub struct Keyframe {
     pub out_influence: f64,
     #[serde(default = "default_influence")]
     pub in_influence: f64,
+    /// Height of the outgoing handle, as a fraction of the segment's change in value: 0 is a flat
+    /// (eased) handle, negative pulls back first (anticipation). Only Bezier-style segments use it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub out_y: f64,
+    /// Height of the incoming handle below the next value, as a fraction of the segment's change:
+    /// 0 is flat, negative overshoots the value before settling.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub in_y: f64,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 fn default_influence() -> f64 {
@@ -160,7 +172,7 @@ fn default_influence() -> f64 {
 
 impl Keyframe {
     pub fn new(time: Tick, value: ParamValue) -> Self {
-        Self { time, value, interp: Interpolation::Linear, out_influence: default_influence(), in_influence: default_influence() }
+        Self { time, value, interp: Interpolation::Linear, out_influence: default_influence(), in_influence: default_influence(), out_y: 0.0, in_y: 0.0 }
     }
 }
 
@@ -368,9 +380,9 @@ fn ease(a: &Keyframe, b: &Keyframe, u: f64) -> f64 {
     }
     // Control points in normalized (time, value) space; flat handles = ease (velocity 0).
     let x1 = if out_ease { a.out_influence.clamp(0.01, 1.0) } else { 1.0 / 3.0 };
-    let y1 = if out_ease { 0.0 } else { 1.0 / 3.0 };
+    let y1 = if out_ease { a.out_y.clamp(-4.0, 4.0) } else { 1.0 / 3.0 };
     let x2 = if in_ease { 1.0 - b.in_influence.clamp(0.01, 1.0) } else { 2.0 / 3.0 };
-    let y2 = if in_ease { 1.0 } else { 2.0 / 3.0 };
+    let y2 = if in_ease { 1.0 - b.in_y.clamp(-4.0, 4.0) } else { 2.0 / 3.0 };
     cubic_bezier_y_for_x(x1, y1, x2, y2, u)
 }
 

@@ -8,6 +8,7 @@ mod control;
 mod files;
 mod frame;
 mod gpu;
+pub(crate) mod heavy;
 mod ime;
 mod input;
 mod keys;
@@ -35,6 +36,7 @@ impl FilmcraftApp {
         Self {
             session,
             script_practice: None,
+            heavy: None,
             ui: UiState { language, ..UiState::default() },
             tokens: Tokens::for_kind(ThemeKind::Dark),
             frames,
@@ -69,6 +71,7 @@ impl FilmcraftApp {
             control_rx: None,
             control_notice: None,
             control_status: None,
+            extensions: None,
             dock_live: Arc::new(dock::Workspace::new(dock::Layout::default())),
             dock_specs: craft_ui::contract::Tracked::new(dock_ui::FilmSpecs::default()),
             dock_windows: Vec::new(),
@@ -332,6 +335,11 @@ impl FilmcraftApp {
         // Remember the pass's clock before anything reads `now()`. A hidden logic-only tick keeps
         // the last UI time (which is stale there), so `now()` never runs behind the host clock.
         self.ui_clock = self.ui_clock.max(ctx.input(|i| i.time));
+        // a project opening on the worker holds the session: wait for it (the UI pass shows a
+        // loading screen meanwhile)
+        if self.poll_heavy() {
+            return;
+        }
         // a native file dialog's answer first, so the panels draw what it chose (#260)
         self.poll_native_dialog(ctx);
         self.logic_theme(ctx);
@@ -373,6 +381,17 @@ impl FilmcraftApp {
             return;
         }
         frame.set_ui_language(Some(self.ui.language.bcp47()));
+        if self.heavy.is_some() {
+            self.synthetic_pending_step = None;
+            self.synthetic_step_offered = false;
+            self.synthetic_modifiers_offered = false;
+            if ui.ctx().current_pass_index() == 0 {
+                self.auto.begin_frame();
+            }
+            self.heavy_screen(ui);
+            self.finish_ime_pass(ui.ctx());
+            return;
+        }
         let ctx = ui.ctx().clone();
         // A project/sequence replacement may have happened in the previous pass's control drain.
         // Drop the old edit and IME composition before shortcuts or the frame see them.
@@ -535,6 +554,8 @@ impl eframe::App for FilmcraftApp {
     /// state, shut the session down so its recovery journal is flushed or removed, and start an
     /// update that waits for the exit.
     fn on_exit(&mut self) {
+        // a project still opening comes back first, so the real session is the one shut down
+        self.finish_heavy_blocking();
         self.remember_layout();
         // Late screenshot callbacks now find a dropped slot and write nothing; clients get one error.
         capture::cancel_all(self);

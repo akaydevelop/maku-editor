@@ -1848,6 +1848,21 @@ fn build() -> Vec<CommandSpec> {
             let as_sequence = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
             let detect = !as_sequence && s.prefs.media.import_image_sequences && paths.len() == 1;
             for path in paths {
+                if crate::premiere::is_project(&path) {
+                    // The Premiere importer reads `bin` (and its own options) from these
+                    // parameters; a project is never a numbered still, so `imageSequence` and
+                    // image-sequence detection do not apply to it.
+                    let mut options = p.clone();
+                    options["path"] = json!(path);
+                    match crate::premiere::import(s, &options) {
+                        Ok(r) => {
+                            sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
+                            reports.push(r);
+                        }
+                        Err(e) => errors.push(format!("{path}: {e}")),
+                    }
+                    continue;
+                }
                 if as_sequence || (detect && detect_image_sequence(s, &path)) {
                     match import_image_sequence(s, &path, bin) {
                         Ok((id, frames, missing)) => {
@@ -4034,6 +4049,15 @@ fn build() -> Vec<CommandSpec> {
             crate::keyframe_move::move_many
         ),
         cmd!(
+            "keyframes.setEasing",
+            "Keyframe Easing",
+            [],
+            None,
+            r#"{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"time":mediaTicks}] (the segments between selected keys of a lane, or the one leaving a lane's only selected key),"curve":[x1,y1,x2,y2] (cubic-bezier, CSS order; x within 0..1)}"#,
+            has_seq,
+            crate::keyframe_move::set_easing
+        ),
+        cmd!(
             "effects.setInterpolation",
             "Keyframe Interpolation",
             [],
@@ -4050,6 +4074,15 @@ fn build() -> Vec<CommandSpec> {
             r#"{"clip":id,"effect":str|index,"param":str,"mediaTime":ticks,"value":any?,"inInfluence":0..1?,"outInfluence":0..1?,"merge":bool?,"begin":bool?}"#,
             has_seq,
             |s, p| keyframe_op(s, p, "set")
+        ),
+        cmd!(
+            "effects.setKeys",
+            "Edit Keyframes",
+            [],
+            None,
+            r#"{"clip":id,"effect":str|index,"param":str,"mask":n?,"keys":[{"mediaTime":ticks,"value":any?,"interpolation":str?,"inInfluence":0..1?,"outInfluence":0..1?}],"replace":bool? (the keys replace every keyframe of the parameter; [] clears them),"value":any? (the value when no keyframe is left),"merge":str? (consecutive calls with this key are one undo step)}"#,
+            has_seq,
+            set_keys
         ),
         // ================= Project panel =================
         cmd!("project.select", "Select Project Items", [], None, r#"{"items":[id]}"#, always, |s, p| {
@@ -4259,7 +4292,9 @@ fn build() -> Vec<CommandSpec> {
         )),
     ];
     crate::sequence_tools::splice(&mut v);
+    v.extend(crate::anchor::commands());
     v.extend(crate::captions::commands());
+    v.extend(crate::premiere::commands());
     v.extend(crate::settings::commands());
     v.extend(crate::mixer::commands());
     v.extend(crate::multicam::commands());
@@ -4330,6 +4365,64 @@ pub(crate) fn interpolation_p(p: &Value) -> filmcraft_project::Interpolation {
         "easeout" => filmcraft_project::Interpolation::EaseOut,
         _ => filmcraft_project::Interpolation::Linear,
     }
+}
+
+/// `effects.setKeys`: writes many keyframes of one parameter at media times in one undo step, for
+/// scripts that keyframe a whole range (motion tracking, baked easing). Replies `{keyframes}`, the
+/// parameter's keyframe count afterwards.
+fn set_keys(s: &mut Session, p: &Value) -> Result<Value> {
+    const WHAT: &str = "effects.setKeys";
+    let c = clip_p(p, "clip").ok_or_else(|| bad(WHAT, "need `clip`"))?;
+    let pid = str_p(p, "param").ok_or_else(|| bad(WHAT, "need `param`"))?.to_string();
+    let eff = p.get("effect").cloned().unwrap_or(json!("motion"));
+    let keys = p.get("keys").and_then(Value::as_array).cloned().unwrap_or_default();
+    let replace = bool_p(p, "replace").unwrap_or(false);
+    let merge = str_p(p, "merge").map(|m| format!("setKeys:{m}"));
+    s.edit_sequence_as("Edit Keyframes", merge.as_deref(), |q, _, _| {
+        let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
+        let e = match &eff {
+            Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
+            Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
+            _ => None,
+        }
+        .ok_or_else(|| bad(WHAT, "no such effect"))?;
+        // an instance saved before the parameter existed gets it from the definition
+        if p.get("mask").is_none_or(Value::is_null)
+            && !e.params.contains_key(&pid)
+            && let Some(d) = e.def().and_then(|d| d.param(&pid))
+        {
+            e.params.insert(pid.clone(), filmcraft_project::Param::new(d.default.clone()));
+        }
+        let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad(WHAT, "no such param"))?;
+        if replace && !prm.keyframes.is_empty() {
+            prm.value = prm.keyframes[0].value.clone();
+            prm.keyframes.clear();
+        }
+        for k in &keys {
+            let t = Tick(k.get("mediaTime").and_then(Value::as_i64).ok_or_else(|| bad(WHAT, "each key needs `mediaTime`"))?);
+            let value = match k.get("value") {
+                Some(v) => json_to_param(&prm.value, v).ok_or_else(|| bad(WHAT, "value has the wrong type"))?,
+                None => prm.value_at(t),
+            };
+            prm.put_keyframe(t, value);
+            let kf = prm.keyframes.iter_mut().find(|x| x.time == t).ok_or_else(|| bad(WHAT, "keyframe vanished"))?;
+            if k.get("interpolation").is_some() {
+                kf.interp = interpolation_p(k);
+            }
+            if let Some(x) = f64_p(k, "inInfluence") {
+                kf.in_influence = x.clamp(0.01, 1.0);
+            }
+            if let Some(x) = f64_p(k, "outInfluence") {
+                kf.out_influence = x.clamp(0.01, 1.0);
+            }
+        }
+        if let Some(v) = p.get("value")
+            && prm.keyframes.is_empty()
+        {
+            prm.value = json_to_param(&prm.value, v).ok_or_else(|| bad(WHAT, "value has the wrong type"))?;
+        }
+        Ok(json!({"keyframes": prm.keyframes.len()}))
+    })
 }
 
 /// `effects.addKeyframe` / `deleteKeyframe` / `moveKeyframe` / `setKeyframe` / `setKeyframeInterpolation`.
@@ -5340,6 +5433,32 @@ pub fn inspect_project(s: &Session) -> Value {
     })
 }
 
+/// An effect's parameters in `sequence.inspect`, with those an older instance lacks at their default.
+fn inspect_params(e: &filmcraft_project::EffectInstance) -> serde_json::Map<String, Value> {
+    let mut out: serde_json::Map<String, Value> = e.params.iter().map(|(k, p)| (k.clone(), inspect_param(p))).collect();
+    if let Some(d) = e.def() {
+        for pd in &d.params {
+            if !out.contains_key(pd.id) {
+                out.insert(pd.id.to_string(), inspect_param(&filmcraft_project::Param::new(pd.default.clone())));
+            }
+        }
+    }
+    out
+}
+
+/// One effect parameter in `sequence.inspect`: its value (debug text and JSON) and its keyframes
+/// (media time, value, interpolation, temporal ease).
+fn inspect_param(p: &filmcraft_project::Param) -> Value {
+    let keys: Vec<Value> = p
+        .keyframes
+        .iter()
+        .map(|k| {
+            json!({"time": k.time.0, "value": serde_json::to_value(&k.value).unwrap_or_default(), "interp": format!("{:?}", k.interp), "inInfluence": k.in_influence, "outInfluence": k.out_influence})
+        })
+        .collect();
+    json!({"value": format!("{:?}", p.value), "json": serde_json::to_value(&p.value).unwrap_or_default(), "keyframes": p.keyframes.len(), "keys": keys})
+}
+
 pub fn inspect_sequence(s: &Session, id: ItemId, q: &filmcraft_project::Sequence) -> Value {
     let rate = q.settings.frame_rate;
     let tr = |t: &filmcraft_project::Track| {
@@ -5351,7 +5470,7 @@ pub fn inspect_sequence(s: &Session, id: ItemId, q: &filmcraft_project::Sequence
                 "startFrame": rate.frame_at(i.start), "durationFrames": rate.frame_at(i.duration), "sourceIn": i.source_in.0, "speed": i.speed, "reverse": i.reverse, "maintainPitch": i.maintain_pitch,
                 "end": i.end().0, "endFrame": rate.frame_at(i.end()), "sourceOut": i.source_out().0, "gainDb": i.gain_db,
                 "enabled": i.enabled, "link": i.link, "label": i.label.name(), "customLabelColor": i.custom_label_color,
-                "effects": i.effects.iter().map(|e| json!({"effect": e.effect, "enabled": e.enabled, "masks": e.masks.len(), "params": e.params.iter().map(|(k, p)| (k.clone(), json!({"value": format!("{:?}", p.value), "keyframes": p.keyframes.len()}))).collect::<serde_json::Map<_, _>>()})).collect::<Vec<_>>(),
+                "effects": i.effects.iter().map(|e| json!({"effect": e.effect, "enabled": e.enabled, "masks": e.masks.len(), "params": inspect_params(e)})).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
             "transitions": t.transitions.iter().map(|x| json!({"id": x.id.0, "effect": x.effect.effect, "start": x.start.0, "duration": x.duration.0, "from": x.from.map(|c| c.0), "to": x.to.map(|c| c.0), "reverse": x.reverse, "align": filmcraft_edit::transitions::bounds(t, x).map(|b| filmcraft_edit::transitions::alignment(x, b.1, rate.frame_duration()).id()), "params": x.effect.params.iter().map(|(k, v)| (k.clone(), serde_json::to_value(&v.value).unwrap_or_default())).collect::<serde_json::Map<_, _>>()})).collect::<Vec<_>>(),
         })

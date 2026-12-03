@@ -1173,6 +1173,9 @@ impl GpuCompositor {
     /// run there, and the result replaces the accumulator. None when the stage can't run them
     /// (nothing is drawn then).
     fn adjust(&mut self, canvas: &wgpu::TextureView, (w, h): (u32, u32), ops: &[filmcraft_render::gpufx::FxOp]) -> Option<()> {
+        if fx::is_noop(ops, w, h) {
+            return Some(());
+        }
         let rgba = SrcInfo {
             kind: 1,
             code_scale: 1.0,

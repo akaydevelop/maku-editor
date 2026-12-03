@@ -3,8 +3,8 @@ use super::layout::{Layout, max_scroll, min_pps, new_track_at};
 use super::menus::{CLIP_MENU, EditPointTarget, edit_point_menu, gap_menu, marker_menu, multicam_menu, ruler_menu};
 use super::snap::{snap, snap_playhead, snap_transition};
 use super::{
-    Align2, ClipId, Color32, CursorIcon, Drag, EdgeKind, FilmcraftApp, Grab, HashMap, Hit, MarkerId, MarqueeAnchor, Pos2, Pressed, Rect, Sense, Sequence,
-    Stroke, StrokeKind, Tick, Tokens, Tool, TrackId, TrackItem, TrackKind, Value, edge_geometry, grab_at, hit, hit_secondary, json, marker_at,
+    Align2, ClipId, Color32, CursorIcon, DIVIDER_H, Drag, EdgeKind, FilmcraftApp, Grab, HashMap, Hit, MarkerId, MarqueeAnchor, Pos2, Pressed, Rect, Sense,
+    Sequence, Stroke, StrokeKind, Tick, Tokens, Tool, TrackId, TrackItem, TrackKind, Value, edge_geometry, grab_at, hit, hit_secondary, json, marker_at,
     marker_under_pointer, pos2, selection_trim_kind, vec2,
 };
 
@@ -269,17 +269,13 @@ fn scrub_playhead(app: &mut FilmcraftApp, seq: &Sequence, layout: &Layout, p: Po
     app.session.set_playhead(tt);
 }
 
-/// Wheel input over the Timeline, as in Premiere Pro on macOS (checked in 26.5.2): the wheel
-/// moves the tracks under the pointer, Cmd + wheel the Timeline sideways, Option + wheel
-/// zooms about the pointer.
+/// Wheel input over the Timeline (personal mod):
+/// - plain wheel and Ctrl/Cmd + wheel: scroll horizontally
+/// - Alt/Option + wheel (or pinch): zoom horizontally about the pointer
+/// - Shift + wheel over a track header: resize only the individual track under the pointer
+/// - Shift + wheel over the timeline lanes: resize all video or all audio tracks in that half.
 fn wheel_scroll(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, layout: &Layout, seq: &Sequence) {
     let ctx = ui.ctx().clone();
-    // ---- wheel, as in Premiere Pro on macOS (checked in 26.5.2):
-    //   wheel            the tracks under the pointer, up and down
-    //   Cmd + wheel      the Timeline, sideways
-    //   Option + wheel   zoom about the pointer
-    // Settings ▸ Timeline ▸ Timeline Mouse Scrolling "Horizontal" swaps the first two. A sideways
-    // gesture (trackpad swipe, tilt wheel, Shift + wheel) always scrolls sideways; a pinch zooms.
     if ui.rect_contains_pointer(rect)
         && let Some(p) = ctx.pointer_hover_pos()
     {
@@ -290,27 +286,30 @@ fn wheel_scroll(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, layout: &
             let v = &mut app.ui.timeline;
             v.target_pps = (v.target_pps * f).clamp(min_pps(seq.duration().seconds(), app.last_timeline_width), 24_000.0);
             app.tl.zoom_anchor = Some((anchor_t, p.x));
-        } else if w.delta != egui::Vec2::ZERO {
-            let wheel_sideways = (app.session.prefs.timeline.mouse_scrolling == "horizontal") != w.command;
-            let sideways = if w.delta.x.abs() > w.delta.y.abs() {
-                Some(w.delta.x)
-            } else if wheel_sideways || w.shift {
-                Some(w.delta.y)
-            } else {
-                None
-            };
-            match sideways {
-                Some(d) => {
-                    let v = &mut app.ui.timeline;
-                    let limit = max_scroll(seq.duration().seconds(), layout.content.width(), v.pps);
-                    v.target_scroll = (v.target_scroll - d as f64 / v.pps).clamp(0.0, limit);
-                    v.scroll = v.target_scroll;
+        } else if w.shift && w.delta != egui::Vec2::ZERO {
+            // Some platforms/drivers map Shift + vertical wheel to delta.x; accept whichever axis moved.
+            let d = if w.delta.y.abs() >= w.delta.x.abs() { w.delta.y } else { w.delta.x };
+            let delta = d * 0.25;
+            if p.x < layout.content.min.x {
+                // Hovering on the track header column: resize only the track header under the pointer.
+                let cap_n = seq.caption_tracks.len();
+                let tracks_top = layout.content.min.y + if cap_n > 0 { cap_n as f32 * crate::panels::timeline_captions::ROW_H + DIVIDER_H } else { 0.0 };
+                if p.y >= tracks_top
+                    && let Some(row) = layout.row_at(p.y)
+                {
+                    app.ui.timeline.adjust_track_height(row.track, row.kind, delta);
                 }
-                // up and down: the video tracks above the divider, the audio tracks below it (the
-                // lowest video track is at the bottom, so wheeling up brings higher ones in)
-                None if p.y < layout.split_y => app.ui.timeline.v_scroll += w.delta.y,
-                None => app.ui.timeline.a_scroll -= w.delta.y,
+            } else {
+                // Hovering on the timeline lanes: resize all video or all audio tracks in that half.
+                let kind = if p.y < layout.split_y { TrackKind::Video } else { TrackKind::Audio };
+                app.ui.timeline.adjust_kind_heights(seq, kind, delta);
             }
+        } else if w.delta != egui::Vec2::ZERO {
+            let d = if w.delta.x.abs() > w.delta.y.abs() { w.delta.x } else { w.delta.y };
+            let v = &mut app.ui.timeline;
+            let limit = max_scroll(seq.duration().seconds(), layout.content.width(), v.pps);
+            v.target_scroll = (v.target_scroll - d as f64 / v.pps).clamp(0.0, limit);
+            v.scroll = v.target_scroll;
         }
     }
 }

@@ -17,16 +17,30 @@ use rayon::prelude::*;
 use crate::effects::{FxCtx, b, choice, color, dec, enc, f, gaussian_boxes, grade_space, lift_scale, on, point, text};
 use crate::image::Image;
 
-/// A bilinear resample of the working image through an affine map (`Image::transformed` at a
-/// magnification or mild minification: no mip pre-filter).
+/// A bilinear resample of the working image through an affine map (`Image::transformed`, including
+/// `levels` 2×2 box halvings when minifying by ≥ 2×).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Resample {
-    /// Destination pixel → source pixel (None: singular map, the result is transparent).
+    /// Number of 2×2 box halvings (`Image::downsample2`) applied before sampling.
+    pub levels: u32,
+    /// Destination pixel → (halved) source pixel (None: singular map, the result is transparent).
     pub inv: Option<Affine>,
     /// Destination pixels written: x0..x1, y0..y1 (the rest becomes transparent).
     pub rect: [u32; 4],
     /// Alpha scale applied afterwards (Transform's Opacity; 1 = none).
     pub opacity: f32,
+}
+
+impl Resample {
+    /// True when this resample leaves a `w`×`h` image unchanged.
+    pub fn is_identity(&self, w: u32, h: u32) -> bool {
+        self.levels == 0
+            && self.rect == [0, w, 0, h]
+            && (self.opacity - 1.0).abs() < 1e-6
+            && self.inv.as_ref().is_some_and(|m| {
+                (m.a - 1.0).abs() < 1e-6 && (m.d - 1.0).abs() < 1e-6 && m.b.abs() < 1e-6 && m.c.abs() < 1e-6 && m.e.abs() < 1e-5 && m.f.abs() < 1e-5
+            })
+    }
 }
 
 /// One evaluated effect.
@@ -144,6 +158,12 @@ pub enum FxOp {
         feather: f32,
     },
     Resample(Resample),
+    /// Motion-blurred resample (Transform with shutter-angle override): mean of `samples`,
+    /// sampling from the working image halved `levels` times (`Image::downsample2`).
+    MotionResample {
+        levels: u32,
+        samples: Vec<Resample>,
+    },
     HFlip,
     VFlip,
     Mirror {
@@ -261,25 +281,69 @@ pub const GPU_EFFECTS: &[&str] = &[
     "lumetri",
 ];
 
-/// `Image::transformed` without the mip path: the destination rectangle it writes and the inverse.
-fn resample(w: usize, h: usize, m: &Affine, opacity: f32) -> Resample {
-    let Some(inv) = m.inverse() else { return Resample { inv: None, rect: [0; 4], opacity } };
-    let b = m.bounds(&filmcraft_geom::Rect::new(0.0, 0.0, w as f64, h as f64));
+fn affine_finite(m: &Affine) -> bool {
+    [m.a, m.b, m.c, m.d, m.e, m.f].iter().all(|v| v.is_finite())
+}
+
+/// Number of `Image::downsample2` halvings `Image::transformed` takes for `m` on a `w`×`h` image.
+fn mip_levels(m: &Affine, mut w: usize, mut h: usize) -> u32 {
+    if !affine_finite(m) || m.inverse().is_none() {
+        return 0;
+    }
+    let mut cur = *m;
+    let mut levels = 0u32;
+    while w >= 4 && h >= 4 {
+        let sx = (cur.a * cur.a + cur.b * cur.b).sqrt();
+        let sy = (cur.c * cur.c + cur.d * cur.d).sqrt();
+        let minify = 1.0 / sx.min(sy).max(1e-6);
+        if !minify.is_finite() || minify < 2.0 {
+            break;
+        }
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+        cur = cur.then_apply(&Affine::scale(2.0, 2.0));
+        levels += 1;
+    }
+    levels
+}
+
+/// `Image::transformed` at a fixed mip `levels`: the destination rectangle it writes and the inverse
+/// from destination pixels to halved-source pixels.
+fn resample_at_level(w: usize, h: usize, m: &Affine, opacity: f32, levels: u32) -> Resample {
+    if !affine_finite(m) {
+        // Non-finite map: keep off GPU (`rect[0] == u32::MAX` marks CPU-only fallback).
+        return Resample { levels: 0, inv: Some(*m), rect: [u32::MAX; 4], opacity };
+    }
+    let (mut sw, mut sh) = (w, h);
+    let mut m_mip = *m;
+    for _ in 0..levels {
+        if sw < 2 || sh < 2 {
+            break;
+        }
+        sw = (sw / 2).max(1);
+        sh = (sh / 2).max(1);
+        m_mip = m_mip.then_apply(&Affine::scale(2.0, 2.0));
+    }
+    let Some(inv) = m_mip.inverse() else { return Resample { levels: 0, inv: None, rect: [0; 4], opacity } };
+    let b = m_mip.bounds(&filmcraft_geom::Rect::new(0.0, 0.0, sw as f64, sh as f64));
     let y0 = (b.y.floor().max(0.0) as usize).min(h);
     let y1 = (b.bottom().ceil().max(0.0) as usize).min(h);
     let x0 = (b.x.floor().max(0.0) as usize).min(w);
     let x1 = (b.right().ceil().max(0.0) as usize).min(w);
-    Resample { inv: Some(inv), rect: [x0 as u32, x1 as u32, y0.min(y1) as u32, y1 as u32], opacity }
+    Resample { levels, inv: Some(inv), rect: [x0 as u32, x1 as u32, y0.min(y1) as u32, y1 as u32], opacity }
 }
 
-/// Whether `Image::transformed` would take its mip (downsample) path for `m` on a `w`×`h` image.
-fn minifies(m: &Affine, w: usize, h: usize) -> bool {
-    let sx = (m.a * m.a + m.b * m.b).sqrt();
-    let sy = (m.c * m.c + m.d * m.d).sqrt();
-    let minify = 1.0 / sx.min(sy).max(1e-6);
-    // (a non-finite factor: keep such maps off the GPU; `apply` still hands them to the CPU's
-    // `Image::transformed`, which decides as before)
-    !minify.is_finite() || minify >= 2.0 && w >= 4 && h >= 4
+/// `Image::transformed` including its mip halving path: the halving count, destination rectangle,
+/// and inverse map.
+fn resample(w: usize, h: usize, m: &Affine, opacity: f32) -> Resample {
+    let levels = mip_levels(m, w, h);
+    resample_at_level(w, h, m, opacity, levels)
+}
+
+fn resample_gpu_ok(r: &Resample) -> bool {
+    r.rect[0] != u32::MAX
+        && r.opacity.is_finite()
+        && r.inv.as_ref().is_none_or(|m| [m.a, m.b, m.c, m.d, m.e, m.f].iter().all(|v| v.is_finite() && v.abs() < 1e7))
 }
 
 impl FxOp {
@@ -453,10 +517,6 @@ impl FxOp {
                     let (fw, fh) = (w as f64, h as f64);
                     let m = Affine::scale(1.0 / (1.0 - (l + r) as f64), 1.0 / (1.0 - (t + bt) as f64))
                         .then_apply(&Affine::translate(-(l as f64) * fw, -(t as f64) * fh));
-                    if minifies(&m, w, h) {
-                        // negative crops zoom out: the CPU's mip path (see `transform`)
-                        return Some(FxOp::Resample(Resample { inv: Some(m), rect: [u32::MAX; 4], opacity: 1.0 }));
-                    }
                     FxOp::Resample(resample(w, h, &m, 1.0))
                 } else {
                     FxOp::crop_rect(w, h, l, t, r, bt, f(e, "feather", cx) * cx.px_scale)
@@ -467,35 +527,72 @@ impl FxOp {
                 FxOp::crop_rect(w, h, 0.0, 0.0, 0.0, 0.0, amt)
             }
             "transform" => {
-                // With its own shutter angle the CPU blurs the motion over seven samples
-                // (`vfx::distort::transform_fx`, under the same condition); the GPU op places one
-                // picture, so this stays on the CPU rather than losing the blur
-                if crate::vfx::bv(e, "shutter_override") && crate::vfx::fv(e, "shutter_angle", cx) > 0.5 {
-                    return None;
+                let eval_at = |cx2: &FxCtx| -> (Affine, f32) {
+                    let img = Image { w, h, px: Vec::new() };
+                    let anchor = point(e, "anchor", cx2, &img);
+                    let pos = point(e, "position", cx2, &img);
+                    let sh = f(e, "scale_height", cx2) as f64 / 100.0;
+                    let sw = if b(e, "uniform_scale") { sh } else { f(e, "scale_width", cx2) as f64 / 100.0 };
+                    let rot = f(e, "rotation", cx2) as f64;
+                    let skew = (f(e, "skew", cx2) as f64).to_radians().tan();
+                    let skew_axis = f(e, "skew_axis", cx2) as f64;
+                    let op = f(e, "opacity", cx2) / 100.0;
+                    let sk = Affine::rotate_deg(skew_axis)
+                        .then_apply(&Affine { a: 1.0, b: 0.0, c: skew, d: 1.0, e: 0.0, f: 0.0 })
+                        .then_apply(&Affine::rotate_deg(-skew_axis));
+                    let m = Affine::translate(pos.x, pos.y)
+                        .then_apply(&Affine::rotate_deg(rot))
+                        .then_apply(&sk)
+                        .then_apply(&Affine::scale(sw, sh))
+                        .then_apply(&Affine::translate(-anchor.x, -anchor.y));
+                    (m, op)
+                };
+                let angle = crate::vfx::fv(e, "shutter_angle", cx);
+                let animated = ["anchor", "position", "scale_height", "scale_width", "rotation", "skew", "skew_axis", "opacity"]
+                    .iter()
+                    .any(|k| e.param(k).is_some_and(|p| !p.keyframes.is_empty()));
+                if crate::vfx::bv(e, "shutter_override") && angle > 0.5 && animated {
+                    const N: usize = 7;
+                    let span = (angle as f64 / 360.0) / cx.frame_rate.max(1.0);
+                    let mut raw = Vec::with_capacity(N);
+                    for i in 0..N {
+                        let k = i as f64 / (N - 1) as f64 - 0.5;
+                        let cx2 = FxCtx {
+                            t: cx.t + filmcraft_time::Tick::from_seconds_f64(k * span),
+                            px_scale: cx.px_scale,
+                            mask_scale: cx.mask_scale,
+                            seconds: cx.seconds + k * span,
+                            timecode: cx.timecode,
+                            clip_name: cx.clip_name,
+                            project: cx.project,
+                            env: cx.env,
+                            frame_rate: cx.frame_rate,
+                            working: cx.working,
+                        };
+                        raw.push(eval_at(&cx2));
+                    }
+                    let (mc, opc) = raw[N / 2];
+                    let corners = [(0.0, 0.0), (w as f64, 0.0), (0.0, h as f64), (w as f64, h as f64)];
+                    let moving = raw.iter().any(|(m, op)| {
+                        (op - opc).abs() > 1e-4
+                            || !affine_finite(m)
+                            || corners.iter().any(|&(x, y)| {
+                                let p0 = mc.apply(filmcraft_geom::Vec2::new(x, y));
+                                let p1 = m.apply(filmcraft_geom::Vec2::new(x, y));
+                                (p1.x - p0.x).hypot(p1.y - p0.y) > 0.15
+                            })
+                    });
+                    if !moving {
+                        FxOp::Resample(resample(w, h, &mc, opc))
+                    } else {
+                        let levels = raw.iter().map(|(m, _)| mip_levels(m, w, h)).min().unwrap_or(0);
+                        let samples = raw.into_iter().map(|(m, op)| resample_at_level(w, h, &m, op, levels)).collect();
+                        FxOp::MotionResample { levels, samples }
+                    }
+                } else {
+                    let (m, op) = eval_at(cx);
+                    FxOp::Resample(resample(w, h, &m, op))
                 }
-                let img = Image { w, h, px: Vec::new() };
-                let anchor = point(e, "anchor", cx, &img);
-                let pos = point(e, "position", cx, &img);
-                let sh = f(e, "scale_height", cx) as f64 / 100.0;
-                let sw = if b(e, "uniform_scale") { sh } else { f(e, "scale_width", cx) as f64 / 100.0 };
-                let rot = f(e, "rotation", cx) as f64;
-                let skew = (f(e, "skew", cx) as f64).to_radians().tan();
-                let skew_axis = f(e, "skew_axis", cx) as f64;
-                let op = f(e, "opacity", cx) / 100.0;
-                let sk = Affine::rotate_deg(skew_axis)
-                    .then_apply(&Affine { a: 1.0, b: 0.0, c: skew, d: 1.0, e: 0.0, f: 0.0 })
-                    .then_apply(&Affine::rotate_deg(-skew_axis));
-                let m = Affine::translate(pos.x, pos.y)
-                    .then_apply(&Affine::rotate_deg(rot))
-                    .then_apply(&sk)
-                    .then_apply(&Affine::scale(sw, sh))
-                    .then_apply(&Affine::translate(-anchor.x, -anchor.y));
-                if minifies(&m, w, h) {
-                    // the CPU's mip path (`Image::transformed` with the forward map; `rect`
-                    // u32::MAX marks it): CPU only
-                    return Some(FxOp::Resample(Resample { inv: Some(m), rect: [u32::MAX; 4], opacity: op }));
-                }
-                FxOp::Resample(resample(w, h, &m, op))
             }
             "horizontal_flip" => FxOp::HFlip,
             "vertical_flip" => FxOp::VFlip,
@@ -693,11 +790,8 @@ impl FxOp {
             FxOp::Bokeh { boost, threshold, sides, rot, rr, rings, .. } => fin(&[*boost, *threshold, *rot, *rr]) && *sides <= 8 && *rings <= 12,
             FxOp::Unsharp { amount, threshold, .. } => fin(&[*amount, *threshold]),
             FxOp::Crop { x0, x1, y0, y1, feather } => fin(&[*x0, *x1, *y0, *y1, *feather]),
-            FxOp::Resample(r) => {
-                r.rect[0] != u32::MAX
-                    && r.opacity.is_finite()
-                    && r.inv.as_ref().is_none_or(|m| [m.a, m.b, m.c, m.d, m.e, m.f].iter().all(|v| v.is_finite() && v.abs() < 1e7))
-            }
+            FxOp::Resample(r) => resample_gpu_ok(r),
+            FxOp::MotionResample { samples, .. } => samples.len() <= 21 && samples.iter().all(resample_gpu_ok),
             FxOp::Mirror { cx, cy, nx, ny } => fin(&[*cx, *cy, *nx, *ny]),
             FxOp::Offset { dx, dy, blend } => fin(&[*dx, *dy, *blend]),
             FxOp::AscCdl { slope, offset, power, sat } => fin(slope) && fin(offset) && fin(power) && sat.is_finite(),
@@ -901,13 +995,61 @@ impl FxOp {
             FxOp::Unsharp { rx, ry, amount, threshold } => crate::effects::unsharp_boxes(img, rx, ry, *amount, *threshold),
             FxOp::Crop { x0, x1, y0, y1, feather } => crate::effects::crop_px(img, *x0, *x1, *y0, *y1, *feather),
             FxOp::Resample(r) => {
+                if r.is_identity(img.w as u32, img.h as u32) {
+                    return;
+                }
                 let out = match (&r.inv, r.rect[0]) {
-                    (Some(m), u32::MAX) => img.transformed(img.w, img.h, m), // mip path (CPU only)
-                    (Some(inv), _) => resample_cpu(img, inv, r.rect),
+                    (Some(m), u32::MAX) => img.transformed(img.w, img.h, m), // non-finite fallback (CPU only)
+                    (Some(inv), _) => resample_cpu(img, r.levels, inv, r.rect),
                     (None, _) => Image::new(img.w, img.h),
                 };
                 *img = out;
                 img.scale_alpha(r.opacity);
+            }
+            FxOp::MotionResample { levels, samples } => {
+                if samples.is_empty() {
+                    return;
+                }
+                let mut cur = img.clone();
+                for _ in 0..*levels {
+                    if cur.w < 2 || cur.h < 2 {
+                        break;
+                    }
+                    cur = cur.downsample2();
+                }
+                let (w, h) = (img.w, img.h);
+                let (sw, sh) = (cur.w as f64, cur.h as f64);
+                let inv_n = 1.0 / samples.len() as f32;
+                let mut out = Image::new(w, h);
+                out.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+                    let py = y as f64 + 0.5;
+                    let yu = y as u32;
+                    for x in 0..w {
+                        let px = x as f64 + 0.5;
+                        let xu = x as u32;
+                        let mut acc = [0.0f32; 4];
+                        for s in samples {
+                            let Some(inv) = &s.inv else { continue };
+                            if xu < s.rect[0] || xu >= s.rect[1] || yu < s.rect[2] || yu >= s.rect[3] {
+                                continue;
+                            }
+                            let u = inv.a * px + inv.c * py + inv.e;
+                            let v = inv.b * px + inv.d * py + inv.f;
+                            if u < -1.0 || v < -1.0 || u > sw + 1.0 || v > sh + 1.0 {
+                                continue;
+                            }
+                            let q = cur.sample_bilinear(u as f32, v as f32);
+                            let op = if (s.opacity - 1.0).abs() < 1e-6 { 1.0 } else { s.opacity };
+                            for k in 0..4 {
+                                acc[k] += q[k] * op;
+                            }
+                        }
+                        for k in 0..4 {
+                            row[x * 4 + k] = acc[k] * inv_n;
+                        }
+                    }
+                });
+                *img = out;
             }
             FxOp::HFlip => {
                 let w = img.w;
@@ -1195,9 +1337,24 @@ pub(crate) fn limit(v: [f32; 3], max: f32, comp: f32, axis: u32) -> [f32; 3] {
     to_rgb(y, cb, cr).map(|q| q.clamp(0.0, max))
 }
 
-/// The body of `Image::transformed` (no mip path) for a precomputed inverse and rectangle.
-fn resample_cpu(src: &Image, inv: &Affine, rect: [u32; 4]) -> Image {
+/// The body of `Image::transformed` for a precomputed mip halving count, inverse and rectangle.
+fn resample_cpu(src: &Image, levels: u32, inv: &Affine, rect: [u32; 4]) -> Image {
     let (w, h) = (src.w, src.h);
+    let owned;
+    let cur = if levels == 0 {
+        src
+    } else {
+        let mut t = src.clone();
+        for _ in 0..levels {
+            if t.w < 2 || t.h < 2 {
+                break;
+            }
+            t = t.downsample2();
+        }
+        owned = t;
+        &owned
+    };
+    let (sw, sh) = (cur.w as f64, cur.h as f64);
     let mut out = Image::new(w, h);
     let [x0, x1, y0, y1] = rect.map(|v| v as usize);
     let (x1, y1) = (x1.min(w), y1.min(h));
@@ -1209,10 +1366,10 @@ fn resample_cpu(src: &Image, inv: &Affine, rect: [u32; 4]) -> Image {
             let px = x as f64 + 0.5;
             let (u, v) =
                 if axis_aligned { (inv.a * px + inv.e, inv.d * py + inv.f) } else { (inv.a * px + inv.c * py + inv.e, inv.b * px + inv.d * py + inv.f) };
-            if u < -1.0 || v < -1.0 || u > w as f64 + 1.0 || v > h as f64 + 1.0 {
+            if u < -1.0 || v < -1.0 || u > sw + 1.0 || v > sh + 1.0 {
                 continue;
             }
-            row[x * 4..x * 4 + 4].copy_from_slice(&src.sample_bilinear(u as f32, v as f32));
+            row[x * 4..x * 4 + 4].copy_from_slice(&cur.sample_bilinear(u as f32, v as f32));
         }
     });
     out
@@ -1271,16 +1428,15 @@ mod tests {
         }
     }
 
-    /// Transform with its own shutter angle blurs the motion on the CPU
-    /// (`vfx::distort::transform_fx`). The GPU op has no such blur, so that effect must leave
-    /// the GPU chain instead of silently losing its blur in the Program monitor and GPU exports.
+    /// Transform runs on the GPU in every mode: plain, shrinking (mip-halved), static shutter
+    /// override (collapsed to a single Resample), and animated shutter override (MotionResample).
     #[test]
-    fn transform_with_its_own_shutter_angle_stays_on_the_cpu() {
+    fn transform_runs_on_the_gpu_including_shutter_blur_and_minification() {
         let cx = FxCtx {
-            t: Tick::ZERO,
+            t: Tick::from_seconds_f64(0.5),
             px_scale: 1.0,
             mask_scale: 1.0,
-            seconds: 0.0,
+            seconds: 0.5,
             timecode: "",
             clip_name: "",
             project: None,
@@ -1292,12 +1448,31 @@ mod tests {
         let mut e = find_effect("transform").unwrap().instance();
         e.params.get_mut("position").unwrap().value = ParamValue::Vec2(filmcraft_geom::Vec2::new(40.0, 20.0));
         assert!(on_gpu(&e), "a plain transform runs on the GPU");
+
+        // Static shutter override collapses to a single Resample on the GPU (zero motion-blur overhead).
         e.params.get_mut("shutter_override").unwrap().value = ParamValue::Bool(true);
-        assert!(!on_gpu(&e), "the default 180° shutter blurs the motion: CPU");
-        e.params.get_mut("shutter_angle").unwrap().value = ParamValue::Float(0.0);
-        assert!(on_gpu(&e), "a closed shutter blurs nothing");
+        e.params.get_mut("shutter_angle").unwrap().value = ParamValue::Float(180.0);
+        assert!(matches!(FxOp::eval(&e, &cx, 64, 36), Some(FxOp::Resample(_))), "static shutter override collapses to Resample");
+        assert!(on_gpu(&e), "static shutter override runs on the GPU");
+
+        // Animated shutter override emits a GPU-capable MotionResample with 7 shutter samples.
+        let pos = e.params.get_mut("position").unwrap();
+        pos.toggle_animation(Tick::ZERO);
+        pos.set_at(Tick::ZERO, ParamValue::Vec2(filmcraft_geom::Vec2::new(10.0, 18.0)));
+        pos.set_at(Tick::from_seconds_f64(1.0), ParamValue::Vec2(filmcraft_geom::Vec2::new(54.0, 18.0)));
+        match FxOp::eval(&e, &cx, 64, 36) {
+            Some(FxOp::MotionResample { samples, .. }) => assert_eq!(samples.len(), 7),
+            other => panic!("expected MotionResample, got {other:?}"),
+        }
+        assert!(on_gpu(&e), "animated shutter override runs on the GPU");
+
+        // Shrinking Transform (< 50% scale) uses mip halving and stays on the GPU.
         e.params.get_mut("shutter_override").unwrap().value = ParamValue::Bool(false);
-        e.params.get_mut("shutter_angle").unwrap().value = ParamValue::Float(360.0);
-        assert!(on_gpu(&e), "the angle counts only with the override");
+        e.params.get_mut("scale_height").unwrap().value = ParamValue::Float(40.0);
+        match FxOp::eval(&e, &cx, 64, 36) {
+            Some(FxOp::Resample(r)) => assert!(r.levels >= 1, "shrinking transform selects mip halving"),
+            other => panic!("expected mip-halved Resample, got {other:?}"),
+        }
+        assert!(on_gpu(&e), "shrinking transform runs on the GPU");
     }
 }

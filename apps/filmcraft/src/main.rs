@@ -5,7 +5,8 @@
 //! unknown option is an error (exit code 2), not a file to open.
 //!
 //! Without a project, `--demo` or `--empty`, Settings ▸ General ▸ At Startup decides: Show Home
-//! (the demo project), Open Most Recent, or an empty project.
+//! (Home, no project open), Open Most Recent, or an empty project. A project opens on a worker
+//! behind a loading screen, so the window shows at once and keeps responding.
 //!
 //! `--control <port>` (or `FILMCRAFT_CONTROL_PORT`) starts a localhost JSON-lines control server;
 //! `FILMCRAFT_CONTROL_TOKEN` is required (see `docs/control-protocol.md`).
@@ -512,6 +513,12 @@ fn app_creator(
         // consumes its candidate, and an input-only session that must abort (no server) may not
         // take that step first, or the recovered work is lost (#3436).
         let control = control_port.map(|port| control_server::start(port, cc.egui_ctx.clone()));
+        // Mod: with no --control, the CEP extension host (when installed) gets a private channel.
+        let private_control = if control.is_none() && !control_input_only && filmcraft_ui_egui::extensions::locate().is_some() {
+            control_server::start_private(cc.egui_ctx.clone())
+        } else {
+            None
+        };
         if control_input_only && let Some((_, _, Some(why))) = &control {
             return Err(Box::new(control_server::ControlServerRequired(why.reason())));
         }
@@ -539,30 +546,22 @@ fn app_creator(
         }
         // voice-over recording reads the microphone through cpal
         session.voiceover.input = Some(Box::new(audio_in::CpalIn::new(&session.prefs.audio_hardware.device_class)));
+        // Mod: the window opens at once. A project (given, or Open Most Recent) opens on a worker
+        // behind a loading screen once the window is up; otherwise Home shows with no project
+        // (the demo project only with `--demo`).
         let (project, media) = args::project_and_media(&files);
-        if let Some(p) = project {
-            if let Err(e) = session.execute("file.open", json!({"path": p})) {
-                log::error!("{e}");
-            }
-        } else if !startup_flag && session.prefs.general.at_startup == "openMostRecent" {
+        // `--recover` replaces whatever opened: then the project is not opened at all
+        let recovering = recover == Some(true) && !session.recovery_candidates().is_empty();
+        let open_later = project.filter(|_| !recovering).or_else(|| {
             // Settings ▸ General ▸ At Startup ▸ Open Most Recent
-            let recent = session.prefs.general.recent_projects.iter().find(|p| std::path::Path::new(p).exists()).cloned();
-            match recent {
-                Some(p) => {
-                    if let Err(e) = session.execute("file.open", json!({"path": p})) {
-                        log::error!("{e}");
-                    }
-                }
-                None => {
-                    let _ = session.execute("file.openDemoProject", json!({}));
-                }
-            }
-        } else if !startup_flag && session.prefs.general.at_startup == "emptyProject" {
-        } else if demo {
+            (!startup_flag && session.prefs.general.at_startup == "openMostRecent")
+                .then(|| session.prefs.general.recent_projects.iter().find(|p| std::path::Path::new(p).exists()).cloned())
+                .flatten()
+                .filter(|_| !recovering)
+        });
+        let show_home = open_later.is_none() && media.is_empty() && !(startup_flag && demo);
+        if open_later.is_none() && startup_flag && demo {
             let _ = session.execute("file.openDemoProject", json!({}));
-        }
-        if !media.is_empty() {
-            let _ = session.execute("file.import", json!({"paths": media}));
         }
         if recover == Some(true) && !session.recovery_candidates().is_empty() {
             let id = session.recovery_candidates()[0].id.clone();
@@ -572,6 +571,14 @@ fn app_creator(
             }
         }
         let mut app = FilmcraftApp::new(session);
+        if show_home {
+            app.ui.mode = filmcraft_ui_egui::state::Mode::Import;
+        }
+        if let Some(p) = open_later {
+            app.open_project_in_background_then_import(&p, media);
+        } else if !media.is_empty() {
+            app.import_in_background(media);
+        }
         app.set_startup_update_check(session_notice.is_none());
         if let Some(health) = session_notice {
             // Updated by ArtCraft Launcher, never by the stable updater.
@@ -709,9 +716,30 @@ fn app_creator(
             }
             // From here the app drains the queue on its first pass: stop rejecting requests.
             ready.store(true, Ordering::Relaxed);
+            // Mod: the CEP extension host shares the public control channel when there is one.
+            if disabled.is_none()
+                && !control_input_only
+                && let (Some(port), Ok(token)) = (control_port, std::env::var("FILMCRAFT_CONTROL_TOKEN"))
+                && filmcraft_ui_egui::extensions::locate().is_some()
+            {
+                start_extension_host(&mut app, port, &token, cc.egui_ctx.clone());
+            }
+        } else if let Some((rx, ready, port, token)) = private_control {
+            app = app.with_control(rx);
+            ready.store(true, Ordering::Relaxed);
+            start_extension_host(&mut app, port, &token, cc.egui_ctx.clone());
         }
         Ok(Box::new(app))
     })
+}
+
+/// Mod: starts the CEP extension host (Window ▸ Extensions) against the control server at `port`.
+fn start_extension_host(app: &mut filmcraft_ui_egui::FilmcraftApp, port: u16, token: &str, ctx: egui::Context) {
+    let wake = std::sync::Arc::new(move || ctx.request_repaint());
+    match filmcraft_ui_egui::extensions::ExtensionHost::start(port, token, Some(wake)) {
+        Ok(host) => app.extensions = Some(host),
+        Err(e) => log::warn!("{e}"),
+    }
 }
 
 /// Files copied in the file manager, else an image, on the system clipboard (Paste, #611).

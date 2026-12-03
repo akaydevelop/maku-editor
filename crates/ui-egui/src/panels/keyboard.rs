@@ -217,9 +217,15 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
         "timeline.expandAllTracks" | "timeline.minimizeAllTracks" => Ok(all_heights(app, id == "timeline.expandAllTracks")),
         "timeline.increaseVideoHeight" | "timeline.decreaseVideoHeight" | "timeline.increaseAudioHeight" | "timeline.decreaseAudioHeight" => {
             let d = if id.contains("increase") { HEIGHT_STEP } else { -HEIGHT_STEP };
-            let tv = &mut app.ui.timeline;
-            let h = if id.contains("Video") { &mut tv.video_track_h } else { &mut tv.audio_track_h };
-            *h = (*h + d).clamp(MIN_TRACK_H, MAX_TRACK_H);
+            let kind = if id.contains("Video") { filmcraft_project::TrackKind::Video } else { filmcraft_project::TrackKind::Audio };
+            if let Some(seq) = app.session.active_sequence().cloned() {
+                app.ui.timeline.adjust_kind_heights(&seq, kind, d);
+            } else {
+                let tv = &mut app.ui.timeline;
+                let h = if id.contains("Video") { &mut tv.video_track_h } else { &mut tv.audio_track_h };
+                *h = (*h + d).clamp(MIN_TRACK_H, MAX_TRACK_H);
+            }
+            let tv = &app.ui.timeline;
             Ok(json!({"videoTrackHeight": tv.video_track_h, "audioTrackHeight": tv.audio_track_h}))
         }
         "timeline.nextScreen" | "timeline.prevScreen" => {
@@ -359,12 +365,14 @@ fn all_heights(app: &mut FilmcraftApp, expand: bool) -> Value {
         (true, Some([v, a])) => {
             tv.video_track_h = v;
             tv.audio_track_h = a;
+            tv.track_heights.clear();
             app.ui.keys.saved_heights = None;
         }
         _ => {
             app.ui.keys.saved_heights = Some([tv.video_track_h, tv.audio_track_h]);
             tv.video_track_h = target;
             tv.audio_track_h = target;
+            tv.track_heights.clear();
         }
     }
     json!({"videoTrackHeight": tv.video_track_h, "audioTrackHeight": tv.audio_track_h})

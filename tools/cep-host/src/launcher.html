@@ -1,0 +1,39 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Extensões (CEP)</title>
+<style>
+  :root { --bg: #1d1d1d; --row: #262626; --hover: #303030; --text: #e6e6e6; --muted: #9a9a9a; --accent: #2e78ff; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13px "DM Sans", "Segoe UI", sans-serif; }
+  header { padding: 14px 16px 8px; font-weight: 600; }
+  p { margin: 0 16px 10px; color: var(--muted); font-size: 12px; }
+  ul { list-style: none; margin: 0; padding: 0 8px 12px; }
+  button { width: 100%; text-align: left; background: var(--row); color: var(--text); border: 0; border-radius: 4px; padding: 9px 10px; margin: 2px 0; font: inherit; cursor: pointer; }
+  button:hover, button:focus-visible { background: var(--hover); outline: 1px solid var(--accent); }
+  small { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
+</style>
+</head>
+<body>
+<header>Extensões do Premiere</header>
+<p>Abra um painel; ele controla o FilmCraft como controlaria o Premiere.</p>
+<ul id="list"></ul>
+<script>
+  window.launcher.list().then((items) => {
+    const ul = document.getElementById('list');
+    items.sort((a, b) => a.menu.localeCompare(b.menu));
+    for (const x of items) {
+      const li = document.createElement('li');
+      const b = document.createElement('button');
+      b.textContent = x.menu;
+      const s = document.createElement('small');
+      s.textContent = x.bundle + (x.type !== 'Panel' ? ' · ' + x.type : '');
+      b.appendChild(s);
+      b.onclick = () => window.launcher.open(x.id);
+      li.appendChild(b);
+      ul.appendChild(li);
+    }
+  });
+</script>
+</body>
+</html>

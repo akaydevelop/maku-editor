@@ -237,12 +237,26 @@ impl Driver {
         s.sort();
         s
     }
+    /// The clip ids on every `kind` ("video" or "audio") track except the first.
+    fn clips_above_first(&mut self, kind: &str) -> Vec<ClipId> {
+        let seq = self.exec("sequence.inspect", json!({}));
+        seq[kind]
+            .as_array()
+            .unwrap()
+            .iter()
+            .skip(1)
+            .flat_map(|t| t["items"].as_array().unwrap().iter())
+            .filter_map(|i| i["clip"].as_u64())
+            .map(ClipId)
+            .collect()
+    }
 }
 
-/// Review of #3583: the audio tracks scroll on their own, so a box begun on them keeps its corner
-/// on them while the wheel scrolls them under a pointer held still.
+/// Review of #3583, adapted to this fork's wheel (the plain wheel scrolls the Timeline sideways,
+/// never the tracks): a wheel turn mid-drag over the audio tracks leaves them where they are, and
+/// the box stays on the audio track it was drawn on instead of reaching the video tracks.
 #[test]
-fn scrolling_the_audio_tracks_mid_drag_keeps_the_box_on_them() {
+fn a_wheel_turn_mid_drag_over_the_audio_tracks_keeps_the_box_on_them() {
     let mut d = Driver::demo();
     d.exec("sequence.addTracks", json!({"audio": 12}));
     d.ok("ui.set", json!({"focused": "Timeline"}));
@@ -253,35 +267,32 @@ fn scrolling_the_audio_tracks_mid_drag_keeps_the_box_on_them() {
     let rb = d.rect(&format!("timeline.clip.{b}"));
     let start = egui::pos2(rb.max.x + 12.0, rb.center().y);
     assert_eq!(d.ok("ui.timeline.hit", json!({"x": start.x, "y": start.y}))["hit"], "empty", "the drag starts on empty space");
-    let ah = d.harness.state().ui.timeline.audio_track_h;
+    let others = d.clips_above_first("audio");
     d.exec("timeline.select", json!({"clips": []}));
     d.send(egui::Event::PointerMoved(start));
     d.button(start, true);
-    // into the last clip of Audio 1 and down onto the track below it
-    let over = egui::pos2(rb.center().x, start.y + ah);
+    let over = egui::pos2(rb.center().x, start.y + 2.0);
     d.move_to(start, over);
-    assert!(d.selected(b), "the box reaches the clip before the tracks scroll");
-    // wheel down over the audio tracks: they move up most of a track, the pointer held still
-    let dy = (ah * 0.75).round();
-    d.wheel(-dy);
+    assert!(d.selected(b), "the box reaches the clip");
+    let ah = d.harness.state().ui.timeline.audio_track_h;
+    d.wheel(-(ah * 0.75).round());
     d.frames(2);
-    assert_eq!(d.harness.state().ui.timeline.a_scroll, dy, "the audio tracks scrolled");
-    let rb_now = d.rect(&format!("timeline.clip.{b}"));
-    assert!(rb_now.max.y < start.y, "the clip really moved up past where the drag began: {rb_now:?}");
-    assert!(d.selected(b), "the box's corner moved up with the clip it began beside");
+    assert_eq!(d.harness.state().ui.timeline.a_scroll, 0.0, "the wheel does not move the audio tracks");
+    assert!(!d.selection().iter().any(|c| others.contains(c)), "the box stays on Audio 1: {:?}", d.selection());
     d.button(over, false);
     d.frames(2);
-    assert!(d.selected(b), "the release keeps what the box showed");
+    assert!(!d.selection().iter().any(|c| others.contains(c)), "the release keeps the box on Audio 1");
 }
 
-/// Review of #3583: a wheel turn mid-drag changes the scroll after the tracks were laid out for the
-/// frame; the box follows the tracks as drawn, not the scroll they have yet to be drawn at. At the
-/// lowest video scroll, wheeling further must not stretch the box over the tracks above, even for a frame.
+/// Review of #3583, adapted to this fork's wheel: a wheel turn mid-drag changes the view after the
+/// tracks were laid out for the frame; it must not move the video tracks nor stretch the box over the
+/// tracks above Video 1, even for a frame.
 #[test]
-fn a_wheel_turn_past_the_end_of_the_video_scroll_does_not_move_the_box() {
+fn a_wheel_turn_mid_drag_does_not_stretch_the_box_over_other_tracks() {
     let mut d = Driver::demo();
     let (_, b, _, _, start) = d.setup();
     assert_eq!(d.harness.state().ui.timeline.v_scroll, 0.0);
+    let above = d.clips_above_first("video");
     let left = d.rect("timeline.tracks").min.x + 20.0;
     d.exec("timeline.select", json!({"clips": []}));
     d.send(egui::Event::PointerMoved(start));
@@ -290,14 +301,13 @@ fn a_wheel_turn_past_the_end_of_the_video_scroll_does_not_move_the_box() {
     let over = egui::pos2(left, start.y + 2.0);
     d.move_to(start, over);
     assert!(d.selected(b));
-    let before = d.selection();
-    // the video tracks are already as low as they go: the wheel cannot scroll them
+    let on_video1 = |d: &Driver| !d.selection().iter().any(|c| above.contains(c));
     d.wheel(-400.0);
-    assert_eq!(d.selection(), before, "the box did not reach the tracks above for the frame of the wheel turn");
+    assert!(on_video1(&d), "the box did not reach the tracks above for the frame of the wheel turn: {:?}", d.selection());
     d.frames(2);
-    assert_eq!(d.harness.state().ui.timeline.v_scroll, 0.0);
-    assert_eq!(d.selection(), before);
+    assert_eq!(d.harness.state().ui.timeline.v_scroll, 0.0, "the wheel does not move the video tracks");
+    assert!(on_video1(&d), "{:?}", d.selection());
     d.button(over, false);
     d.frames(2);
-    assert_eq!(d.selection(), before, "the release keeps what the box showed");
+    assert!(on_video1(&d), "the release keeps the box on Video 1");
 }

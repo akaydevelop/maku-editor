@@ -458,10 +458,9 @@ fn a_gpu_adjustment_layer_plans_as_an_adjust_step() {
 }
 
 /// Every adjustment layer the GPU step doesn't cover yet keeps the whole frame on the CPU: an
-/// effect without a GPU implementation, one whose parameters the GPU doesn't run (a shrinking
-/// Transform, a Transform's shutter motion blur), an opacity below 100 %, a blend mode, a Motion
-/// that leaves part of the frame out. `is_cpu_frame` says so before planning, so the export
-/// doesn't take a GPU renderer for the frame.
+/// effect without a GPU implementation, an opacity below 100 %, a blend mode, a Motion that leaves
+/// part of the frame out. `is_cpu_frame` says so before planning, so the export doesn't take a GPU
+/// renderer for the frame.
 #[test]
 fn an_adjustment_layer_the_gpu_cant_run_plans_the_frame_on_the_cpu() {
     let base = || {
@@ -475,21 +474,6 @@ fn an_adjustment_layer_the_gpu_cant_run_plans_the_frame_on_the_cpu() {
     let multiply = filmcraft_project::effect::BLEND_MODES.iter().position(|b| *b == "Multiply").unwrap() as u32;
     let cases: Vec<(&str, Box<dyn Fn(&mut Scene, ClipId)>)> = vec![
         ("an effect without a GPU implementation", Box::new(|s, a| fx(s, a, "emboss"))),
-        (
-            "a Transform that shrinks the frame (the CPU's mip path)",
-            Box::new(|s, a| {
-                fx(s, a, "transform");
-                set(s, a, "transform", "scale_height", ParamValue::Float(40.0));
-            }),
-        ),
-        (
-            "a Transform with a shutter angle (motion blur)",
-            Box::new(|s, a| {
-                fx(s, a, "transform");
-                set(s, a, "transform", "shutter_override", ParamValue::Bool(true));
-                set(s, a, "transform", "shutter_angle", ParamValue::Float(180.0));
-            }),
-        ),
         ("opacity 50 %", Box::new(|s, a| set(s, a, "opacity", "opacity", ParamValue::Float(50.0)))),
         ("Multiply", Box::new(move |s, a| set(s, a, "opacity", "blend", ParamValue::Choice(multiply)))),
         ("Motion at 50 %", Box::new(|s, a| set(s, a, "motion", "scale", ParamValue::Float(50.0)))),
@@ -509,6 +493,59 @@ fn an_adjustment_layer_the_gpu_cant_run_plans_the_frame_on_the_cpu() {
                 "{what} at {scale}: the export should not hand it to the GPU"
             );
         }
+    }
+}
+
+/// An adjustment layer with Transform — including shrinking scales (< 50%), static shutter override,
+/// and animated shutter-angle motion blur — plans and runs on the GPU, while an identity Transform
+/// skips the adjustment step altogether.
+#[test]
+fn an_adjustment_layer_with_transform_plans_on_the_gpu() {
+    let base = || {
+        let mut s = scene(2);
+        let ocean = media(&mut s.p, &mut s.map, GeneratorSource::demo(DemoScene::OceanSunset));
+        place(&mut s.p, s.seq, 0, ocean);
+        let adj = adjustment(&mut s.p, s.seq, 1);
+        fx(&mut s, adj, "transform");
+        (s, adj)
+    };
+    let t = R.tick_of(12);
+    for scale in [1.0, 0.5] {
+        let opts = RenderOptions { scale, ..Default::default() };
+        // Default identity Transform: skipped completely (pure Layers plan, zero Adjust steps).
+        let (s, _) = base();
+        let plan = crate::plan::plan_frame(&s.p, s.seq, t, opts, crate::plan::DeviceCaps::ALL, &s.map);
+        assert!(matches!(plan, crate::plan::FramePlan::Layers { .. }), "identity transform should skip Adjust step at {scale}");
+
+        // Shrinking Transform (< 50% scale): GPU mip-halved Resample.
+        let (mut s, adj) = base();
+        set(&mut s, adj, "transform", "scale_height", ParamValue::Float(40.0));
+        let plan = crate::plan::plan_frame(&s.p, s.seq, t, opts, crate::plan::DeviceCaps::ALL, &s.map);
+        assert!(!crate::plan::is_cpu_frame(&s.p, s.seq, t, opts, crate::plan::DeviceCaps::ALL));
+        assert!(matches!(plan, crate::plan::FramePlan::Composite { .. }), "shrinking transform plans on GPU at {scale}");
+        let got = crate::plan::execute_cpu(&plan);
+        let want = crate::render_sequence(&s.p, s.seq, t, opts, &s.map);
+        let d = max_diff(&got, &want);
+        assert!(d < 1e-4, "shrinking transform plan vs CPU render max diff {d} at {scale}");
+
+        // Animated Transform with shutter override (180° motion blur): GPU MotionResample.
+        let (mut s, adj) = base();
+        set(&mut s, adj, "transform", "shutter_override", ParamValue::Bool(true));
+        set(&mut s, adj, "transform", "shutter_angle", ParamValue::Float(180.0));
+        {
+            let e = s.p.sequence_mut(s.seq).unwrap().find_item_mut(adj).unwrap().1.effect_mut("transform").unwrap();
+            let pos = e.params.get_mut("position").unwrap();
+            pos.toggle_animation(Tick::ZERO);
+            pos.set_at(Tick::ZERO, ParamValue::Vec2(filmcraft_geom::Vec2::new(80.0, 90.0)));
+            pos.set_at(R.tick_of(24), ParamValue::Vec2(filmcraft_geom::Vec2::new(240.0, 90.0)));
+        }
+        let plan = crate::plan::plan_frame(&s.p, s.seq, t, opts, crate::plan::DeviceCaps::ALL, &s.map);
+        assert!(!crate::plan::is_cpu_frame(&s.p, s.seq, t, opts, crate::plan::DeviceCaps::ALL));
+        assert!(matches!(plan, crate::plan::FramePlan::Composite { .. }), "motion-blurred transform plans on GPU at {scale}");
+        let got = crate::plan::execute_cpu(&plan);
+        let want = crate::render_sequence(&s.p, s.seq, t, opts, &s.map);
+        let d = max_diff(&got, &want);
+        assert!(d < 1e-4, "motion-blurred transform plan vs CPU render max diff {d} at {scale}");
     }
 }
 

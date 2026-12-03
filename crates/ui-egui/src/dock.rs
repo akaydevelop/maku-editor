@@ -43,10 +43,23 @@ pub enum PanelKind {
     ReferenceMonitor,
     Timecode,
     ProjectNotes,
+    /// Align Anchor Point: a 3 × 3 grid that moves the Motion anchor point of the selection.
+    AnchorPoint,
+    /// Sync of review notes and comment markers with the Cutflow app.
+    Cutflow,
+    /// Imports downloads queued by the DownFlow app.
+    DownFlow,
+    /// Curve Editor: shapes the easing between selected keyframes with a cubic-bezier curve.
+    CurveEditor,
+    /// Asset Library: previews of the media files in folders on this computer.
+    Assets,
+    /// A docked CEP extension panel identified by [`PanelKind::extension_slot`] (FNV-1a hash of the
+    /// CEP extension id).
+    Extension(u32),
 }
 
 impl PanelKind {
-    pub const ALL: [PanelKind; 29] = [
+    pub const ALL: [PanelKind; 34] = [
         PanelKind::Project,
         PanelKind::MediaBrowser,
         PanelKind::Libraries,
@@ -76,6 +89,11 @@ impl PanelKind {
         PanelKind::ReferenceMonitor,
         PanelKind::Timecode,
         PanelKind::ProjectNotes,
+        PanelKind::AnchorPoint,
+        PanelKind::Cutflow,
+        PanelKind::DownFlow,
+        PanelKind::CurveEditor,
+        PanelKind::Assets,
     ];
     pub fn title(self) -> &'static str {
         display_name(self.context_name())
@@ -112,13 +130,43 @@ impl PanelKind {
             PanelKind::ReferenceMonitor => "Reference Monitor",
             PanelKind::Timecode => "Timecode",
             PanelKind::ProjectNotes => "Project Notes",
+            PanelKind::AnchorPoint => "Anchor Point",
+            PanelKind::Cutflow => "Cutflow",
+            PanelKind::DownFlow => "DownFlow",
+            PanelKind::CurveEditor => "Curve Editor",
+            PanelKind::Assets => "Asset Library",
+            PanelKind::Extension(_) => "Extension",
         }
     }
+    /// Deterministic non-zero slot id for a CEP extension id (FNV-1a 32-bit).
+    pub fn extension_slot(id: &str) -> u32 {
+        let mut h: u32 = 0x811c_9dc5;
+        for b in id.as_bytes() {
+            h ^= u32::from(*b);
+            h = h.wrapping_mul(0x0100_0193);
+        }
+        if h == 0 { 1 } else { h }
+    }
+    pub fn extension(id: &str) -> Self {
+        Self::Extension(Self::extension_slot(id))
+    }
+    pub fn is_extension(self) -> bool {
+        matches!(self, Self::Extension(_))
+    }
     pub fn id(self) -> String {
-        format!("{self:?}")
+        match self {
+            PanelKind::Extension(slot) => format!("Extension_{slot:08x}"),
+            _ => format!("{self:?}"),
+        }
     }
     pub fn from_name(s: &str) -> Option<PanelKind> {
         let n = s.to_ascii_lowercase().replace([' ', '_', '-'], "");
+        if let Some(hex) = n.strip_prefix("extension")
+            && hex.len() == 8
+            && let Ok(slot) = u32::from_str_radix(hex, 16)
+        {
+            return Some(PanelKind::Extension(slot));
+        }
         if n == "colorgrade" || n == "lumetricolor" {
             return Some(PanelKind::LumetriColor);
         }
@@ -1061,6 +1109,20 @@ mod tests {
             assert!(d.contains(&PanelKind::Timeline), "{w}");
             assert!(d.contains(&PanelKind::Program), "{w}");
         }
+    }
+
+    #[test]
+    fn extension_panels_dock_serialize_and_parse_by_id() {
+        let p = PanelKind::extension("com.akaydevelops.mediasort.panel");
+        assert!(p.is_extension());
+        let id = p.id();
+        assert_eq!(PanelKind::from_name(&id), Some(p));
+        let mut d = workspace("Editing");
+        d.open_near(p, PanelKind::Properties);
+        assert!(d.contains(&p));
+        let saved = SavedWorkspace::new("WithExt", &d).expect("workspace with extension saves");
+        let restored = read_saved(&saved).expect("workspace with extension loads back");
+        assert!(restored.layout().contains(&p));
     }
 
     /// The fixed sizes of a tree's splits, depth first.

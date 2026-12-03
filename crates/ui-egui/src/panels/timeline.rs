@@ -48,7 +48,9 @@ use interact::{interact, move_transition_preview, preview_drag};
 #[cfg(test)]
 use layout::new_track_at;
 pub(crate) use layout::reveal_playhead;
+#[cfg(test)]
 use layout::video_row_tops;
+use layout::video_row_tops_heights;
 pub use layout::{Layout, Row, max_scroll, min_pps, scroll_to_reveal, timeline_extent, zoom_about};
 #[cfg(test)]
 pub(crate) use menus::{CLIP_MENU, EDIT_POINT_TYPES};
@@ -101,6 +103,9 @@ pub struct TlState {
     snap_x: Option<f32>,
     pub peaks: Arc<Mutex<HashMap<PeakKey, Arc<Vec<(f32, f32)>>>>>,
     peaks_pending: Arc<Mutex<Vec<PeakKey>>>,
+    /// High-resolution PCM windows cached for zoomed-in waveforms (visible range + padding).
+    detail_audio: Arc<Mutex<HashMap<PeakKey, waveforms::DetailWindow>>>,
+    detail_pending: Arc<Mutex<Vec<PeakKey>>>,
     /// Nested sequences have waveforms too, of their mix. Unlike media a sequence changes: this is
     /// the content key (see [`sequence_audio_key`]) the cached peaks of each sequence were made
     /// from, and the key worked out for the session revision last seen.
@@ -127,6 +132,8 @@ impl TlState {
     pub fn reset_media_caches(&mut self) {
         self.peaks = Default::default();
         self.peaks_pending = Default::default();
+        self.detail_audio = Default::default();
+        self.detail_pending = Default::default();
         self.seq_peak_keys = Default::default();
         self.seq_keys_seen.clear();
         self.peak_max.clear();
@@ -327,20 +334,22 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let video_area = Rect::from_min_max(pos2(rect.min.x, tracks_area.min.y), pos2(content.max.x, split_y));
     let audio_area = Rect::from_min_max(pos2(rect.min.x, split_y + DIVIDER_H), pos2(content.max.x, tracks_area.max.y - MASTER_H));
     let vh = app.ui.timeline.video_track_h;
-    let ah = app.ui.timeline.audio_track_h;
     let mut rows = Vec::new();
     let nv = seq.video_tracks.len();
-    let (video_tops, max_vs) = video_row_tops(video_area, nv, vh, &mut app.ui.timeline.v_scroll);
-    for ((i, tr), top) in seq.video_tracks.iter().enumerate().zip(video_tops) {
-        let rect = Rect::from_min_max(pos2(content.min.x, top), pos2(content.max.x, top + vh));
+    let video_heights: Vec<f32> = seq.video_tracks.iter().map(|tr| app.ui.timeline.track_height(tr.id, TrackKind::Video)).collect();
+    let (video_tops, max_vs) = video_row_tops_heights(video_area, &video_heights, vh, &mut app.ui.timeline.v_scroll);
+    for (((i, tr), top), h) in seq.video_tracks.iter().enumerate().zip(video_tops).zip(&video_heights) {
+        let rect = Rect::from_min_max(pos2(content.min.x, top), pos2(content.max.x, top + *h));
         rows.push(Row { track: tr.id, kind: TrackKind::Video, index: i, rect, lane: false });
     }
-    let na = seq.audio_tracks.len();
-    let max_as = (na as f32 * ah - audio_area.height()).max(0.0);
+    let audio_heights: Vec<f32> = seq.audio_tracks.iter().map(|tr| app.ui.timeline.track_height(tr.id, TrackKind::Audio)).collect();
+    let audio_total: f32 = audio_heights.iter().sum();
+    let max_as = (audio_total - audio_area.height()).max(0.0);
     app.ui.timeline.a_scroll = app.ui.timeline.a_scroll.clamp(0.0, max_as);
-    for (i, tr) in seq.audio_tracks.iter().enumerate() {
-        let top = audio_area.min.y + i as f32 * ah - app.ui.timeline.a_scroll;
-        let rect = Rect::from_min_max(pos2(content.min.x, top), pos2(content.max.x, top + ah));
+    let mut a_top = audio_area.min.y - app.ui.timeline.a_scroll;
+    for ((i, tr), h) in seq.audio_tracks.iter().enumerate().zip(&audio_heights) {
+        let rect = Rect::from_min_max(pos2(content.min.x, a_top), pos2(content.max.x, a_top + *h));
+        a_top += *h;
         rows.push(Row { track: tr.id, kind: TrackKind::Audio, index: i, rect, lane: app.ui.timeline.track_lanes.contains_key(&tr.id.0) });
     }
     let (v_scroll, a_scroll) = (app.ui.timeline.v_scroll, app.ui.timeline.a_scroll);
@@ -650,7 +659,7 @@ fn draw_clips(
             let x0 = layout.x_of(start);
             let x1 = layout.x_of(start + dur);
             let body = Rect::from_min_max(pos2(x0, r.rect.min.y + 1.0), pos2(x1.max(x0 + 1.0), r.rect.max.y - 1.0));
-            draw_clip(app, ctx, &p, body, it, r.kind, selection.contains(&it.id), &t, rate);
+            draw_clip(app, ctx, &p, layout, (start, dur), body, it, r.kind, selection.contains(&it.id), &t, rate);
             if volume_line {
                 super::timeline_volume::paint(&p, body, it);
             }
@@ -682,7 +691,7 @@ fn draw_clips(
                 && let Some((_, it)) = seq.find_item(*cid)
             {
                 let body = Rect::from_min_max(pos2(layout.x_of(*start), r.rect.min.y + 1.0), pos2(layout.x_of(*start + *dur), r.rect.max.y - 1.0));
-                draw_clip(app, ctx, &p, body, it, r.kind, true, &t, rate);
+                draw_clip(app, ctx, &p, layout, (*start, *dur), body, it, r.kind, true, &t, rate);
                 if volume_line {
                     super::timeline_volume::paint(&p, body, it);
                 }
@@ -694,7 +703,7 @@ fn draw_clips(
                 && mt.unwrap_or(home) == r.track
             {
                 let body = Rect::from_min_max(pos2(layout.x_of(*start), r.rect.min.y + 1.0), pos2(layout.x_of(*start + *dur), r.rect.max.y - 1.0));
-                draw_clip(app, ctx, &p, body, it, r.kind, true, &t, rate);
+                draw_clip(app, ctx, &p, layout, (*start, *dur), body, it, r.kind, true, &t, rate);
                 app.auto.add(&format!("timeline.clip.{}.copy", cid.0), body.intersect(content), &it.name);
             }
         }

@@ -49,6 +49,7 @@ pub mod credits;
 pub mod dock;
 mod dock_ui;
 pub mod exit_hook;
+pub mod extensions;
 mod legacy_dropdown;
 /// Thumbnail textures kept before the least recently used are freed (each is up to 320 px wide).
 const MAX_THUMB_TEXTURES: usize = 512;
@@ -212,6 +213,8 @@ struct NativeTimelineDrop {
 pub struct FilmcraftApp {
     pub session: Session,
     pub(crate) script_practice: Option<panels::script::Practice>,
+    /// A project opening or import running on a worker with the session (see `app::heavy`).
+    pub(crate) heavy: Option<app::heavy::HeavyJob>,
     pub ui: UiState,
     pub tokens: Tokens,
     pub frames: Arc<FrameServer>,
@@ -274,6 +277,8 @@ pub struct FilmcraftApp {
     /// How the `--control` listener came up (set by the host): `ui.inspect` reports it under
     /// `control`, so a port that failed to bind is visible to agents, not just stderr (#3313).
     pub control_status: Option<ControlStatus>,
+    /// Mod: the CEP extension host the app started (Window ▸ Extensions), if one is installed.
+    pub extensions: Option<crate::extensions::ExtensionHost>,
     /// The workspace the dock area shows: `ui.dock` stays the saved source of truth, and this
     /// follows it (`dock_ui::sync_live`). One `Arc` across frames, so an idle pass reads no spec.
     pub(crate) dock_live: Arc<dock::Workspace>,

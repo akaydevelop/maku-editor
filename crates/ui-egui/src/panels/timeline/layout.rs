@@ -48,7 +48,10 @@ impl Layout {
     pub fn shown(&self, row: &Row) -> Rect {
         let mut r = row.rect;
         match row.kind {
-            TrackKind::Video => r.max.y = r.max.y.min(self.split_y),
+            TrackKind::Video => {
+                r.min.y = r.min.y.max(self.content.min.y);
+                r.max.y = r.max.y.min(self.split_y);
+            }
             TrackKind::Audio => {
                 r.min.y = r.min.y.max(self.split_y + DIVIDER_H);
                 r.max.y = r.max.y.min(self.content.max.y - MASTER_H);
@@ -78,17 +81,27 @@ pub(super) fn new_track_at(seq: &Sequence, layout: &Layout, y: f32, vh: f32, ah:
     }
 }
 
-/// The top of each of `n` video rows `vh` high, V1 first: V1 sits at the bottom of `area` and the
-/// tracks stack upward; `v_scroll` (clamped here) shifts them up. Also gives the largest `v_scroll`.
-/// The scroll range includes one empty track's height above the top track: without it, tracks that
-/// fill the area leave no space where a drop adds a new one (#1522).
-pub(super) fn video_row_tops(area: Rect, n: usize, vh: f32, v_scroll: &mut f32) -> (Vec<f32>, f32) {
-    let total = (n + 1) as f32 * vh;
-    let v_off = (area.height() - total).max(0.0);
+/// The top of each video row (V1 first, stacking upward from the bottom of `area`) given per-track
+/// `heights` and one `empty_h` track height above the top track (#1522); clamps `v_scroll` and
+/// returns `(tops, max_v_scroll)`.
+pub(super) fn video_row_tops_heights(area: Rect, heights: &[f32], empty_h: f32, v_scroll: &mut f32) -> (Vec<f32>, f32) {
+    let total = empty_h + heights.iter().sum::<f32>();
     let max_vs = (total - area.height()).max(0.0);
     *v_scroll = v_scroll.clamp(0.0, max_vs);
-    let tops = (0..n).map(|i| area.min.y + v_off + (n - i) as f32 * vh - (max_vs - *v_scroll)).collect();
+    let mut tops = Vec::with_capacity(heights.len());
+    let mut bottom = area.max.y + *v_scroll;
+    for &h in heights {
+        let top = bottom - h;
+        tops.push(top);
+        bottom = top;
+    }
     (tops, max_vs)
+}
+
+/// The top of each of `n` video rows `vh` high, V1 first (uniform-height wrapper for tests).
+#[cfg(test)]
+pub(super) fn video_row_tops(area: Rect, n: usize, vh: f32, v_scroll: &mut f32) -> (Vec<f32>, f32) {
+    video_row_tops_heights(area, &vec![vh; n], vh, v_scroll)
 }
 
 /// How far the Timeline reaches, in seconds: ten minutes past the end of the sequence. Premiere

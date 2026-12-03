@@ -106,36 +106,21 @@ fn none() -> Value {
 }
 
 #[test]
-fn the_wheel_moves_the_tracks_up_and_down() {
+fn plain_wheel_and_ctrl_wheel_both_scroll_horizontally() {
     let mut d = Driver::tall();
-    // over the video tracks: wheeling up brings the higher tracks in (Video 1 is at the bottom)
-    d.wheel(0.2, 0.0, 40.0, none());
-    assert_eq!(d.view(), (4.0, 50.0, 40.0, 0.0), "the video tracks moved, nothing else");
-    d.wheel(0.2, 0.0, -25.0, none());
-    assert_eq!(d.view(), (4.0, 50.0, 15.0, 0.0));
-    // over the audio tracks: wheeling down brings the lower tracks in
-    d.wheel(0.8, 0.0, -30.0, none());
-    assert_eq!(d.view(), (4.0, 50.0, 15.0, 30.0));
-    // neither half goes past its first or last track
-    d.wheel(0.2, 0.0, -1e6, none());
-    d.wheel(0.8, 0.0, 1e6, none());
+    // plain wheel scrolls horizontally
+    d.wheel(0.2, 0.0, -100.0, none());
+    assert_eq!(d.view(), (6.0, 50.0, 0.0, 0.0), "plain wheel scrolls sideways");
+    d.wheel(0.8, 0.0, 100.0, none());
     assert_eq!(d.view(), (4.0, 50.0, 0.0, 0.0));
-    d.wheel(0.8, 0.0, -1e6, none());
-    let (_, _, _, lowest) = d.view();
-    assert!(lowest > 100.0 && lowest < 15.0 * 200.0, "{lowest}");
-}
-
-#[test]
-fn cmd_wheel_moves_the_timeline_sideways_and_option_wheel_zooms() {
-    let mut d = Driver::tall();
-    // Cmd + wheel: sideways, a point of wheel for a point of Timeline; the tracks stay
+    // Ctrl/Cmd + wheel scrolls horizontally too
     d.wheel(0.2, 0.0, -100.0, json!({"command": true}));
-    assert_eq!(d.view(), (6.0, 50.0, 0.0, 0.0), "100 points at 50 points a second: 2 s later");
+    assert_eq!(d.view(), (6.0, 50.0, 0.0, 0.0));
     d.wheel(0.8, 0.0, 250.0, json!({"command": true}));
     assert_eq!(d.view(), (1.0, 50.0, 0.0, 0.0));
     d.wheel(0.8, 0.0, 1e5, json!({"command": true}));
     assert_eq!(d.view().0, 0.0, "not before the start");
-    // Option + wheel: zoom about the pointer; it is not what Cmd + wheel does
+    // Option/Alt + wheel zooms about the pointer
     d.ok("ui.set", json!({"timeline": {"scroll": 4.0}}));
     d.frames(3);
     let tracks = d.rect("timeline.tracks");
@@ -147,28 +132,49 @@ fn cmd_wheel_moves_the_timeline_sideways_and_option_wheel_zooms() {
     assert_eq!((v, a), (0.0, 0.0));
     d.wheel(0.2, 0.0, -20.0, json!({"alt": true}));
     assert!((d.view().1 - 48.0).abs() < 1e-6, "and out again");
-    // a sideways gesture (trackpad swipe, tilt wheel) is sideways whatever is held; so is Shift
+    // trackpad horizontal swipe scrolls horizontally
     d.ok("ui.set", json!({"timeline": {"pps": 50.0, "scroll": 4.0}}));
     d.frames(3);
     d.wheel(0.2, -50.0, 5.0, none());
     assert_eq!(d.view(), (5.0, 50.0, 0.0, 0.0));
-    d.wheel(0.2, 0.0, -50.0, json!({"shift": true}));
-    assert_eq!(d.view(), (6.0, 50.0, 0.0, 0.0));
 }
 
-/// Settings ▸ Timeline ▸ Timeline Mouse Scrolling "Horizontal": the wheel moves the Timeline
-/// sideways and Cmd + wheel moves the tracks.
 #[test]
-fn the_mouse_scrolling_setting_swaps_wheel_and_cmd_wheel() {
+fn shift_wheel_resizes_video_or_audio_tracks_over_timeline_and_headers() {
     let mut d = Driver::tall();
-    assert_eq!(d.app().session.prefs.timeline.mouse_scrolling, "vertical", "Premiere's default on macOS");
-    d.app().session.prefs.timeline.mouse_scrolling = "horizontal".into();
-    d.wheel(0.2, 0.0, -100.0, none());
-    assert_eq!(d.view(), (6.0, 50.0, 0.0, 0.0));
-    d.wheel(0.2, 0.0, 40.0, json!({"command": true}));
-    assert_eq!(d.view(), (6.0, 50.0, 40.0, 0.0));
-    d.wheel(0.2, 0.0, 20.0, json!({"alt": true}));
-    assert!((d.view().1 - 60.0).abs() < 1e-6, "Option + wheel zooms either way");
+    d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 60.0, "audioTrackHeight": 60.0}}));
+    d.frames(3);
+    // Shift + wheel over video half of timeline resizes all video tracks only
+    d.wheel(0.2, 0.0, 40.0, json!({"shift": true}));
+    assert_eq!(d.app().ui.timeline.video_track_h, 70.0);
+    assert_eq!(d.app().ui.timeline.audio_track_h, 60.0);
+    // Shift + wheel over audio half of timeline resizes all audio tracks only
+    d.wheel(0.8, 0.0, 40.0, json!({"shift": true}));
+    assert_eq!(d.app().ui.timeline.video_track_h, 70.0);
+    assert_eq!(d.app().ui.timeline.audio_track_h, 70.0);
+    // Shift + wheel hovering over a single track header resizes ONLY that hovered track
+    let (v1_id, v2_id, a1_id, a2_id) = {
+        let seq = d.app().session.active_sequence().unwrap();
+        (seq.video_tracks[0].id, seq.video_tracks[1].id, seq.audio_tracks[0].id, seq.audio_tracks[1].id)
+    };
+    let (header_x, v1_y, a1_y) = {
+        let l = d.app().tl.layout.as_ref().unwrap();
+        let v1_row = l.rows.iter().find(|r| r.track == v1_id).unwrap();
+        let a1_row = l.rows.iter().find(|r| r.track == a1_id).unwrap();
+        (l.content.min.x - 40.0, v1_row.rect.center().y, a1_row.rect.center().y)
+    };
+    d.ok("ui.scroll", json!({"x": header_x, "y": v1_y, "dx": 0.0, "dy": -40.0, "modifiers": {"shift": true}}));
+    d.frames(3);
+    assert_eq!(d.app().ui.timeline.track_height(v1_id, filmcraft_project::TrackKind::Video), 60.0);
+    assert_eq!(d.app().ui.timeline.track_height(v2_id, filmcraft_project::TrackKind::Video), 70.0);
+    assert_eq!(d.app().ui.timeline.track_height(a1_id, filmcraft_project::TrackKind::Audio), 70.0);
+    // And on an audio header (including Shift-mapped horizontal wheel delta): only A1 changes
+    d.ok("ui.scroll", json!({"x": header_x, "y": a1_y, "dx": -40.0, "dy": 0.0, "modifiers": {"shift": true}}));
+    d.frames(3);
+    assert_eq!(d.app().ui.timeline.track_height(a1_id, filmcraft_project::TrackKind::Audio), 60.0);
+    assert_eq!(d.app().ui.timeline.track_height(a2_id, filmcraft_project::TrackKind::Audio), 70.0);
+    assert_eq!(d.app().ui.timeline.track_height(v1_id, filmcraft_project::TrackKind::Video), 60.0);
+    assert_eq!(d.app().ui.timeline.track_height(v2_id, filmcraft_project::TrackKind::Video), 70.0);
 }
 
 /// The view cannot leave the Timeline: scrolled 39 minutes past a 26 second sequence, nothing was

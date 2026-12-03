@@ -85,6 +85,9 @@ pub fn step(h: &mut AppHarness, edit: impl FnOnce(&mut egui::RawInput)) {
     eframe::App::raw_input_hook(h.state_mut(), &ctx, &mut raw);
     *h.input_mut() = raw;
     h.step();
+    // a project opening or import started this frame runs on a worker: finish it here, so the
+    // next frame and the test see its result as before
+    h.state_mut().wait_for_background();
 }
 
 /// [`step`] with a repaint requested: direct engine edits in a harness do not wake the event loop.
@@ -95,6 +98,9 @@ pub fn step_repaint(h: &mut AppHarness) {
     *h.input_mut() = raw;
     ctx.request_repaint();
     h.step();
+    // a project opening or import started this frame runs on a worker: finish it here, so the
+    // next frame and the test see its result as before
+    h.state_mut().wait_for_background();
 }
 
 /// The `[x, y, w, h]` rect of a `ui.elements` entry.

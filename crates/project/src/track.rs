@@ -223,6 +223,14 @@ impl TrackItem {
     pub fn effect(&self, id: &str) -> Option<&EffectInstance> {
         self.effects.iter().find(|e| e.effect == id)
     }
+    /// Motion's own motion blur at media time `mt`: the shutter angle in degrees when Motion is on,
+    /// its Motion Blur box is ticked and the angle is not zero.
+    pub fn motion_blur_angle(&self, mt: Tick) -> Option<f64> {
+        let m = self.effect("motion").filter(|m| m.enabled)?;
+        let on = m.param("motion_blur").and_then(|p| p.value.as_bool()).unwrap_or(false);
+        let angle = m.f64_at("shutter_angle", mt);
+        (on && angle > 0.5).then_some(angle.min(360.0))
+    }
     pub fn effect_mut(&mut self, id: &str) -> Option<&mut EffectInstance> {
         self.effects.iter_mut().find(|e| e.effect == id)
     }

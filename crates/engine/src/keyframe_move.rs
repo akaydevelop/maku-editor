@@ -131,6 +131,59 @@ pub(crate) fn interpolate_many(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+const EASING: &str = "keyframes.setEasing";
+
+/// The segments to ease: in each lane, every segment between two selected keys, and for a lane with
+/// one selected key, the segment leaving it. Indices into the lane's keyframes.
+fn eased_segments(times: &[Tick], selected: &HashSet<Tick>) -> Vec<usize> {
+    let picked: Vec<usize> = times.iter().enumerate().filter(|(_, t)| selected.contains(t)).map(|(i, _)| i).collect();
+    match picked.as_slice() {
+        [] => Vec::new(),
+        [one] => (*one + 1 < times.len()).then_some(*one).into_iter().collect(),
+        many => many.windows(2).filter(|w| w[1] == w[0] + 1).map(|w| w[0]).collect(),
+    }
+}
+
+/// `keyframes.setEasing`: gives the selected keyframe segments the cubic-bezier curve
+/// `[x1, y1, x2, y2]` (CSS order, in the segment's normalized time and value), all in one undo step.
+pub(crate) fn set_easing(s: &mut Session, p: &Value) -> Result<Value> {
+    let raw = p.get("keyframes").and_then(Value::as_array).ok_or_else(|| bad(EASING, "need keyframes"))?;
+    if raw.is_empty() || raw.len() > MAX_KEYS {
+        return Err(bad(EASING, "keyframe count must be between 1 and 4096"));
+    }
+    let keys: Vec<Key> = serde_json::from_value(Value::Array(raw.clone())).map_err(|_| bad(EASING, "invalid keyframe reference"))?;
+    let curve: Vec<f64> = p.get("curve").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+    let [x1, y1, x2, y2] = curve.as_slice() else { return Err(bad(EASING, "need `curve`: [x1, y1, x2, y2]")) };
+    if ![*x1, *y1, *x2, *y2].iter().all(|v| v.is_finite()) || !(0.0..=1.0).contains(x1) || !(0.0..=1.0).contains(x2) || y1.abs() > 4.0 || (y2 - 1.0).abs() > 4.0
+    {
+        return Err(bad(EASING, "x1 and x2 must be within 0..1, y1 and y2 within -3..4"));
+    }
+    let (x1, y1, x2, y2) = (*x1, *y1, *x2, *y2);
+    let mut lanes: BTreeMap<Lane, HashSet<Tick>> = BTreeMap::new();
+    for k in keys {
+        lanes.entry((k.clip, k.effect, k.mask, k.param)).or_default().insert(k.time);
+    }
+    let segments = s.edit_sequence("Keyframe Easing", |sequence, _, _| {
+        let mut count = 0;
+        for (lane, selected) in &lanes {
+            let param = param_mut(sequence, lane, EASING)?;
+            let times: Vec<Tick> = param.keyframes.iter().map(|k| k.time).collect();
+            for i in eased_segments(&times, selected) {
+                let (a, b) = param.keyframes.split_at_mut(i + 1);
+                let (a, b) = (&mut a[i], &mut b[0]);
+                a.interp = filmcraft_project::Interpolation::Bezier;
+                a.out_influence = x1.max(0.01);
+                a.out_y = y1;
+                b.in_influence = (1.0 - x2).max(0.01);
+                b.in_y = 1.0 - y2;
+                count += 1;
+            }
+        }
+        Ok(count)
+    })?;
+    Ok(json!({"segments": segments}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,5 +322,36 @@ mod tests {
                 assert_eq!(diff, delta.0 * 2 * if reverse { -1 } else { 1 });
             }
         }
+    }
+
+    fn scale_at(s: &Session, key: &Value, frac: f64) -> (f64, f64, f64) {
+        let it = s.active_sequence().unwrap().find_item(ClipId(key["clip"].as_u64().unwrap())).unwrap().1;
+        let p = &it.effects[key["effect"].as_u64().unwrap() as usize].params["scale"];
+        let (a, b) = (p.keyframes[0].time, p.keyframes[1].time);
+        let t = Tick(a.0 + ((b.0 - a.0) as f64 * frac) as i64);
+        (p.f64_at(a), p.f64_at(t), p.f64_at(b))
+    }
+
+    #[test]
+    fn easing_reaches_past_the_end_value_with_an_overshoot_curve_and_undoes_in_one_step() {
+        let (mut s, keys) = fixture();
+        // two different values so the segment moves
+        let it = s.active_sequence().unwrap().find_item(ClipId(keys[1]["clip"].as_u64().unwrap())).unwrap().1;
+        let mt = keys[1]["time"].as_i64().unwrap();
+        let start = it.start + Tick(mt - it.source_in.0);
+        s.execute("playhead.set", json!({"time": start.0})).unwrap();
+        s.execute("effects.setParam", json!({"clip": keys[1]["clip"], "effect": "motion", "param": "scale", "value": 200.0})).unwrap();
+        let undo = s.history.undo.len();
+        let scale_keys = json!([keys[0], keys[1]]);
+        let r = s.execute(EASING, json!({"keyframes": scale_keys, "curve": [0.34, 1.56, 0.64, 1.0]})).unwrap();
+        assert_eq!(r["segments"], 1);
+        let (from, late, to) = scale_at(&s, &keys[0], 0.8);
+        assert!(to > from && late > to, "an overshoot curve passes the end value: {from} {late} {to}");
+        assert_eq!(s.history.undo.len(), undo + 1);
+        s.execute(EASING, json!({"keyframes": scale_keys, "curve": [0.42, 0.0, 0.58, 1.0]})).unwrap();
+        let (from, early, _) = scale_at(&s, &keys[0], 0.2);
+        let linear = from + (to - from) * 0.2;
+        assert!(early < linear, "an ease-in-out starts slower than linear: {early} vs {linear}");
+        assert!(s.execute(EASING, json!({"keyframes": scale_keys, "curve": [1.5, 0.0, 0.5, 1.0]})).is_err());
     }
 }

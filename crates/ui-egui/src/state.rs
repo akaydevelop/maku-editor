@@ -215,12 +215,49 @@ pub struct TimelineView {
     /// (`volume`, `pan`, `mute`, `send.<i>.level`, `fx.<slot>.<param>`).
     #[serde(default)]
     pub track_lanes: std::collections::BTreeMap<u64, String>,
+    /// Per-track height overrides (track id → height in points). Tracks absent here use
+    /// `video_track_h` / `audio_track_h`.
+    #[serde(default)]
+    pub track_heights: std::collections::BTreeMap<u64, f32>,
 }
 
 impl TimelineView {
     /// The zoom / scroll animation is still running (element rects are moving).
     pub fn animating(&self) -> bool {
         self.pps != self.target_pps || self.scroll != self.target_scroll
+    }
+
+    /// Display height of `track` (falls back to `video_track_h` / `audio_track_h`).
+    pub fn track_height(&self, track: filmcraft_project::TrackId, kind: filmcraft_project::TrackKind) -> f32 {
+        let default = match kind {
+            filmcraft_project::TrackKind::Video => self.video_track_h,
+            filmcraft_project::TrackKind::Audio => self.audio_track_h,
+        };
+        self.track_heights.get(&track.0).copied().unwrap_or(default).clamp(22.0, 220.0)
+    }
+
+    /// Adjust one track's height by `delta` points, leaving every other track unchanged.
+    pub fn adjust_track_height(&mut self, track: filmcraft_project::TrackId, kind: filmcraft_project::TrackKind, delta: f32) {
+        let h = (self.track_height(track, kind) + delta).clamp(22.0, 220.0);
+        self.track_heights.insert(track.0, h);
+    }
+
+    /// Adjust every track of `kind` in `seq` (and the default height for `kind`) by `delta` points.
+    pub fn adjust_kind_heights(&mut self, seq: &filmcraft_project::Sequence, kind: filmcraft_project::TrackKind, delta: f32) {
+        let base = match kind {
+            filmcraft_project::TrackKind::Video => &mut self.video_track_h,
+            filmcraft_project::TrackKind::Audio => &mut self.audio_track_h,
+        };
+        *base = (*base + delta).clamp(22.0, 220.0);
+        let tracks = match kind {
+            filmcraft_project::TrackKind::Video => &seq.video_tracks,
+            filmcraft_project::TrackKind::Audio => &seq.audio_tracks,
+        };
+        for tr in tracks {
+            if let Some(h) = self.track_heights.get_mut(&tr.id.0) {
+                *h = (*h + delta).clamp(22.0, 220.0);
+            }
+        }
     }
 }
 
@@ -247,6 +284,7 @@ impl Default for TimelineView {
             seen_playhead: None,
             fit_empty: None,
             track_lanes: Default::default(),
+            track_heights: Default::default(),
         }
     }
 }

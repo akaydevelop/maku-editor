@@ -183,8 +183,7 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
             }
             if eresp.dragged() {
                 let d = eresp.drag_delta().y * if r.kind == TrackKind::Video { -1.0 } else { 1.0 };
-                let h = if r.kind == TrackKind::Video { &mut app.ui.timeline.video_track_h } else { &mut app.ui.timeline.audio_track_h };
-                *h = (*h + d).clamp(22.0, 220.0);
+                app.ui.timeline.adjust_kind_heights(seq, r.kind, d);
             }
         }
         let resp = ui.interact(
@@ -193,8 +192,9 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
             Sense::click(),
         );
         if resp.double_clicked() {
-            let h = if r.kind == TrackKind::Video { &mut app.ui.timeline.video_track_h } else { &mut app.ui.timeline.audio_track_h };
-            *h = if *h < 50.0 { 64.0 } else { 30.0 };
+            let cur = app.ui.timeline.track_height(r.track, r.kind);
+            let next = if cur < 50.0 { 64.0 } else { 30.0 };
+            app.ui.timeline.track_heights.insert(r.track.0, next);
         }
     }
     // column separator

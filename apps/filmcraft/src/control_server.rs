@@ -68,6 +68,36 @@ pub fn start(port: u16, ctx: egui::Context) -> (Receiver<ControlRequest>, Arc<At
     start_with_token(port, ctx, std::env::var("FILMCRAFT_CONTROL_TOKEN").ok())
 }
 
+/// Mod: a control server for this app's own helpers (the CEP extension host): a free localhost port
+/// and a fresh token, both handed to the helper only. None when no port could be bound.
+pub fn start_private(ctx: egui::Context) -> Option<(Receiver<ControlRequest>, Arc<AtomicBool>, u16, String)> {
+    let token = private_token();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
+    let port = listener.local_addr().ok()?.port();
+    let (tx, rx) = channel::<ControlRequest>();
+    let ready = Arc::new(AtomicBool::new(false));
+    let loop_ready = Arc::clone(&ready);
+    let loop_token = token.clone();
+    std::thread::spawn(move || accept_loop(listener, tx, ctx, loop_token, loop_ready));
+    log::info!("private control server for the extension host on 127.0.0.1:{port}");
+    Some((rx, ready, port, token))
+}
+
+/// 64 hex characters from the standard library's per-process random hash keys, mixed with the
+/// time and process id: a credential for a localhost helper the app starts itself.
+fn private_token() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut out = String::with_capacity(64);
+    for i in 0..4u64 {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(i);
+        h.write_u32(std::process::id());
+        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+        out.push_str(&format!("{:016x}", h.finish()));
+    }
+    out
+}
+
 fn start_with_token(port: u16, ctx: egui::Context, token: Option<String>) -> (Receiver<ControlRequest>, Arc<AtomicBool>, Option<DisabledWhy>) {
     let (tx, rx) = channel::<ControlRequest>();
     // An inherited environment variable shares the credential with the owner's bridge process
@@ -154,7 +184,12 @@ fn serve_with_timeout(
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
+    // Mod: replies are written token by token (`writeln!` of a JSON value); unbuffered, with Nagle
+    // on, each large reply stalled on delayed ACKs (~200 ms a round, 400+ ms per `sequence.inspect`).
+    // One buffered write per reply (flushed after each line) and no Nagle delay.
+    let _ = stream.set_nodelay(true);
     let read = stream.try_clone()?;
+    let stream = std::io::BufWriter::with_capacity(256 * 1024, stream);
     serve_lines(read, stream, token, |method, params| {
         // Until the app can drain the queue, a request would outlive its 60 s reply wait and
         // still run after startup: reject it instead, so a client retry is the only copy (#3436).

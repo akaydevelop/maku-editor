@@ -216,6 +216,26 @@ fn effect_tiers_are_ordered() {
     assert_eq!(effect_cost_ms("gaussian_blur"), effect_cost_ms("lumetri"));
 }
 
+#[test]
+fn adjustment_layer_with_gpu_transform_is_realtime_not_red() {
+    let (mut p, matte, _ocean, seq) = setup();
+    p.sequence_mut(seq).unwrap().settings.frame_rate = FrameRate::FPS_60;
+    place(&mut p, seq, 0, matte, 0, 48);
+    let adj_item = p.add_item(
+        "Adjustment Layer",
+        Label::Lavender,
+        ItemKind::AdjustmentLayer { width: 1920, height: 1080, rate: FrameRate::FPS_60, duration: FrameRate::FPS_24.tick_of(48) },
+        None,
+    );
+    let adj = place(&mut p, seq, 1, adj_item, 0, 24);
+    add_fx(&mut p, seq, adj, "transform");
+    let adj_cpu = place(&mut p, seq, 1, adj_item, 24, 24);
+    add_fx(&mut p, seq, adj_cpu, "emboss");
+    let s = video_segments(&p, seq);
+    assert_eq!(segment_at(&s, 10).unwrap().need, Need::Realtime, "GPU adjustment layer + Transform should be yellow/realtime at 60fps, not red");
+    assert_eq!(segment_at(&s, 80).unwrap().need, Need::Render, "CPU-only adjustment layer effect (emboss) stays red at 60fps");
+}
+
 /// Times every standard video effect on a 1080p frame (run with `--release --ignored --nocapture`)
 /// to calibrate [`effect_cost_ms`].
 #[test]

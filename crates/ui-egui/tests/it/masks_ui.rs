@@ -369,6 +369,7 @@ fn shift_constrains_pen_mask_segments_to_45_degrees() {
     d.exec("playhead.set", json!({"time": start + dur / 2}));
     d.exec("timeline.select", json!({"clips": [id]}));
     d.frames(3);
+    d.reveal("effectControls.opacity.mask.pen");
     d.ok("ui.click", json!({"id": "effectControls.opacity.mask.pen"}));
     d.frames(2);
     let pic = d.rect("program.picture");
@@ -413,6 +414,7 @@ fn marker_dialog_escape_does_not_discard_an_unfinished_pen_mask() {
     let marker_time = filmcraft_time::Tick::from_seconds_f64(2.0).0;
     let marker = d.exec("markers.add", json!({"time": marker_time, "name": "Mask draft"}))["marker"].as_u64().unwrap();
     d.frames(3);
+    d.reveal("effectControls.opacity.mask.pen");
     d.ok("ui.click", json!({"id": "effectControls.opacity.mask.pen"}));
     d.frames(2);
     let pic = d.rect("program.picture");
@@ -467,6 +469,7 @@ fn delete_and_undo_take_back_the_last_pen_point() {
         seq["video"][0]["items"].as_array().unwrap().iter().any(|c| c["clip"].as_u64() == Some(id))
     };
     let undo0 = undo_len(&mut d);
+    d.reveal("effectControls.opacity.mask.pen");
     d.ok("ui.click", json!({"id": "effectControls.opacity.mask.pen"}));
     d.frames(2);
     let pic = d.rect("program.picture");
@@ -500,6 +503,7 @@ fn delete_and_undo_take_back_the_last_pen_point() {
     assert!(p1.1 > p0.1 + 50.0, "second vertex is the one placed after the take-backs: {p0:?} {p1:?}");
 
     // Backspace on the only point closes the draft; Cmd+Z then undoes as usual
+    d.reveal("effectControls.opacity.mask.pen");
     d.ok("ui.click", json!({"id": "effectControls.opacity.mask.pen"}));
     d.frames(2);
     d.ok("ui.click", at(0.5, 0.5));

@@ -12,3 +12,7 @@ __pycache__/
 /.nightly-input
 /craft-i18n
 /craft-fonts
+
+# Personal mods: build outputs of the local helper tools
+/tools/*/target/
+/tools/*/node_modules/

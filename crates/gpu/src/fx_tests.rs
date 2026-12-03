@@ -224,6 +224,9 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("crop", vec![("left", fl(70.0)), ("right", fl(70.0)), ("feather", fl(5000.0))], false),
         ("edge_feather", vec![("amount", fl(30.0))], false),
         ("transform", vec![("scale_height", fl(150.0)), ("rotation", fl(30.0)), ("position", pt(30.0, 20.0)), ("opacity", fl(60.0))], false),
+        ("transform", vec![("scale_height", fl(40.0)), ("rotation", fl(12.0)), ("position", pt(32.0, 18.0))], false),
+        ("transform", vec![("scale_height", fl(20.0))], false),
+        ("crop", vec![("left", fl(-300.0)), ("zoom", ParamValue::Bool(true))], false),
         (
             "transform",
             vec![
@@ -578,9 +581,6 @@ fn hostile_parameters_are_bounded() {
         effect("offset", &[("shift", pt(f64::INFINITY, 0.0))]),
         effect("levels", &[("in_black", fl(f64::NEG_INFINITY))]),
         effect("transform", &[("scale_height", fl(1e300))]),
-        // minifying resamples (the CPU's mip path) stay on the CPU
-        effect("transform", &[("scale_height", fl(20.0))]),
-        effect("crop", &[("left", fl(-300.0)), ("zoom", ParamValue::Bool(true))]),
         effect("vignette", &[("amount", fl(f64::NAN))]),
         effect("vignette", &[("midpoint", fl(f64::INFINITY))]),
         effect("vignette", &[("roundness", fl(f64::NAN))]),
@@ -927,5 +927,38 @@ fn effect_source_integer_decimation_preserves_cpu_box_oracle() {
             let (worst, flips) = compare(&cpu, &gpu);
             assert!(worst <= EXACT && flips == 0.0, "{w}x{h} n{n} source box: {worst}, {flips}");
         }
+    }
+}
+
+/// Animated Transform with shutter-angle motion blur (`FxOp::MotionResample`), including shrinking
+/// scales that also trigger mip halving, matches the CPU reference on the GPU.
+#[test]
+fn transform_shutter_motion_blur_matches_cpu_on_gpu() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (w, h) = (96u32, 54u32);
+    let frame = VideoFrame::rgba_f32(w, h, picture(w, h));
+    for (label, scale) in [("normal", 115.0), ("shrinking", 35.0)] {
+        let mut e = effect("transform", &[("scale_height", fl(scale)), ("shutter_override", ParamValue::Bool(true)), ("shutter_angle", fl(180.0))]);
+        let pos = e.params.get_mut("position").unwrap();
+        pos.toggle_animation(Tick::ZERO);
+        pos.set_at(Tick::ZERO, pt(24.0, 27.0));
+        pos.set_at(Tick::from_seconds_f64(1.0), pt(72.0, 27.0));
+        let rot = e.params.get_mut("rotation").unwrap();
+        rot.toggle_animation(Tick::ZERO);
+        rot.set_at(Tick::ZERO, fl(-20.0));
+        rot.set_at(Tick::from_seconds_f64(1.0), fl(20.0));
+        let op = FxOp::eval(&e, &cx(Tick::from_seconds_f64(0.5), 1.0), w as usize, h as usize).expect("transform eval");
+        assert!(matches!(op, FxOp::MotionResample { .. }), "{label}: expected MotionResample, got {op:?}");
+        assert!(op.gpu_ok(), "{label}: MotionResample must be gpu_ok");
+        let fx = LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] };
+        let cpu = filmcraft_render::plan::effect_image(&frame, &fx);
+        let (gw, gh, gpu) = c.effect_image(&frame, &fx).expect("gpu motion resample");
+        assert_eq!((gw as usize, gh as usize, gpu.len()), (cpu.w, cpu.h, cpu.px.len()));
+        let (worst, flips) = compare(&cpu.px, &gpu);
+        assert!(worst <= EXACT && flips == 0.0, "{label} MotionResample GPU vs CPU: worst={worst}, flips={flips}");
     }
 }

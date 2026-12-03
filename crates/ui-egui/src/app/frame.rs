@@ -57,6 +57,7 @@ impl FilmcraftApp {
             ui.painter().rect_filled(full, 0.0, egui::Color32::BLACK);
             panels::monitor::show(self, ui, full, panels::monitor::Which::Program);
             ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+            self.sync_extensions(&ctx);
             return;
         }
         let header_h = if self.ui.show_header { header::HEIGHT } else { 0.0 };
@@ -76,6 +77,9 @@ impl FilmcraftApp {
         panels::dialogs::show(self, &ctx);
         panels::file_dialogs::show_overwrite(self, &ctx);
         updates_ui::show(self, ui);
+        panels::cutflow::poll(self, &ctx);
+        panels::downflow::poll(self, &ctx);
+        self.sync_extensions(&ctx);
         if !self.ui.show_status_bar {
             return;
         }

@@ -251,6 +251,7 @@
 	Plugins…	Plug-ins…
 	Polygon	Polígono
 	Preferences	Preferências
+	Premiere Pro Project…	Projeto do Premiere Pro…
 	Previous in Sequence	Anterior na sequência
 	Previous in Track	Anterior na faixa
 	Program	Programa
@@ -3693,3 +3694,119 @@
 	Toggle Color Grading Section	Alternar seção de gradação de cor
 	Color Grading Section	Seção de gradação de cor
 	Read Video Scopes	Ler escopos de vídeo
+	Extensions	Extensões
+	Extension	Extensão
+	Dock Inside FilmCraft	Acoplar no FilmCraft
+	Pop Out Window	Abrir em janela separada
+	Reload Extension	Recarregar extensão
+	Open DevTools	Abrir DevTools
+	Loading extension…	Carregando extensão…
+	CEP extension host is not running	Host de extensões CEP não está em execução
+	Relative to	Relativo a
+	Selection	Seleção
+	Each clip's own picture	A imagem de cada clipe
+	The box around all the selected clips	A caixa em volta de todos os clipes selecionados
+	The sequence frame	O quadro da sequência
+	Anchor point to {point}	Ponto de ancoragem: {point}
+	Keep picture in place	Manter a imagem no lugar
+	Move Position with the anchor point so the picture does not move	Mover a Posição junto com o ponto de ancoragem para a imagem não se mover
+	Select video clips in the Timeline	Selecione clipes de vídeo na Linha do tempo
+	1 clip selected	1 clipe selecionado
+	{n} clips selected	{n} clipes selecionados
+	Align Anchor Point	Alinhar ponto de ancoragem
+	Dialogs and Settings	Diálogos e configurações
+	Cutflow is closed	O Cutflow está fechado
+	Connecting…	Conectando…
+	Synced	Sincronizado
+	Connected	Conectado
+	Open Cutflow	Abra o Cutflow
+	The panel syncs with the Cutflow app on this computer. It connects by itself once Cutflow is open.	O painel sincroniza com o app Cutflow deste computador. Ele conecta sozinho quando o Cutflow estiver aberto.
+	Open a sequence	Abra uma sequência
+	Revision notes show up as markers on the sequence you link.	As notas de revisão aparecem como marcadores na sequência que você ligar.
+	No review rounds yet	Nenhuma rodada de revisão ainda
+	Load a review in Cutflow (Revisions tab), then link it here.	Carregue uma revisão no Cutflow (aba Revisões) e ligue aqui.
+	This sequence	Esta sequência
+	Sync it with	Sincronizar com
+	linked to {name}	ligada a {name}
+	Checking the markers on this sequence…	Conferindo os marcadores desta sequência…
+	{n} marker(s) already notes in this round	{n} marcador(es) já são notas desta rodada
+	{n} marker(s) for finished notes will be removed	{n} marcador(es) de notas concluídas serão removidos
+	Markers to turn into notes	Marcadores para virar notas
+	No text	Sem texto
+	{on} of {all} will become notes. The others stay as they are.	{on} de {all} vão virar notas. Os outros ficam como estão.
+	Open notes become markers. Delete a marker here and the note is done in Cutflow; tick a note in Cutflow and its marker goes away.	As notas abertas viram marcadores. Apague um marcador aqui e a nota fica feita no Cutflow; marque uma nota no Cutflow e o marcador some.
+	Stop syncing this sequence (markers stay)	Parar de sincronizar esta sequência (os marcadores ficam)
+	To do	A fazer
+	Every note is done.	Todas as notas estão feitas.
+	Nothing here.	Nada aqui.
+	Reopen	Reabrir
+	Done — removes the marker	Feito — remove o marcador
+	Move the playhead here	Mover o cursor para cá
+	Couldn't move the playhead: {e}	Não deu pra mover o cursor: {e}
+	Cutflow answered {status}	O Cutflow respondeu {status}
+	Cutflow sync needs the desktop app	A sincronização com o Cutflow precisa do app de desktop
+	Skipped {n} missing file(s)	{n} arquivo(s) ausente(s) ignorado(s)
+	Imported {n} file(s) into {bin}	{n} arquivo(s) importado(s) em {bin}
+	 ({n} missing skipped)	 ({n} ausente(s) ignorado(s))
+	, inserted at the playhead	, inserido(s) no cursor
+	, not inserted: {e}	, não inserido(s): {e}
+	No LOCALAPPDATA folder	Sem a pasta LOCALAPPDATA
+	Listening	Aguardando
+	Waiting: {e}	Esperando: {e}
+	Waiting to import	Esperando para importar
+	Starting…	Iniciando…
+	Watching {path}	Observando {path}
+	Waiting for downloads from DownFlow…	Esperando downloads do DownFlow…
+	Check Queue Now	Verificar fila agora
+	Curve Editor	Editor de curvas
+	Handle	Alça
+	In-Out	Entrada e saída
+	Ease In-Out	Suavizar entrada e saída
+	Sine	Seno
+	Quad	Quadrática
+	Cubic	Cúbica
+	Quart	Quártica
+	Quint	Quíntica
+	Expo	Exponencial
+	Circ	Circular
+	Back	Recuo
+	Swap the ease-in and ease-out sides	Troca os lados de entrada e saída
+	Load the curve of the first selected segment	Carrega a curva do primeiro segmento selecionado
+	Apply while editing	Aplicar ao editar
+	Select keyframes in Effect Controls	Selecione quadros-chave em Controles de efeito
+	Apply to 1 segment	Aplicar a 1 segmento
+	Apply to {n} segments	Aplicar a {n} segmentos
+	{name} — double-click applies	{name} — clique duplo aplica
+	My Curves	Minhas curvas
+	Save Curve	Salvar curva
+	Asset Library	Biblioteca de mídia
+	Add Folder	Adicionar pasta
+	Add a folder to the library	Adicionar uma pasta à biblioteca
+	Add a folder with +	Adicione uma pasta com +
+	Another file is still opening; try again when it has finished.	Outro arquivo ainda está abrindo; tente de novo quando terminar.
+	Favorite	Favorito
+	FilmCraft keeps responding while it works.	O FilmCraft continua respondendo enquanto trabalha.
+	Folders	Pastas
+	Images	Imagens
+	Import ({n})	Importar ({n})
+	Imported {n} file(s)	{n} arquivo(s) importado(s)
+	Importing	Importando
+	Importing Premiere Pro project	Importando projeto do Premiere Pro
+	Include sub-folders	Incluir subpastas
+	Insert ({n})	Inserir ({n})
+	Insert at the playhead	Inserir na agulha
+	Inserted {n} file(s) at the playhead	{n} arquivo(s) inserido(s) na agulha
+	Looking for media…	Procurando mídia…
+	No video, audio or image files here.	Nenhum arquivo de vídeo, áudio ou imagem aqui.
+	Open a sequence to insert into.	Abra uma sequência para inserir.
+	Opening project	Abrindo projeto
+	Opening stopped unexpectedly; the project was not opened.	A abertura parou inesperadamente; o projeto não foi aberto.
+	Preview size	Tamanho da prévia
+	Remove from Library	Remover da biblioteca
+	Scan the folders again	Ler as pastas de novo
+	Search files	Buscar arquivos
+	Star files to keep them here.	Marque arquivos com estrela para guardá-los aqui.
+	first {n} shown	mostrando os primeiros {n}
+	scanning…	lendo…
+	{n} file(s)	{n} arquivo(s)
+	{s} s — FilmCraft keeps responding while it works.	{s} s — o FilmCraft continua respondendo enquanto trabalha.

@@ -268,6 +268,8 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
             let la = la.map(|l| l.0).unwrap_or_else(|| Image::new(w, h));
             let lb = lb.map(|l| l.0).unwrap_or_else(|| Image::new(w, h));
             let p = tr.progress(t) as f32;
+            let p =
+                if matches!(tr.effect.effect.as_str(), "dip_to_black" | "dip_to_white") { transitions::dip_progress(p, a.is_some(), b.is_some()) } else { p };
             // Reverse plays the transition backwards (e.g. an iris closing on the outgoing clip)
             // while still going from A to B.
             let mixed = if tr.reverse {
@@ -565,7 +567,8 @@ pub(crate) fn item_layer_ex(
     let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());
     let want = (lin * opts.scale as f64).clamp(1.0 / 64.0, 1.0) as f32;
     let pi = project.item(item.item)?;
-    if matches!(pi.kind, ItemKind::Graphic { .. }) && !(item.has_opacity_masks() || opts.effects && item.has_standard_effects()) {
+    let blur = item.motion_blur_angle(mt);
+    if matches!(pi.kind, ItemKind::Graphic { .. }) && blur.is_none() && !(item.has_opacity_masks() || opts.effects && item.has_standard_effects()) {
         // vectors straight to the output: no resampling, crisp at any Motion scale
         let m = Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion);
         let mut canvas = Image::new(w, h);
@@ -578,7 +581,7 @@ pub(crate) fn item_layer_ex(
         && !(opts.effects && item.has_standard_effects())
         && !item.effect("opacity").is_some_and(|e| e.enabled && !e.masks.is_empty());
     let mut fetched = None;
-    if allow_region && plain_media {
+    if allow_region && plain_media && blur.is_none() {
         let (src, frame, n) = media_frame(item, t, sources, want, src_size)?;
         let (lw, lh) = frame.decimated_size(n);
         let px_scale = lw as f32 / src_size.0.max(1) as f32;
@@ -599,6 +602,7 @@ pub(crate) fn item_layer_ex(
         None => base_layer(project, seq, item, t, opts, sources, want)?,
     };
     let px_scale = layer.w as f32 / src_size.0.max(1) as f32;
+    let layer_px = px_scale as f64;
     // layer px → source px → sequence px → output px
     let m = Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion).then_apply(&Affine::scale(1.0 / px_scale as f64, 1.0 / px_scale as f64));
     // Effect sizes scale with the picture actually decoded over the width the project stored for the
@@ -627,9 +631,79 @@ pub(crate) fn item_layer_ex(
         }
     }
     mask::apply_opacity_masks(&mut layer, item, mt, mask_scale);
-    let placed = if layer.w == w && layer.h == h && identity_placement(&m) { layer } else { layer.transformed(w, h, &m) };
+    let placed = match blur {
+        // Motion's motion blur: the picture placed along the shutter, the samples averaged
+        Some(angle) => {
+            let place_at = |dt: Tick| {
+                let mt2 = item.effect_time_at(t + dt);
+                let mm = motion_matrix(seq, item, src_size, source_par(project, item.item), mt2);
+                Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&mm).then_apply(&Affine::scale(1.0 / layer_px, 1.0 / layer_px))
+            };
+            motion_blurred_placement(&layer, w, h, seq.settings.frame_rate.frame_duration(), angle, place_at)
+        }
+        None if layer.w == w && layer.h == h && identity_placement(&m) => layer,
+        None => layer.transformed(w, h, &m),
+    };
     let (op, bl) = opacity_blend(item, mt);
     Some(Layer::Full { image: placed, opacity: op, blend: bl, opaque: false })
+}
+
+/// Bounds on the samples of Motion's motion blur: at least the minimum for a layer that moves, then
+/// one per [`MOTION_BLUR_STEP_PX`] the layer's corners travel during the shutter, so a fast move blurs
+/// smoothly instead of showing separate copies.
+const MOTION_BLUR_MIN_SAMPLES: usize = 3;
+const MOTION_BLUR_MAX_SAMPLES: usize = 64;
+const MOTION_BLUR_STEP_PX: f64 = 1.5;
+
+/// How far (in output pixels) any corner of a `lw`×`lh` layer moves between two placements.
+fn corner_travel(a: &Affine, b: &Affine, lw: f64, lh: f64) -> f64 {
+    [(0.0, 0.0), (lw, 0.0), (0.0, lh), (lw, lh)]
+        .iter()
+        .map(|&(x, y)| {
+            let p = Vec2::new(x, y);
+            let (pa, pb) = (a.apply(p), b.apply(p));
+            ((pa.x - pb.x).powi(2) + (pa.y - pb.y).powi(2)).sqrt()
+        })
+        .fold(0.0, f64::max)
+}
+
+/// `layer` placed by `place_at(offset)` at offsets across a shutter of `angle` degrees (centred on the
+/// frame's time) and averaged: Motion's motion blur. A layer that does not move gets one sample.
+fn motion_blurred_placement(layer: &Image, w: usize, h: usize, frame: Tick, angle: f64, place_at: impl Fn(Tick) -> Affine + Sync) -> Image {
+    use rayon::prelude::*;
+    let span = frame.0 as f64 * angle / 360.0;
+    let at = |u: f64| place_at(Tick(((u - 0.5) * span).round() as i64));
+    let (first, mid, last) = (at(0.0), at(0.5), at(1.0));
+    let (lw, lh) = (layer.w as f64, layer.h as f64);
+    // The travel of the whole shutter, through its middle so a turn there counts.
+    let travel = corner_travel(&first, &mid, lw, lh) + corner_travel(&mid, &last, lw, lh);
+    if travel < 0.25 {
+        return layer.transformed(w, h, &mid);
+    }
+    let n = ((travel / MOTION_BLUR_STEP_PX).ceil() as usize + 1).clamp(MOTION_BLUR_MIN_SAMPLES, MOTION_BLUR_MAX_SAMPLES);
+    let k = 1.0 / n as f32;
+    // One accumulator per worker thread, not one image per sample.
+    (0..n)
+        .into_par_iter()
+        .fold(
+            || Image::new(w, h),
+            |mut acc, i| {
+                let part = layer.transformed(w, h, &at(i as f64 / (n - 1) as f64));
+                for (o, v) in acc.px.iter_mut().zip(part.px.iter()) {
+                    *o += v * k;
+                }
+                acc
+            },
+        )
+        .reduce(
+            || Image::new(w, h),
+            |mut a, b| {
+                for (o, v) in a.px.iter_mut().zip(b.px.iter()) {
+                    *o += v;
+                }
+                a
+            },
+        )
 }
 
 /// The layer of a plain media frame (see [`item_layer_ex`]): only the part with alpha when the frame

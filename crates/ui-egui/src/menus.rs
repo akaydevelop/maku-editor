@@ -26,6 +26,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("window.dockPanel", "Dock Panel", [], None),
     uic!("window.floatPanel", "Undock Panel", [], None),
     uic!("window.closePanel", "Close Panel", [], None),
+    uic!("extensions.list", "List Extension Panels", [], None),
+    uic!("extensions.open", "Open Extension Panel", [], None),
     uic!("app.language.english", "English", ["Edit", "Language"], None),
     // Alphabetical by the language's own name after English; Cyrillic, then CJK names follow
     // the Latin ones. Settings ▸ General ▸ Interface Language lists them the same way.
@@ -384,6 +386,21 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     }
     if let Some(result) = crate::dock_ui::route(app, ctx, id, &params) {
         return result;
+    }
+    if let Some(rest) = id.strip_prefix(crate::extensions::COMMAND_PREFIX) {
+        return app.open_extension_panel(rest);
+    }
+    match id {
+        "extensions.list" => {
+            let host = app.extensions.as_ref().ok_or("the CEP extension host is not running")?;
+            let panels: Vec<Value> = host.panels().into_iter().map(|p| json!({"id": p.id, "name": p.name, "dockable": p.dockable})).collect();
+            return Ok(json!({"status": host.status(), "panels": panels}));
+        }
+        "extensions.open" => {
+            let id = params.get("id").and_then(Value::as_str).ok_or("extensions.open needs an id")?;
+            return app.open_extension_panel(id);
+        }
+        _ => {}
     }
     if let Some(rest) = id.strip_prefix("window.panel.") {
         let p = PanelKind::from_name(rest).ok_or_else(|| format!("unknown panel `{rest}`"))?;
@@ -784,6 +801,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     // File dialogs for commands that need a path.
     if menu
         && ((id == "file.import" && params.get("paths").is_none() && params.get("path").is_none())
+            || (id == "premiere.import" && params.get("path").is_none())
             || (id == "file.importImageSequence" && params.get("path").is_none())
             || (id == "file.saveAs" && params.get("path").is_none())
             || (id == "file.saveCopy" && params.get("path").is_none())
@@ -801,6 +819,12 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     // first ends an automation pass where playback actually was, not where the step lands.
     if parks_playhead(id) && app.playback.playing {
         app.stop();
+    }
+    // opening a project or importing files runs on a worker behind a loading screen, so the
+    // window keeps responding (the control channel's `engine.execute` still runs it in place)
+    if menu && crate::app::heavy::is_heavy(id, &params) {
+        let done = id.to_string();
+        return app.run_heavy(id, params, move |app, r| crate::app::heavy::report(app, &done, r));
     }
     let save_path = params.get("path").and_then(Value::as_str).map(str::to_string);
     let r = app.session.execute(id, params).map_err(|e| e.to_string());
@@ -1127,8 +1151,77 @@ pub fn menu_items(app: &FilmcraftApp) -> Vec<MenuItem> {
         }
     }
     crate::panels::workspaces::menu(app, &mut v);
+    // Mod: Window ▸ Extensions lists the CEP extension panels the host found: dockable panels A–Z
+    // by their own names, and their dialogs and settings windows in a submenu of their own.
+    if let Some(host) = &app.extensions {
+        for e in extension_menu(&host.panels()) {
+            let checked = e.dockable.then(|| app.ui.dock.contains(&PanelKind::extension(&e.id)));
+            v.push(MenuItem {
+                id: format!("{}{}", crate::extensions::COMMAND_PREFIX, e.id),
+                label: e.label,
+                path: e.path,
+                shortcut: None,
+                enabled: true,
+                checked,
+            });
+        }
+    }
     open_recent(&mut v, &app.session, |n| app.ui.language.tr(n).to_string());
     v
+}
+
+/// One Window ▸ Extensions entry.
+#[derive(Debug, PartialEq)]
+struct ExtensionEntry {
+    id: String,
+    label: String,
+    path: Vec<String>,
+    dockable: bool,
+}
+
+/// A readable name for an extension whose manifest gives none (its id): the last parts of the id,
+/// `com.leyero.easify3.preferences` → `Easify3 — Preferences`.
+fn extension_label(name: &str, id: &str) -> String {
+    let looks_like_id = !name.contains(' ') && name.matches('.').count() >= 2;
+    if !looks_like_id && !name.trim().is_empty() {
+        return name.trim().to_string();
+    }
+    let parts: Vec<&str> = id.split('.').filter(|p| !p.is_empty()).collect();
+    let word = |w: &str| {
+        let w = w.replace(['_', '-'], " ");
+        let mut c = w.chars();
+        c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    };
+    match parts.as_slice() {
+        [.., product, last] if parts.len() >= 3 => format!("{} — {}", word(product), word(last)),
+        [.., last] => word(last),
+        [] => id.to_string(),
+    }
+}
+
+/// Window ▸ Extensions: dockable panels sorted by name (same names told apart by their id's last
+/// part), then a "Dialogs and Settings" submenu with the rest.
+fn extension_menu(panels: &[crate::extensions::ExtensionPanel]) -> Vec<ExtensionEntry> {
+    let base: Vec<String> = crate::extensions::MENU.iter().map(|s| s.to_string()).collect();
+    let mut out: Vec<ExtensionEntry> = panels
+        .iter()
+        .map(|p| {
+            let mut path = base.clone();
+            if !p.dockable {
+                path.push("Dialogs and Settings".into());
+            }
+            ExtensionEntry { id: p.id.clone(), label: extension_label(&p.name, &p.id), path, dockable: p.dockable }
+        })
+        .collect();
+    // a name shared by two entries of one level gets the end of its id: "KPrime (free)"
+    let dup: Vec<bool> = out.iter().map(|e| out.iter().filter(|o| o.path == e.path && o.label.eq_ignore_ascii_case(&e.label)).count() > 1).collect();
+    for (e, d) in out.iter_mut().zip(dup) {
+        if d && let Some(tail) = e.id.rsplit('.').next() {
+            e.label = format!("{} ({tail})", e.label);
+        }
+    }
+    out.sort_by_key(|e| (e.path.len(), e.label.to_lowercase()));
+    out
 }
 
 /// Checkmark state of the engine's on/off menu commands (`{"on":bool?}`, toggled when invoked from a
@@ -1457,7 +1550,11 @@ fn menu_level(
             let language = ui.ctx().data(|d| d.get_temp::<crate::i18n::Language>(egui::Id::unique("interface-language"))).unwrap_or_default();
             ui.menu_button(language.tr(sub), |ui| {
                 ui.set_min_width(220.0);
-                menu_level(ui, &inner, depth + 1, clicked, auto, labels);
+                // a long submenu (Window ▸ Extensions) scrolls instead of running off the screen
+                let max = (ui.ctx().content_rect().height() - 40.0).max(120.0);
+                egui::ScrollArea::vertical().id_salt(("menu-scroll", depth, sub)).max_height(max).show(ui, |ui| {
+                    menu_level(ui, &inner, depth + 1, clicked, auto, labels);
+                });
             });
         } else if menu_entry(ui, it, auto, labels) {
             *clicked = Some(it.id.clone());
@@ -1763,5 +1860,34 @@ mod tests {
         harness.run_steps(4);
         assert!(harness.query_by_label_contains("Save All").is_none(), "File menu should close");
         assert!(harness.query_by_label_contains("Undo").is_some(), "Edit menu should open on hover");
+    }
+}
+
+#[cfg(test)]
+mod extension_menu_tests {
+    use super::extension_menu;
+    use crate::extensions::ExtensionPanel;
+
+    fn panel(id: &str, name: &str, dockable: bool) -> ExtensionPanel {
+        ExtensionPanel { id: id.into(), name: name.into(), dockable }
+    }
+
+    #[test]
+    fn panels_come_first_sorted_and_dialogs_get_readable_names_in_their_own_submenu() {
+        let menu = extension_menu(&[
+            panel("com.leyero.easify3.preferences", "com.leyero.easify3.preferences", false),
+            panel("b.panel", "beat Detector", true),
+            panel("com.threshold.kprime", "KPrime", true),
+            panel("com.threshold.kprime.free", "KPrime", true),
+            panel("a.panel", "Anchor", true),
+        ]);
+        let top: Vec<&str> = menu.iter().filter(|e| e.dockable).map(|e| e.label.as_str()).collect();
+        assert!(top.windows(2).all(|w| w[0].to_lowercase() <= w[1].to_lowercase()), "{top:?}");
+        let kprime: Vec<&str> = top.iter().copied().filter(|l| l.starts_with("KPrime")).collect();
+        assert!(kprime.len() == 2 && kprime[0] != kprime[1], "same names are told apart: {kprime:?}");
+        let dialog = menu.iter().find(|e| !e.dockable).unwrap();
+        assert!(dialog.path.len() > menu[0].path.len(), "dialogs sit in a submenu");
+        assert!(dialog.label.contains(' ') && !dialog.label.starts_with("com."), "{}", dialog.label);
+        assert!(menu.last().is_some_and(|e| !e.dockable), "dialogs come after the panels");
     }
 }

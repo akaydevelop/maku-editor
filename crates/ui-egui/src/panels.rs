@@ -1,12 +1,16 @@
 //! Panel bodies. `show` dispatches on [`PanelKind`]; drag-and-drop between panels (project items,
 //! effects) is carried in egui temp data so the timeline/monitors can accept drops.
 
+pub mod anchor;
+pub mod assets;
 pub mod audio_fx_editor;
 pub mod caption_export;
 pub mod clip_dialogs;
 pub mod clip_mismatch;
 pub mod color_dialogs;
+pub mod curves;
 pub mod dialogs;
+pub mod downflow;
 pub mod effect_controls;
 pub mod effects;
 pub mod essential_sound;
@@ -175,7 +179,48 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: Rect)
         PanelKind::EssentialSound => essential_sound::show(app, ui, rect),
         PanelKind::TextToSpeech => tts::show(app, ui, rect),
         PanelKind::ProjectNotes => notes::show(app, ui, rect),
+        PanelKind::AnchorPoint => anchor::show(app, ui, rect),
+        PanelKind::Cutflow => cutflow::show(app, ui, rect),
+        PanelKind::DownFlow => downflow::show(app, ui, rect),
+        PanelKind::CurveEditor => curves::show(app, ui, rect),
+        PanelKind::Assets => assets::show(app, ui, rect),
+        PanelKind::Extension(slot) => show_extension_panel(app, ui, rect, slot),
         other => crate::dock::placeholder(ui, rect, &app.tokens, &tlf!("{panel} — coming in a later milestone", panel = crate::i18n::t(other.title()))),
+    }
+}
+
+fn show_extension_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, slot: u32) {
+    let t = app.tokens;
+    let info = app.extensions.as_ref().and_then(|h| {
+        let p = h.panel_by_slot(slot)?;
+        let popped = h.is_popped_out(&p.id);
+        Some((p, popped))
+    });
+    match info {
+        Some((panel, true)) => {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("ext-popped", slot)));
+            child.centered_and_justified(|ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space((rect.height() * 0.35).max(12.0));
+                    ui.label(egui::RichText::new(format!("{} (popped out)", panel.name)).color(t.text_dim).size(12.0));
+                    ui.add_space(8.0);
+                    if ui.button(tl!("Dock Inside FilmCraft")).clicked()
+                        && let Some(host) = &app.extensions
+                    {
+                        host.set_popped_out(&panel.id, false);
+                    }
+                });
+            });
+        }
+        Some((panel, false)) => {
+            // Live Chromium panel sits flush over this rect; show subtle title when hidden during
+            // tab drags, modals, or initial page load.
+            crate::dock::placeholder(ui, rect, &t, &panel.name);
+        }
+        None => {
+            let msg = if app.extensions.is_some() { tl!("Loading extension…") } else { tl!("CEP extension host is not running") };
+            crate::dock::placeholder(ui, rect, &t, msg);
+        }
     }
 }
 
@@ -485,12 +530,32 @@ pub(crate) fn panel_items(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKin
         ui.separator();
         close |= misc::history_panel_menu(app, ui);
     }
+    if let PanelKind::Extension(slot) = p
+        && let Some(host) = &app.extensions
+        && let Some(ext) = host.panel_by_slot(slot)
+    {
+        ui.separator();
+        let popped = host.is_popped_out(&ext.id);
+        if ui.button(if popped { tl!("Dock Inside FilmCraft") } else { tl!("Pop Out Window") }).clicked() {
+            host.set_popped_out(&ext.id, !popped);
+            close = true;
+        }
+        if ui.button(tl!("Reload Extension")).clicked() {
+            host.reload(&ext.id);
+            close = true;
+        }
+        if ui.button(tl!("Open DevTools")).clicked() {
+            host.devtools(&ext.id);
+            close = true;
+        }
+    }
     close
 }
 
 pub(crate) mod transcript_cache;
 
 pub mod custom_colors;
+pub mod cutflow;
 pub mod marker_properties;
 
 pub mod markers_panel;

@@ -1,0 +1,8 @@
+asset:        DMSans-Regular.ttf
+title:        DM Sans Regular (UI typeface)
+author:       The DM Sans Project Authors (Colophon Foundry, Jonny Pinhorn et al.)
+source:       https://github.com/googlefonts/dm-fonts
+license:      OFL-1.1
+license-file: assets/fonts/OFL-DMSans.txt
+added:        2026-12-01 by Claude (agent), personal fork
+notes:        Static instance (opsz=14) of the Google Fonts variable DMSans[opsz,wght].ttf, made with fontTools varLib.instancer; embedded via include_bytes! in the text engine (crates/text/src/fonts.rs), which also supplies it to the UI (crates/ui-egui/src/theme.rs).

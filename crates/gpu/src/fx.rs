@@ -57,6 +57,7 @@ const OP_BOKEH_BOOST: u32 = 33;
 const OP_BOKEH: u32 = 34;
 const OP_BOKEH_UP: u32 = 35;
 const OP_THREE_WAY: u32 = 36;
+const OP_MOTION_RESAMPLE: u32 = 37;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
@@ -105,6 +106,8 @@ struct Step {
     /// Bokeh Blur's gather: its kernel (`filmcraft_render::vfx::bokeh_kernel`), read as the aux
     /// texture.
     kernel: Vec<(i32, i32, f32)>,
+    /// Extra float4 texels for `OP_MOTION_RESAMPLE` (3 texels per sample), read as the aux texture.
+    aux_texels: Vec<[f32; 4]>,
 }
 
 fn step(code: u32, i1: [u32; 4], p: &[f32]) -> Step {
@@ -112,23 +115,22 @@ fn step(code: u32, i1: [u32; 4], p: &[f32]) -> Step {
     for (d, s) in q.iter_mut().zip(p) {
         *d = *s;
     }
-    Step { run: false, code, i1, p: q, combine: false, unsharp_blur: false, kernel: Vec::new() }
+    Step { run: false, code, i1, p: q, combine: false, unsharp_blur: false, kernel: Vec::new(), aux_texels: Vec::new() }
 }
 
 /// Texels a row of a kernel texture holds.
 const KERNEL_ROW: usize = 64;
 
-/// Bokeh Blur's kernel as a texture: entry `k` at (`k` % [`KERNEL_ROW`], `k` / [`KERNEL_ROW`]),
-/// (dx, dy, weight, 0). At most 2500 entries: 40 rows.
-fn kernel_texture(device: &wgpu::Device, queue: &wgpu::Queue, kernel: &[(i32, i32, f32)]) -> wgpu::TextureView {
-    let rows = kernel.len().div_ceil(KERNEL_ROW).max(1);
+/// Pack `texels` (at most `KERNEL_ROW` per row) into an `Rgba32Float` aux texture.
+fn aux_table_texture(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, data: &[[f32; 4]]) -> wgpu::TextureView {
+    let rows = data.len().div_ceil(KERNEL_ROW).max(1);
     let mut texels = vec![0f32; rows * KERNEL_ROW * 4];
-    for (t, &(dx, dy, wt)) in texels.as_chunks_mut::<4>().0.iter_mut().zip(kernel) {
-        *t = [dx as f32, dy as f32, wt, 0.0];
+    for (t, v) in texels.as_chunks_mut::<4>().0.iter_mut().zip(data) {
+        *t = *v;
     }
     let size = wgpu::Extent3d { width: KERNEL_ROW as u32, height: rows as u32, depth_or_array_layers: 1 };
     let t = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("filmcraft-fx-kernel"),
+        label: Some(label),
         size,
         mip_level_count: 1,
         sample_count: 1,
@@ -147,6 +149,13 @@ fn kernel_texture(device: &wgpu::Device, queue: &wgpu::Queue, kernel: &[(i32, i3
     t.create_view(&Default::default())
 }
 
+/// Bokeh Blur's kernel as a texture: entry `k` at (`k` % [`KERNEL_ROW`], `k` / [`KERNEL_ROW`]),
+/// (dx, dy, weight, 0). At most 2500 entries: 40 rows.
+fn kernel_texture(device: &wgpu::Device, queue: &wgpu::Queue, kernel: &[(i32, i32, f32)]) -> wgpu::TextureView {
+    let data: Vec<[f32; 4]> = kernel.iter().map(|&(dx, dy, wt)| [dx as f32, dy as f32, wt, 0.0]).collect();
+    aux_table_texture(device, queue, "filmcraft-fx-kernel", &data)
+}
+
 /// Box passes along x (vertical = false) or y for the radii (radius 0 is a no-op on the CPU).
 fn boxes(radii: &[u32], vertical: bool, repeat: bool, out: &mut Vec<Step>) {
     for &r in radii.iter().filter(|r| **r > 0) {
@@ -154,6 +163,13 @@ fn boxes(radii: &[u32], vertical: bool, repeat: bool, out: &mut Vec<Step>) {
         s.run = r > BOX_PER_PIXEL_MAX;
         out.push(s);
     }
+}
+
+/// Whether `ops` compiles to zero GPU passes on a `w`×`h` working image (e.g. empty or
+/// identity-only adjustment layers).
+pub(crate) fn is_noop(ops: &[FxOp], w: u32, h: u32) -> bool {
+    let (w, h) = (w.max(1), h.max(1));
+    ops.iter().all(|op| steps(op, w, h).is_empty())
 }
 
 /// The passes of an op on a `w`×`h` working image (empty: no-op). Unsharp's blur passes come
@@ -231,11 +247,60 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
         }
         FxOp::Crop { x0, x1, y0, y1, feather } => out.push(step(OP_CROP, [0; 4], &[*x0, *x1, *y0, *y1, *feather])),
         FxOp::Resample(r) => {
+            if r.is_identity(w, h) {
+                return out;
+            }
             let op = if (r.opacity - 1.0).abs() < 1e-6 { 1.0 } else { r.opacity };
             match &r.inv {
-                Some(m) => out.push(step(OP_RESAMPLE, r.rect, &[m.a as f32, m.b as f32, m.c as f32, m.d as f32, m.e as f32, m.f as f32, op, 1.0])),
-                None => out.push(step(OP_RESAMPLE, [0; 4], &[0.0; 8])),
+                Some(m) => {
+                    let (mut ww, mut wh) = (w, h);
+                    for _ in 0..r.levels {
+                        if ww < 2 || wh < 2 {
+                            break;
+                        }
+                        out.push(step(OP_BOKEH_DOWN, [ww, wh, 0, 0], &[]));
+                        (ww, wh) = ((ww / 2).max(1), (wh / 2).max(1));
+                    }
+                    out.push(step(
+                        OP_RESAMPLE,
+                        r.rect,
+                        &[m.a as f32, m.b as f32, m.c as f32, m.d as f32, m.e as f32, m.f as f32, op, 1.0, ww as f32, wh as f32],
+                    ));
+                }
+                None => out.push(step(OP_RESAMPLE, [0; 4], &[0.0; 10])),
             }
+        }
+        FxOp::MotionResample { levels, samples } => {
+            if samples.is_empty() {
+                return out;
+            }
+            let (mut ww, mut wh) = (w, h);
+            for _ in 0..*levels {
+                if ww < 2 || wh < 2 {
+                    break;
+                }
+                out.push(step(OP_BOKEH_DOWN, [ww, wh, 0, 0], &[]));
+                (ww, wh) = ((ww / 2).max(1), (wh / 2).max(1));
+            }
+            let mut table = Vec::with_capacity(samples.len() * 3);
+            for r in samples {
+                let op = if (r.opacity - 1.0).abs() < 1e-6 { 1.0 } else { r.opacity };
+                match &r.inv {
+                    Some(m) => {
+                        table.push([m.a as f32, m.b as f32, m.c as f32, m.d as f32]);
+                        table.push([m.e as f32, m.f as f32, op, 1.0]);
+                        table.push([r.rect[0] as f32, r.rect[1] as f32, r.rect[2] as f32, r.rect[3] as f32]);
+                    }
+                    None => {
+                        table.push([0.0; 4]);
+                        table.push([0.0; 4]);
+                        table.push([0.0; 4]);
+                    }
+                }
+            }
+            let mut s = step(OP_MOTION_RESAMPLE, [samples.len() as u32, ww, wh, 0], &[]);
+            s.aux_texels = table;
+            out.push(s);
         }
         FxOp::HFlip => out.push(step(OP_HFLIP, [0; 4], &[])),
         FxOp::VFlip => out.push(step(OP_VFLIP, [0; 4], &[])),
@@ -495,7 +560,13 @@ impl FxStage {
             }
             let keep = if s.unsharp_blur || s.combine { orig } else { None };
             let dst = (0..n).find(|k| *k != cur && Some(*k) != keep)?;
-            let kernel = (!s.kernel.is_empty()).then(|| kernel_texture(device, queue, &s.kernel));
+            let kernel = if !s.kernel.is_empty() {
+                Some(kernel_texture(device, queue, &s.kernel))
+            } else if !s.aux_texels.is_empty() {
+                Some(aux_table_texture(device, queue, "filmcraft-fx-motion", &s.aux_texels))
+            } else {
+                None
+            };
             let aux = match (s.combine, orig, &kernel) {
                 (true, Some(o), _) => views.get(o)?,
                 (_, _, Some(k)) => k,

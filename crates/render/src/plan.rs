@@ -253,7 +253,11 @@ fn simple_transition(id: &str) -> bool {
 /// with effects off). None: the clip is rendered on the CPU.
 fn gpu_chain<'a>(project: &Project, item: &'a TrackItem, opts: RenderOptions) -> Option<Vec<&'a filmcraft_project::EffectInstance>> {
     let is_media = project.item(item.item).is_some_and(|p| matches!(p.kind, ItemKind::Media(_) | ItemKind::Subclip { .. }));
-    if !is_media || item.has_opacity_masks() {
+    // Motion's motion blur is drawn on the CPU (`item_layer_ex`); the GPU places one picture
+    if !is_media
+        || item.has_opacity_masks()
+        || item.effect("motion").is_some_and(|m| m.enabled && m.param("motion_blur").is_some_and(|p| p.value.as_bool() == Some(true)))
+    {
         return None;
     }
     if !opts.effects {
@@ -349,14 +353,16 @@ fn adjustment_ops(project: &Project, seq: &Sequence, it: &TrackItem, t: Tick, sc
         frame_rate: seq.settings.frame_rate.as_f64(),
         working: seq.settings.color.working,
     };
-    it.effects
-        .iter()
-        .filter(|e| e.enabled && e.def().is_some_and(|d| !d.intrinsic))
-        .map(|e| {
-            let gpu = e.masks.iter().all(|m| m.mode == filmcraft_project::MaskMode::None) && crate::gpufx::GPU_EFFECTS.contains(&e.effect.as_str());
-            if gpu { FxOp::eval(e, &cx, w, h).filter(FxOp::gpu_ok) } else { None }
-        })
-        .collect()
+    let mut ops = Vec::new();
+    for e in it.effects.iter().filter(|e| e.enabled && e.def().is_some_and(|d| !d.intrinsic)) {
+        let gpu = e.masks.iter().all(|m| m.mode == filmcraft_project::MaskMode::None) && crate::gpufx::GPU_EFFECTS.contains(&e.effect.as_str());
+        let op = if gpu { FxOp::eval(e, &cx, w, h).filter(FxOp::gpu_ok) } else { None }?;
+        if matches!(&op, FxOp::Resample(r) if r.is_identity(w as u32, h as u32)) {
+            continue;
+        }
+        ops.push(op);
+    }
+    Some(ops)
 }
 
 /// Whether the frame of `seq` at `t` and render `scale` can be planned as layers for a device that
@@ -438,6 +444,7 @@ fn push_tracks(sc: Scene, layers: &mut PlanStack) {
                     layers.push_transition(inputs, trn.effect.clone(), progress, opts.scale);
                 }
                 "dip_to_black" | "dip_to_white" => {
+                    let p = crate::transitions::dip_progress(p, a.is_some(), b.is_some());
                     let col = if trn.effect.effect == "dip_to_black" { [0.0, 0.0, 0.0, 1.0] } else { [1.0, 1.0, 1.0, 1.0] };
                     layers.push(PlanLayer::new(Arc::new(VideoFrame::rgba_f32(1, 1, col.to_vec())), Affine::scale(w as f64, h as f64), 1.0, Blend::Normal));
                     let (it, k) = if p < 0.5 { (a, 1.0 - p * 2.0) } else { (b, (p - 0.5) * 2.0) };
@@ -566,6 +573,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
     // Graphic clips without standard effects: the layers are rasterised (cached) into one tight
     // image the GPU places as a layer.
     if !(opts.effects && item.has_standard_effects() || item.has_opacity_masks())
+        && item.motion_blur_angle(mt).is_none()
         && project.item(item.item).is_some_and(|p| matches!(p.kind, ItemKind::Graphic { .. }))
     {
         let Some(size) = crate::source_size(project, item.item) else { return };
