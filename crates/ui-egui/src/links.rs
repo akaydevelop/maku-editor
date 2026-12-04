@@ -12,12 +12,12 @@ pub const DISCORD: &str = "https://discord.gg/artcraft";
 pub const WEBSITE: &str = "https://getartcraft.com";
 /// FilmCraft's page on the ArtCraft website.
 pub const APP_PAGE: &str = "https://getartcraft.com/apps/filmcraft";
-/// FilmCraft's source repository.
-pub const GITHUB: &str = "https://github.com/storytold/filmcraft";
+/// Mod: Maku Editor's source repository (the fork).
+pub const GITHUB: &str = "https://github.com/akaydevelop/maku-editor";
 /// Lined Script's user guide in FilmCraft Help.
 pub const LINED_SCRIPT_HELP: &str = "https://github.com/storytold/filmcraft/blob/main/docs/lined-script.md";
-/// New issue on FilmCraft's repository.
-pub const ISSUES: &str = "https://github.com/storytold/filmcraft/issues";
+/// Mod: issues on Maku Editor's repository (the fork).
+pub const ISSUES: &str = "https://github.com/akaydevelop/maku-editor/issues";
 
 /// (command id, label, url) for every link, in menu order.
 pub const ALL: [(&str, &str, &str); 5] = [

@@ -6,13 +6,22 @@
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
-/// FilmCraft as craft-update knows it, with its 128 px icon and accent colour: the update
-/// prompt shows both, and an AppImage's menu entry gets the icon.
+/// Mod: Maku Editor's own release number. Its updates come from the fork's releases
+/// (`maku-editor-<version>` tags), numbered apart from upstream FilmCraft's (the workspace
+/// version), so an upstream merge never makes the updater offer or skip a Maku release. Bump it for
+/// each release; the release workflow refuses a tag that doesn't match it.
+pub const MAKU_VERSION: &str = "1.0.0";
+
+/// Mod: Maku Editor as craft-update knows it: checks and downloads come only from the fork's
+/// GitHub releases (`akaydevelop/maku-editor`), never from stock FilmCraft's. Release assets are
+/// named `maku-editor-<version>-windows-x64-portable.zip` and `maku-editor-<version>-linux-x86_64.tar.gz`.
 #[cfg(not(target_arch = "wasm32"))]
 pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
     icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.filmcraft.png")),
     accent: Some([0xf4, 0x72, 0x90]),
-    ..craft_update::suite::FILMCRAFT
+    developer: "AkayEditora",
+    bundle_id_override: Some("com.akayeditora.maku-editor"),
+    ..craft_update::app::App::new("maku-editor", "Maku Editor", "Video editing, color and sound", "akaydevelop/maku-editor")
 };
 
 /// A literal UI string in the language the interface is drawn in (`i18n::t`). Only literals: the

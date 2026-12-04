@@ -35,7 +35,7 @@ impl Default for Runtime {
     fn default() -> Self {
         Self {
             #[cfg(not(target_arch = "wasm32"))]
-            updater: Updater::new(&crate::UPDATE_APP, env!("CARGO_PKG_VERSION")),
+            updater: Updater::new(&crate::UPDATE_APP, crate::MAKU_VERSION),
             #[cfg(not(target_arch = "wasm32"))]
             dialogs: DialogHost::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -208,7 +208,7 @@ fn sync_check_dialog(rt: &mut Runtime) {
     if let Some(dialog) = rt.dialogs.get_mut::<UpdateCheckDialog>() {
         dialog.set_status(status);
     } else {
-        let mut dialog = UpdateCheckDialog::new(env!("CARGO_PKG_VERSION"));
+        let mut dialog = UpdateCheckDialog::new(crate::MAKU_VERSION);
         dialog.set_status(status);
         rt.dialogs.open(dialog);
     }
