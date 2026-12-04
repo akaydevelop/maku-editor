@@ -479,12 +479,12 @@ fn about_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         ui.vertical(|ui| {
             ui.add_space(2.0);
             ui.heading(crate::os_window::name());
-            ui.label(egui::RichText::new(tl!("a FilmCraft Fork by AkayEditora")).size(12.5).color(t.accent));
+            ui.label(egui::RichText::new(tl!("a FilmCraft fork by AKayEditora")).size(12.5).color(t.accent));
             ui.label(egui::RichText::new(tlf!("Version {version}", version = crate::os_window::display_version())).small().color(t.text_dim));
         });
     });
     ui.add_space(8.0);
-    ui.label(tl!("A clean-room, pure-Rust non-linear video editor. Forked from FilmCraft (ArtCraft) by AkayEditora."));
+    ui.label(tl!("A clean-room, pure-Rust non-linear video editor. Forked from FilmCraft (ArtCraft) by AKayEditora."));
     ui.add_space(10.0);
     let mut link = |ui: &mut egui::Ui, id: &str, icon: Icon, label: &str, url: &str, primary: bool| {
         let size = egui::vec2(ui.available_width(), if primary { 36.0 } else { 28.0 });

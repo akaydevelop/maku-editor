@@ -74,9 +74,9 @@ mod windows {
             .set("ProductName", if nightly { "Maku Editor Nightly" } else { "Maku Editor" })
             .set(
                 "FileDescription",
-                if nightly { "Maku Editor Nightly — a FilmCraft Fork by AkayEditora" } else { "Maku Editor — a FilmCraft Fork by AkayEditora" },
+                if nightly { "Maku Editor Nightly — a FilmCraft fork by AKayEditora" } else { "Maku Editor — a FilmCraft fork by AKayEditora" },
             )
-            .set("LegalCopyright", "Maku Editor by AkayEditora — a FilmCraft fork (MIT OR Apache-2.0).")
+            .set("LegalCopyright", "Maku Editor by AKayEditora — a FilmCraft fork (MIT OR Apache-2.0).")
             .set("OriginalFilename", "maku-editor.exe")
             .set("InternalName", "maku-editor");
         if nightly {

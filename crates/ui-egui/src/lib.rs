@@ -19,7 +19,7 @@ pub const MAKU_VERSION: &str = "1.0.0";
 pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
     icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.filmcraft.png")),
     accent: Some([0xf4, 0x72, 0x90]),
-    developer: "AkayEditora",
+    developer: "AKayEditora",
     bundle_id_override: Some("com.akayeditora.maku-editor"),
     ..craft_update::app::App::new("maku-editor", "Maku Editor", "Video editing, color and sound", "akaydevelop/maku-editor")
 };

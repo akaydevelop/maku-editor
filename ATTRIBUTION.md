@@ -38,6 +38,16 @@ iconography, images or other Adobe assets; open licences only; every asset attri
 | `docs/images/filmcraft-hero.png` | FilmCraft contributors | Original work: FilmCraft screenshot; NASA Apollo 11 film and TV footage (images.nasa.gov; US Government work, public domain; NASA does not endorse this project), subtitles from the NASA Apollo 11 air-to-ground transcript (public domain), CC0 Chopin (Musopen) | MIT OR Apache-2.0; footage and transcript public domain |
 | `docs/images/filmcraft-color.png` | FilmCraft contributors | Original work: FilmCraft screenshot; frames from Charade (1963, public domain) | MIT OR Apache-2.0; film frames public domain |
 | `docs/images/filmcraft-keyframes.png` | FilmCraft contributors | Original work: FilmCraft screenshot; frames from Night of the Living Dead (1968, public domain) | MIT OR Apache-2.0; film frames public domain |
+| `docs/images/maku-edit.png` | Maku Editor contributors | Original work: Maku Editor screenshot; procedural demo media | MIT OR Apache-2.0 |
+| `docs/images/maku-home.png` | Maku Editor contributors | Original work: Maku Editor screenshot; procedural demo media | MIT OR Apache-2.0 |
+| `docs/images/maku-quick-tools-settings.png` | Maku Editor contributors | Original work: Maku Editor screenshot; procedural demo media | MIT OR Apache-2.0 |
+| `docs/images/maku-reorganize-settings.png` | Maku Editor contributors | Original work: Maku Editor screenshot; procedural demo media | MIT OR Apache-2.0 |
+| `docs/images/maku-curve-editor.png` | Maku Editor contributors | Original work: Maku Editor screenshot; procedural demo media | MIT OR Apache-2.0 |
+| `docs/images/maku-anchor-point.png` | Maku Editor contributors | Original work: Maku Editor screenshot; procedural demo media | MIT OR Apache-2.0 |
+| `docs/images/maku-project-reorganize.png` | Maku Editor contributors | Original work: Maku Editor screenshot; procedural demo media | MIT OR Apache-2.0 |
+| `docs/images/maku-dialogue-leveler.png` | Maku Editor contributors | Original work: Maku Editor screenshot; procedural demo media | MIT OR Apache-2.0 |
+| `docs/images/maku-quick-tools.png` | Maku Editor contributors | Original work: Maku Editor screenshot; procedural demo media | MIT OR Apache-2.0 |
+| `docs/images/maku-frame-clipboard.png` | Maku Editor contributors | Original work: Maku Editor screenshot; procedural demo media | MIT OR Apache-2.0 |
 | `docs/images/filmcraft-export.png` | FilmCraft contributors | Original work: FilmCraft screenshot; frame from Night of the Living Dead (1968, public domain) | MIT OR Apache-2.0; film frames public domain |
 | `docs/images/filmcraft-assembly.png` | FilmCraft contributors | Original work: FilmCraft screenshot; frames from Carnival of Souls (1962), Night of the Living Dead (1968), thumbnails of all demo media | MIT OR Apache-2.0; film frames public domain |
 | `docs/images/filmcraft-script-window.png` | @whatever-industries | Original work: user-provided FilmCraft Script window screenshot with synthetic test media and an original smoke-test script | MIT OR Apache-2.0 |
@@ -46,6 +56,8 @@ iconography, images or other Adobe assets; open licences only; every asset attri
 | `docs/images/filmcraft-effects.png` | FilmCraft contributors | Original work: FilmCraft screenshot crop; NASA Earth Views (US Government work, public domain) | MIT OR Apache-2.0; footage public domain |
 | `docs/images/filmcraft-timeline.png` | FilmCraft contributors | Original work: FilmCraft UI crop; thumbnails from Night of the Living Dead (1968) and Carnival of Souls (1962), CC0 Chopin waveform | MIT OR Apache-2.0; film frames public domain |
 | `assets/app-icon/filmcraft.svg` | Brandon Thomas (FilmCraft owner) | Original work: FilmCraft app icon (owl with ear tufts), drawn by the owner in ArtCraft and vectorised; canonical vector | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
+| `assets/app-icon/maku.svg` | AKayEditora (Maku Editor) | Original work: Maku Editor app icon (幕), hand-written SVG | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
+| `assets/app-icon/maku-small.svg` | AKayEditora (Maku Editor) | Original work: Maku Editor app icon for small sizes, hand-written SVG | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
 | `packaging/macos/dmg/background.svg` | @XusBadia | Original work: FilmCraft macOS DMG window background, derived from the FilmCraft app icon (`assets/app-icon/filmcraft.svg`); rendered to `background.tiff` by `packaging/macos/dmg/generate.py` | MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`) |
 | `packaging/macos/dmg/background.tiff` | @XusBadia | Rendered from `packaging/macos/dmg/background.svg` by `packaging/macos/dmg/generate.py` | MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`) |
 | `assets/app-icon/filmcraft-small.svg` | Brandon Thomas (FilmCraft owner) | Original work: FilmCraft app icon (owl with ear tufts), drawn by the owner in ArtCraft and vectorised; lighter vector | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |

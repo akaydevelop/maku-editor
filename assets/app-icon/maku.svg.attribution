@@ -1,0 +1,8 @@
+asset:        maku.svg
+title:        Maku Editor app icon, canonical vector (幕 on a dark rose-lit tile)
+author:       AKayEditora (Maku Editor)
+source:       original work (hand-written SVG paths, added in commit f2948504)
+license:      MIT OR Apache-2.0
+license-file: assets/app-icon/LICENSE.txt
+added:        2026-12-04 by Claude (agent) for AKayEditora
+notes:        Paths and gradients only; no font text or third-party artwork.

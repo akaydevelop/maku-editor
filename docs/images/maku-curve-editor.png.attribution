@@ -1,0 +1,8 @@
+asset:        maku-curve-editor.png
+title:        README (Maku Editor): Curve Editor panel
+author:       Maku Editor contributors (screenshot)
+source:       original work (screenshot of Maku Editor 1.0.0 captured with its ui.screenshot control command)
+license:      MIT OR Apache-2.0
+license-file:
+added:        2026-12-04 by Claude (agent) for AKayEditora
+notes:        Demo project media is generated procedurally by the app (no third-party footage). All UI icons are drawn in code; fonts are DM Sans and Inter (OFL-1.1). Contains no Adobe artwork.

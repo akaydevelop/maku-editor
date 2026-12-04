@@ -1062,11 +1062,11 @@ fn show_footer(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Context, f
     p.line_segment([pos2(footer.min.x, footer.min.y), pos2(footer.max.x, footer.min.y)], Stroke::new(1.0, t.separator));
     let cy = footer.center().y + 2.0;
 
-    // Left: crisp Maku 幕 badge + Maku Editor — a FilmCraft Fork by AkayEditora
+    // Left: crisp Maku 幕 badge + Maku Editor — a FilmCraft fork by AKayEditora
     let icon_rect = Rect::from_center_size(pos2(footer.min.x + 9.0, cy), vec2(18.0, 18.0));
     crate::brand::paint_maku_icon(p, ctx, icon_rect);
     let name_end = p.text(pos2(icon_rect.max.x + 7.0, cy), Align2::LEFT_CENTER, crate::os_window::name(), Tokens::semibold(11.5), t.text).max.x;
-    let sub_text = format!("· {}", tl!("a FilmCraft Fork by AkayEditora"));
+    let sub_text = format!("· {}", tl!("a FilmCraft fork by AKayEditora"));
     let brand_end = p.text(pos2(name_end + 6.0, cy), Align2::LEFT_CENTER, sub_text, Tokens::ui(11.0), t.text_faint).max.x;
 
     // Right: quiet upstream community links (preserving all 4 `import.link.*` automation IDs)
