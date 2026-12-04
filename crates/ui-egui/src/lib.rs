@@ -10,7 +10,7 @@
 /// (`maku-editor-<version>` tags), numbered apart from upstream FilmCraft's (the workspace
 /// version), so an upstream merge never makes the updater offer or skip a Maku release. Bump it for
 /// each release; the release workflow refuses a tag that doesn't match it.
-pub const MAKU_VERSION: &str = "1.0.0";
+pub const MAKU_VERSION: &str = "1.1.0";
 
 /// Mod: Maku Editor as craft-update knows it: checks and downloads come only from the fork's
 /// GitHub releases (`akaydevelop/maku-editor`), never from stock FilmCraft's. Release assets are
