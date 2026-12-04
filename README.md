@@ -1,26 +1,16 @@
 <p align="center">
-  <a href="https://getartcraft.com/">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/brand/artcraft-logo-white.svg">
-      <img alt="ArtCraft" src="docs/brand/artcraft-logo.svg" width="200">
-    </picture>
-  </a>
+  <img src="assets/app-icon/maku.svg" width="128" height="128" alt="Maku Editor icon">
 </p>
 
+<h1 align="center">Maku Editor</h1>
 
 <p align="center">
-  <img src="assets/app-icon/hicolor/256x256/apps/ai.storyteller.filmcraft.png" width="128" height="128" alt="FilmCraft icon: an engraved owl on a purple tile">
-</p>
-
-<h1 align="center">FilmCraft</h1>
-
-<p align="center">
-  <b>Video editing, color and sound; an open-source, professional non-linear video editor, built in pure Rust.</b>
+  <b>A personal fork of <a href="https://github.com/storytold/filmcraft">FilmCraft</a>, the open-source non-linear video editor built in pure Rust.</b>
 </p>
 
 <p align="center">
-  An open-source, modern non-linear video editing workflow: native on macOS, Windows and Linux, and in the browser via WebAssembly.<br>
-  By the ArtCraft team.
+  Tuned for one editor's workflow: native panels for everyday tools, Premiere-style editing habits, and GPU effects.<br>
+  Internal crate and command names stay <code>filmcraft</code> so upstream changes merge cleanly.
 </p>
 
 <p align="center">
