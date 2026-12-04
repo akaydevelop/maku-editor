@@ -249,7 +249,7 @@ fn main() -> eframe::Result {
             return Ok(());
         }
         Ok(Cli::Version) => {
-            tell(&format!("filmcraft {}\n", version_text()), false);
+            tell(&format!("Maku Editor {}\n", version_text()), false);
             return Ok(());
         }
         Err(e) => {
@@ -258,9 +258,13 @@ fn main() -> eframe::Result {
         }
     };
     reject_nightly_cli_overrides(nightly, &launch);
+    let migrated = if launch.data_dir.is_none() { filmcraft_engine::autosave::ensure_migrated_from_legacy() } else { None };
     let data_root = launch.data_dir.clone().or_else(default_data_dir);
     let log_dir = data_root.as_ref().map(|d| d.join(logging::LOG_DIR));
     log::info!("{} {} ({} {})", filmcraft_ui_egui::os_window::name(), version_text(), std::env::consts::OS, std::env::consts::ARCH);
+    if let Some((from, to, count)) = migrated {
+        log::info!("ported {count} file(s) from legacy data folder {} to {}", from.display(), to.display());
+    }
     // The log file lives next to the crash logs; opened after the arguments, so `--help`,
     // `--version` and usage errors leave no file behind. Records logged until now go in first.
     let mut log_file = None;
@@ -302,7 +306,11 @@ fn main() -> eframe::Result {
         log::error!("{msg}");
         filmcraft_ui_egui::crash::record(&msg);
         graphics.abandon();
-        let _ = rfd::MessageDialog::new().set_title("FilmCraft").set_description(&msg).set_level(rfd::MessageLevel::Error).show();
+        let _ = rfd::MessageDialog::new()
+            .set_title(filmcraft_ui_egui::os_window::name())
+            .set_description(&msg)
+            .set_level(rfd::MessageLevel::Error)
+            .show();
         std::process::exit(1);
     }
     // The GPU export renderer creates its own wgpu instance with every backend; after a start
@@ -417,7 +425,11 @@ fn main() -> eframe::Result {
         }
         log::error!("{msg}");
         filmcraft_ui_egui::crash::record(&msg);
-        let _ = rfd::MessageDialog::new().set_title("FilmCraft").set_description(&msg).set_level(rfd::MessageLevel::Error).show();
+        let _ = rfd::MessageDialog::new()
+            .set_title(filmcraft_ui_egui::os_window::name())
+            .set_description(&msg)
+            .set_level(rfd::MessageLevel::Error)
+            .show();
     }
     started
 }
@@ -639,7 +651,7 @@ fn app_creator(
         }));
         app.hooks.pick_save = Some(Box::new(|name: &str| {
             rfd::FileDialog::new()
-                .add_filter(filmcraft_ui_egui::i18n::t("FilmCraft Project"), &file_filters::extensions(&["fcproj"]))
+                .add_filter(filmcraft_ui_egui::i18n::t("Maku Editor Project"), &file_filters::extensions(&["fcproj"]))
                 .set_file_name(name)
                 .save_file()
                 .map(|p| p.to_string_lossy().to_string())
@@ -672,6 +684,10 @@ fn app_creator(
         app.hooks.open_url = Some(Box::new(|url: &str| open::that_detached(url).map_err(|e| e.to_string())));
         app.hooks.clipboard_media = Some(Box::new(clipboard_media));
         app.hooks.clipboard_text = Some(Box::new(|| arboard::Clipboard::new().ok()?.get_text().ok()));
+        app.hooks.clipboard_set_image = Some(Box::new(|width, height, rgba| {
+            let mut c = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+            c.set_image(arboard::ImageData { width, height, bytes: rgba.into() }).map_err(|e| e.to_string())
+        }));
         // Settings ▸ General ▸ Interface Language ▸ System Language (#218).
         app.hooks.cursor_screen_position = Some(Box::new(filmcraft_platform::cursor::cursor_screen_position));
         app.hooks.system_languages = Some(Box::new(|| sys_locale::get_locales().collect()));
@@ -689,7 +705,7 @@ fn app_creator(
         }));
         app.hooks.pick_open_project = Some(Box::new(|| {
             rfd::FileDialog::new()
-                .add_filter(filmcraft_ui_egui::i18n::t("FilmCraft Project"), &file_filters::extensions(&["fcproj"]))
+                .add_filter(filmcraft_ui_egui::i18n::t("Maku Editor Project"), &file_filters::extensions(&["fcproj"]))
                 // #1644: where the system MIME database doesn't know `.fcproj`, the project
                 // filter hides every saved project; "All files" keeps them reachable.
                 .add_filter(filmcraft_ui_egui::i18n::t("All files"), &file_filters::all_files())
@@ -875,7 +891,7 @@ fn run_dialog_off_thread(dialog: filmcraft_ui_egui::native_dialogs::FileDialog) 
     use filmcraft_ui_egui::native_dialogs::FileDialog;
     let t = |s: &str| filmcraft_ui_egui::i18n::t(s).to_string();
     let media = t("Media");
-    let project = t("FilmCraft Project");
+    let project = t("Maku Editor Project");
     let all_files = t("All files");
     let all_files_exts = file_filters::all_files();
     let project_exts = project_patterns();

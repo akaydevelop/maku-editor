@@ -21,11 +21,23 @@ const tag = (xml, name) => {
 };
 const num = (v) => (v == null ? null : Number(v) || null);
 
+// Mod: bundles FilmCraft does not load. The user has their own tools for these (an extension
+// settings dialog, a spell checker, the Creative Cloud Libraries panel and its Home and
+// New Document screens), and they did not work reliably in the host. Matched on the bundle's
+// folder name, case-insensitively.
+const REMOVED_BUNDLES = [
+  /^knights_of_the_editing_table\.excalibur$/i,
+  /^knights_of_the_editing_table\.spell_?book$/i,
+  /^CC_LIBRARIES_PANEL_EXTENSION_/i,
+  /^com\.adobe\.ccx\.(start|fnft)-/i,
+];
+
 /** Every extension of every bundle: one entry per `<Extension Id>` of the DispatchInfoList. */
 function discover() {
   const out = [];
   for (const root of roots()) {
     for (const name of fs.readdirSync(root)) {
+      if (REMOVED_BUNDLES.some((re) => re.test(name))) continue;
       const bundlePath = path.join(root, name);
       const manifest = path.join(bundlePath, 'CSXS', 'manifest.xml');
       if (!fs.existsSync(manifest)) continue;
@@ -49,7 +61,10 @@ function discover() {
           bundle: name,
           bundlePath,
           hosts,
-          mainPath: path.resolve(bundlePath, mainPath),
+          // Mod: a MainPath may carry a query or fragment ("index.html?v=2"); keep it apart from the file
+          mainPath: path.resolve(bundlePath, mainPath.split(/[?#]/)[0]),
+          mainSearch: (mainPath.match(/\?([^#]*)/) || [])[1] || '',
+          mainHash: (mainPath.match(/#(.*)$/) || [])[1] || '',
           scriptPath: scriptPath ? path.resolve(bundlePath, scriptPath) : null,
           node: /--enable-nodejs/.test(cef),
           type: tag(ui, 'Type') || 'Panel',

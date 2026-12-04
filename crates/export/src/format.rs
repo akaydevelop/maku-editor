@@ -487,6 +487,17 @@ fn default_crf() -> f32 {
 }
 
 impl ExportSettings {
+    /// Mod: these settings with Export ▸ GPU Rendering and Hardware encoding (NVENC on NVIDIA,
+    /// VideoToolbox, AMF) set to Auto. The app starts every export from this in this fork (the
+    /// Export panel, presets, a format switch, `file.exportMedia`); the library default stays Off,
+    /// byte-reproducible for tests and tools. Either falls back to the CPU / software encoder by
+    /// itself whenever it declines an export.
+    pub fn accelerated(mut self) -> Self {
+        self.gpu_rendering = GpuRendering::Auto;
+        self.hardware_encoding = HardwareEncoding::Auto;
+        self
+    }
+
     fn validate_audio_settings(&self) -> Result<()> {
         if self.audio.sample_rate.is_some_and(|rate| rate == 0 || rate > 384_000) {
             return Err(ExportError::Unsupported("output sample rate must be between 1 and 384000 Hz".into()));

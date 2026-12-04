@@ -201,7 +201,8 @@ pub fn settings_from_params(s: &Session, p: &Value, cmd: &str) -> Result<(Option
         Some(name) => Some(s.export_presets.find(name).ok_or_else(|| bad(cmd, format!("no export preset named `{name}` (see export.presets.list)")))?),
         None => None,
     };
-    let mut settings = preset.as_ref().map(|x| x.settings.clone()).unwrap_or_default();
+    // Mod: GPU rendering and hardware encoding Auto unless the request says otherwise
+    let mut settings = preset.as_ref().map(|x| x.settings.clone()).unwrap_or_default().accelerated();
     if preset.is_none()
         && let Some(f) = str_p(p, "format")
     {

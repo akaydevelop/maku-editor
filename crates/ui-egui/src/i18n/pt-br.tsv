@@ -3777,7 +3777,7 @@
 	Check Queue Now	Verificar fila agora
 	Curve Editor	Editor de curvas
 	Handle	Alça
-	In-Out	Entrada e saída
+	In-Out	Entrada/Saída
 	Ease In-Out	Suavizar entrada e saída
 	Sine	Seno
 	Quad	Quadrática
@@ -3796,6 +3796,17 @@
 	{name} — double-click applies	{name} — clique duplo aplica
 	My Curves	Minhas curvas
 	Save Curve	Salvar curva
+	Collections	Coleções
+	Save here	Salvar aqui
+	Save in {folder}…	Salvar em {folder}…
+	Curve name…	Nome da curva…
+	Delete folder	Excluir pasta
+	Folder…	Pasta…
+	New folder	Nova pasta
+	All Built-in	Todas padrão
+	No favorite curves yet	Nenhuma curva favorita ainda
+	No saved curves here yet	Nenhuma curva salva aqui ainda
+	Move to folder	Mover para pasta
 	Asset Library	Biblioteca de mídia
 	Add Folder	Adicionar pasta
 	Add a folder to the library	Adicionar uma pasta à biblioteca
@@ -3817,6 +3828,43 @@
 	No video, audio or image files here.	Nenhum arquivo de vídeo, áudio ou imagem aqui.
 	Open a sequence to insert into.	Abra uma sequência para inserir.
 	Opening project	Abrindo projeto
+	Opening editor…	Abrindo editor…
+	Reading project…	Lendo projeto…
+	Reading Premiere Pro project…	Lendo projeto do Premiere Pro…
+	Importing files…	Importando arquivos…
+	Indexing {name}	Indexando {name}
+	Indexing media {n}/{total}: {name}	Indexando mídia {n}/{total}: {name}
+	Open now	Abrir agora
+	Enter the editor now and finish loading media in the background.	Entrar no editor agora e terminar de carregar a mídia em segundo plano.
+	Proxies enabled.	Proxies ativados.
+	Generating ProRes 422 Proxy files for {n} clip(s) in the background…	Gerando arquivos ProRes 422 Proxy para {n} clipe(s) em segundo plano…
+	CONTINUE WORKING	CONTINUAR TRABALHANDO
+	Open another…	Abrir outro…
+	No recent projects yet	Nenhum projeto recente ainda
+	Open an existing .fcproj file or start a new project on the right.	Abra um arquivo .fcproj existente ou comece um novo projeto à direita.
+	Last opened	Último aberto
+	{s} seq · {c} clips	{s} seq · {c} clipes
+	{ext} {size} · no proxy	{ext} {size} · sem proxy
+	ProRes Proxy active	ProRes Proxy ativo
+	Continue editing	Continuar editando
+	Open this project and generate ProRes 422 Proxy files for smoother scrubbing.	Abrir este projeto e gerar arquivos ProRes 422 Proxy para uma prévia mais fluida.
+	Proxies	Proxies
+	OTHER RECENT	OUTROS RECENTES
+	Large media	Mídia grande
+	START SOMETHING NEW	COMEÇAR ALGO NOVO
+	New Project	Novo Projeto
+	Start an empty timeline with a format preset	Crie uma timeline vazia escolhendo o formato
+	Import Media	Importar Mídia
+	Pick files from disk or drop folders anywhere in the window	Selecione arquivos ou solte pastas direto na janela
+	Import from Premiere Pro	Importar do Premiere Pro
+	Bring sequences from .prproj, .xml or .fcpxml	Traga sequências de .prproj, .xml ou .fcpxml
+	Cache disabled (0 GB)	Cache desativado (0 GB)
+	Caches MKV indexes & waveforms; auto-cleans oldest files at 85%.	Guarda índices MKV e waveforms; limpa antigos ao chegar em 85%.
+	Clean	Limpar
+	Cleaned {n} cache file(s) ({size})	{n} arquivo(s) de cache removido(s) ({size})
+	Media cache limit set to {gb} GB (auto-cleans at 85%).	Limite do cache definido para {gb} GB (limpa automaticamente em 85%).
+	Quick tests:	Testes rápidos:
+	Discord	Discord
 	Opening stopped unexpectedly; the project was not opened.	A abertura parou inesperadamente; o projeto não foi aberto.
 	Preview size	Tamanho da prévia
 	Remove from Library	Remover da biblioteca
@@ -3827,3 +3875,553 @@
 	scanning…	lendo…
 	{n} file(s)	{n} arquivo(s)
 	{s} s — FilmCraft keeps responding while it works.	{s} s — o FilmCraft continua respondendo enquanto trabalha.
+	0 fastest, 8 smallest	0 mais rápido, 8 menor
+	1 frame ({seconds} s)	1 quadro ({seconds} s)
+	A file dialog is already open	Uma caixa de diálogo de arquivo já está aberta
+	AV1 needs a hardware encoder; none was found on this machine, and FilmCraft has no software AV1 encoder yet.	AV1 precisa de um codificador de hardware; nenhum foi encontrado nesta máquina, e o FilmCraft ainda não tem codificador AV1 por software.
+	Add Another Candle	Adicionar outra vela
+	Add Track	Adicionar trilha
+	Add a mark at the Source playhead; cues the selected candle's source if needed	Adicionar uma marca na agulha do Source; posiciona a origem da vela selecionada se necessário
+	Add script mark	Adicionar marca de roteiro
+	Adobe	Adobe
+	An earlier start failed with the default graphics. Updating the graphics driver usually fixes this.	Uma inicialização anterior falhou com os gráficos padrão. Atualizar o driver de vídeo costuma resolver.
+	Assign page number to selected row	Atribuir número de página à linha selecionada
+	Assign scene number to selected row	Atribuir número de cena à linha selecionada
+	Blank	Em branco
+	Blank line {number}	Linha em branco {number}
+	Cancel relink	Cancelar revinculação
+	Candle Color	Cor da vela
+	Candle color	Cor da vela
+	Candle distance	Distância entre velas
+	Candle width	Largura da vela
+	Cannot read script as UTF-8 text: {error}	Não é possível ler o roteiro como texto UTF-8: {error}
+	Cannot read script: {error}	Não é possível ler o roteiro: {error}
+	Caption Export Settings	Configurações de exportação de legendas
+	Caption Track	Trilha de legenda
+	Caption style actions and presets	Ações e predefinições de estilo de legenda
+	Change Sequence Settings	Alterar configurações da sequência
+	Change the sequence to match the clip's settings?	Alterar a sequência para corresponder às configurações do clipe?
+	Choose linked take ({count})	Escolher take vinculado ({count})
+	Choose “Import” and open a UTF-8 plain-text file. Or choose “Blank” and paste script text inside.	Escolha “Importar” e abra um arquivo de texto simples UTF-8. Ou escolha “Em branco” e cole o texto do roteiro dentro.
+	Clear History	Limpar histórico
+	Clear Offscreen	Limpar fora de cena
+	Click a candle on the row to mark offscreen. Shift-click the same candle to select a range.	Clique em uma vela na linha para marcar fora de cena. Shift-clique na mesma vela para selecionar um intervalo.
+	Click a candle on the row where you want to add a script mark.	Clique em uma vela na linha onde deseja adicionar uma marca de roteiro.
+	Click to cue Source; Command/Ctrl-drag to move this mark to another script line	Clique para posicionar o Source; Command/Ctrl-arraste para mover esta marca para outra linha do roteiro
+	Clip Mismatch Warning	Aviso de incompatibilidade de clipe
+	Clip: {settings}	Clipe: {settings}
+	Close {name}	Fechar {name}
+	Color and Formats	Cor e formatos
+	Color candle: {color}	Colorir vela: {color}
+	Command-drag (Mac) or Ctrl-drag (Windows) to adjust candle length	Command-arraste (Mac) ou Ctrl-arraste (Windows) para ajustar o comprimento da vela
+	Compression	Compressão
+	Compression Level	Nível de compressão
+	Confirm Same Footage and Relink	Confirmar mesma filmagem e revincular
+	Copy Track Style	Copiar estilo da trilha
+	Copy of the project saved to {path}	Cópia do projeto salva em {path}
+	Couldn't open your web browser	Não foi possível abrir o navegador
+	Cube LUT	LUT Cube
+	Cue Source this many seconds before a script mark or candle row.	Posicionar o Source estes segundos antes de uma marca de roteiro ou linha de vela.
+	Delete Line	Excluir linha
+	Delete Mark	Excluir marca
+	Delete Redoable Actions	Excluir ações refazíveis
+	Delete Track	Excluir trilha
+	Delete preset	Excluir predefinição
+	Delete the dimmed actions after the current state? They cannot be redone.	Excluir as ações esmaecidas após o estado atual? Elas não poderão ser refeitas.
+	Delete this preset	Excluir esta predefinição
+	Double-click to edit Page	Clique duas vezes para editar a página
+	Double-click to edit Scene	Clique duas vezes para editar a cena
+	Downloads and Sync	Downloads e sincronização
+	Drag inward to round the corners	Arraste para dentro para arredondar os cantos
+	Drag the source clip from Project onto this candle to reconnect it.	Arraste o clipe de origem do painel Projeto para esta vela para reconectá-lo.
+	Drag the tab to move the panel	Arraste a aba para mover o painel
+	Drag to change script wrapping	Arraste para alterar a quebra do roteiro
+	Drag to change the script's left margin	Arraste para alterar a margem esquerda do roteiro
+	Duration: {tc}	Duração: {tc}
+	Edit Line	Editar linha
+	Edit page number	Editar número da página
+	Edit scene number	Editar número da cena
+	Edit screenplay text and headings	Editar texto e cabeçalhos do roteiro
+	Editing Tools	Ferramentas de edição
+	End: {tc}	Fim: {tc}
+	Example clip unavailable	Clipe de exemplo indisponível
+	Export .cube…	Exportar .cube…
+	Export the labels to a preset file…	Exportar os rótulos para um arquivo de predefinição…
+	Exported {path} as {format}, from its file extension	{path} exportado como {format}, pela extensão do arquivo
+	Exported {path}; not in the LUT: {effects}	{path} exportado; fora da LUT: {effects}
+	FLAC (lossless)	FLAC (sem perdas)
+	FilmCraft (native)	FilmCraft (nativo)
+	FilmCraft cannot confirm this is the same footage used by linked Lined Script takes.	O FilmCraft não pode confirmar que esta é a mesma filmagem usada pelos takes vinculados do Roteiro marcado.
+	Find in Lined Script	Localizar no Roteiro marcado
+	Find in Project	Localizar no Projeto
+	From preset file:	Do arquivo de predefinição:
+	Get started with Lined Script	Primeiros passos com o Roteiro marcado
+	H.265 (HEVC) needs a hardware encoder (NVENC on NVIDIA GPUs, VideoToolbox on macOS); none was found on this machine, and FilmCraft has no software H.265 encoder yet. Choose H.264 or ProRes instead.	H.265 (HEVC) precisa de um codificador de hardware (NVENC em GPUs NVIDIA, VideoToolbox no macOS); nenhum foi encontrado nesta máquina, e o FilmCraft ainda não tem codificador H.265 por software. Escolha H.264 ou ProRes.
+	HELP	AJUDA
+	Help script unavailable	Roteiro de ajuda indisponível
+	Hide page numbers in the right margin	Ocultar números de página na margem direita
+	How do I add a take?	Como adiciono um take?
+	How do I get back to a line?	Como volto a uma linha?
+	How do I get my script in?	Como coloco meu roteiro aqui?
+	INT. CUTTING ROOM - DAY	INT. SALA DE EDIÇÃO - DIA
+	If it is the same footage, confirm the relink to preserve their marks. Otherwise cancel and replace the takes in Lined Script.	Se for a mesma filmagem, confirme a revinculação para preservar as marcas. Caso contrário, cancele e substitua os takes no Roteiro marcado.
+	Import a preset file…	Importar um arquivo de predefinição…
+	Imported with {n} warning(s): {first}	Importado com {n} aviso(s): {first}
+	Imported {n} preset(s)	{n} predefinição(ões) importada(s)
+	Imported {n} preset(s); not imported: {error}	{n} predefinição(ões) importada(s); não importado: {error}
+	Imported {n} preset(s); {skipped} skipped	{n} predefinição(ões) importada(s); {skipped} ignorada(s)
+	Imported {n} preset(s); {skipped} skipped, {warnings} with unsupported parameters	{n} predefinição(ões) importada(s); {skipped} ignorada(s), {warnings} com parâmetros não suportados
+	Imported {n} preset(s); {warnings} with unsupported parameters	{n} predefinição(ões) importada(s); {warnings} com parâmetros não suportados
+	In scripted film and TV, editors use it to see which takes cover each line and compare readings of the same dialogue. These clips are examples. Usually you’d see actors delivering these lines.	Em filmes e séries roteirizados, editores o usam para ver quais takes cobrem cada fala e comparar leituras do mesmo diálogo. Estes clipes são exemplos. Normalmente você veria atores dizendo estas falas.
+	In the cloud	Na nuvem
+	Insert Line Below	Inserir linha abaixo
+	Keep Existing Settings	Manter configurações existentes
+	Keep setup thumbnails visible while scrolling	Manter miniaturas de preparação visíveis ao rolar
+	Keyframe zoom	Zoom dos quadros-chave
+	Label Color Presets	Predefinições de cores de rótulos
+	Left margin	Margem esquerda
+	Left/Right changes the thumbnail frame. Hold to shuttle faster. Command-drag (Mac) or Ctrl-drag (Windows/Linux) to reorder.	Esquerda/Direita muda o quadro da miniatura. Segure para avançar mais rápido. Command-arraste (Mac) ou Ctrl-arraste (Windows/Linux) para reordenar.
+	Lined Script Display Settings	Configurações de exibição do Roteiro marcado
+	Lined Script help	Ajuda do Roteiro marcado
+	Looks for a newer FilmCraft release and offers to update.	Procura uma versão mais nova do FilmCraft e oferece a atualização.
+	Mark Offscreen	Marcar fora de cena
+	Mark offscreen	Marcar fora de cena
+	Mark or clear the selected candle rows as off-screen	Marcar ou desmarcar as linhas de vela selecionadas como fora de cena
+	Media and Assets	Mídia e recursos
+	More transport controls	Mais controles de transporte
+	Motion and Animation	Movimento e animação
+	Move Left	Mover para a esquerda
+	Move Right	Mover para a direita
+	Next match (Enter)	Próxima ocorrência (Enter)
+	No matches	Nenhuma ocorrência
+	No presets folder: the app has no data directory	Sem pasta de predefinições: o aplicativo não tem diretório de dados
+	Notes and Time	Notas e tempo
+	Open Help first	Abra a Ajuda primeiro
+	Open Presets Folder	Abrir pasta de predefinições
+	Open a lined script first.	Abra um roteiro marcado primeiro.
+	Open a project clip in Source to insert or overwrite.	Abra um clipe do projeto no Source para inserir ou sobrescrever.
+	Open in Lined Script	Abrir no Roteiro marcado
+	Open scripts	Roteiros abertos
+	Open this address in your browser yourself:	Abra este endereço no navegador você mesmo:
+	Other	Outros
+	Page	Página
+	Paste Track Style	Colar estilo da trilha
+	Pasted text exceeds the 4 MiB limit.	O texto colado excede o limite de 4 MiB.
+	Pg:	Pág.:
+	Pg: Jump to page	Pág.: ir para a página
+	Pin to Clip	Fixar no clipe
+	Plain text .txt supported.	Texto simples .txt suportado.
+	Plain-text script	Roteiro em texto simples
+	Play take	Reproduzir take
+	Play the selected take in Source.	Reproduzir o take selecionado no Source.
+	Play the take and click candle rows to time script marks.	Reproduza o take e clique nas linhas de vela para cronometrar as marcas de roteiro.
+	Pre-Roll Playback	Reprodução com pré-roll
+	Preset library is up to date	A biblioteca de predefinições está atualizada
+	Preset library updated	Biblioteca de predefinições atualizada
+	Preset library updated: {imported} loaded, {removed} removed	Biblioteca de predefinições atualizada: {imported} carregada(s), {removed} removida(s)
+	Previous match (Shift+Enter)	Ocorrência anterior (Shift+Enter)
+	Project saved to {path}	Projeto salvo em {path}
+	Read the Lined Script guide	Ler o guia do Roteiro marcado
+	Reattach this candle's source first.	Reconecte primeiro a origem desta vela.
+	Rebind to Selected Project Clip	Revincular ao clipe selecionado do projeto
+	Reconnect every matching candle in all scripts. Matching footage keeps its marks; other replacements require review.	Reconectar todas as velas correspondentes em todos os roteiros. Filmagem correspondente mantém suas marcas; outras substituições precisam de revisão.
+	Reconnect matching practice candles. Changes reset when you leave Help.	Reconectar as velas de prática correspondentes. As alterações são desfeitas ao sair da Ajuda.
+	Reconnect the candle’s source first.	Reconecte primeiro a origem da vela.
+	Reconnected {count} Lined Script candle(s)	{count} vela(s) do Roteiro marcado reconectada(s)
+	Record script mark on row {row}	Gravar marca de roteiro na linha {row}
+	Record script marks	Gravar marcas de roteiro
+	Relink canceled; Script marks were preserved.	Revinculação cancelada; as marcas de roteiro foram preservadas.
+	Replace and Clear Marks	Substituir e limpar marcas
+	Replace matching candles and clear their marks?	Substituir as velas correspondentes e limpar suas marcas?
+	Replace take?	Substituir take?
+	Responsive Design – Time remaps the graphic's layer keyframes; clip effects like Opacity and Motion keep media time	Design responsivo – Tempo remapeia os quadros-chave da camada do gráfico; efeitos do clipe como Opacidade e Movimento mantêm o tempo da mídia
+	Revert to the preset's colors and names	Reverter para as cores e nomes da predefinição
+	Review Script marks	Revisar marcas de roteiro
+	Row spacing	Espaçamento entre linhas
+	Safe graphics mode: {mode}	Modo gráfico seguro: {mode}
+	Save Caption Style Preset	Salvar predefinição de estilo de legenda
+	Save Current Style as Preset…	Salvar estilo atual como predefinição…
+	Saves this session's log and shows it in your file manager.	Salva o log desta sessão e o mostra no gerenciador de arquivos.
+	Sc:	Cena:
+	Sc: Jump to scene	Cena: ir para a cena
+	Scan Presets Folder	Verificar pasta de predefinições
+	Script section copied	Seção do roteiro copiada
+	Script text exceeds the 4 MiB import limit	O texto do roteiro excede o limite de importação de 4 MiB
+	Script text needs room for five leading setup lines	O texto do roteiro precisa de espaço para cinco linhas iniciais de preparação
+	Search script	Pesquisar no roteiro
+	Select a candle first.	Selecione uma vela primeiro.
+	Select a row to add a page number in the right margin.	Selecione uma linha para adicionar um número de página na margem direita.
+	Select a row to add a scene number in the left margin.	Selecione uma linha para adicionar um número de cena na margem esquerda.
+	Select one available media clip, subclip, or multicamera source in Project first.	Selecione primeiro um clipe de mídia, subclipe ou fonte multicâmera disponível no Projeto.
+	Select the candle row, find the frame in Source, and click “Add script mark”. Click the mark to cue Source half a second early by default.	Selecione a linha da vela, encontre o quadro no Source e clique em “Adicionar marca de roteiro”. Clicar na marca posiciona o Source meio segundo antes, por padrão.
+	Select the candle rows to color.	Selecione as linhas de vela a colorir.
+	Select the rows the take covers. Drag a clip or group from the Project panel onto that selection.	Selecione as linhas que o take cobre. Arraste um clipe ou grupo do painel Projeto para essa seleção.
+	Sequence: {settings}	Sequência: {settings}
+	Set as Default Transition	Definir como transição padrão
+	Set selected candle rows to the current color; right-click or press Shift+F10 for palette	Aplicar a cor atual às linhas de vela selecionadas; clique com o botão direito ou pressione Shift+F10 para a paleta
+	Setup thumbnail: {name}	Miniatura de preparação: {name}
+	Show Help script	Mostrar roteiro de ajuda
+	Show line numbers	Mostrar números de linha
+	Show page controls	Mostrar controles de página
+	Show row colors	Mostrar cores das linhas
+	Show the presets folder	Mostrar a pasta de predefinições
+	Shows a report on this computer.	Mostra um relatório sobre este computador.
+	Shows the version, community links and credits in a FilmCraft window.	Mostra a versão, links da comunidade e créditos em uma janela do FilmCraft.
+	Source In/Out is only 1 frame. Choose Entire Source to export the whole sequence.	A entrada/saída do Source tem só 1 quadro. Escolha Source inteiro para exportar a sequência toda.
+	Space between the outer edges of script marks on adjacent takes.	Espaço entre as bordas externas das marcas de roteiro em takes adjacentes.
+	Start: {tc}	Início: {tc}
+	Step #1: Import a script	Passo nº 1: Importar um roteiro
+	Step #2: Add clips	Passo nº 2: Adicionar clipes
+	Step #3: Follow candles	Passo nº 3: Seguir as velas
+	Step #4: Add marks	Passo nº 4: Adicionar marcas
+	Step #{number}: {answer}	Passo nº {number}: {answer}
+	Stop take playback	Parar reprodução do take
+	Stop the running take before marking another candle.	Pare o take em reprodução antes de marcar outra vela.
+	Text size	Tamanho do texto
+	That’s the candle. It shows which rows the take covers. Double-click the candle or its thumbnail to open the take in Source. Press Space to play.	Essa é a vela. Ela mostra quais linhas o take cobre. Clique duas vezes na vela ou na miniatura para abrir o take no Source. Pressione Espaço para reproduzir.
+	The control server can't listen on 127.0.0.1:{port}: {error}	O servidor de controle não consegue escutar em 127.0.0.1:{port}: {error}
+	The default graphics are used from the next start.	Os gráficos padrão serão usados a partir da próxima inicialização.
+	Theme Default	Padrão do tema
+	This clip does not match the sequence settings.	Este clipe não corresponde às configurações da sequência.
+	This preference is not available yet.	Esta preferência ainda não está disponível.
+	This replacement could be different footage. Old script marks would point to the wrong frames.	Esta substituição pode ser outra filmagem. As marcas antigas apontariam para os quadros errados.
+	This updates every matching candle in all scripts.	Isto atualiza todas as velas correspondentes em todos os roteiros.
+	This updates matching candles in Help.	Isto atualiza as velas correspondentes na Ajuda.
+	Thumbnail size	Tamanho da miniatura
+	Ticked attributes are removed from the selected clips.	Os atributos marcados são removidos dos clipes selecionados.
+	To mark during playback, select a candle and choose Record. Click its rows as you hear each line. Click Record again to stop.	Para marcar durante a reprodução, selecione uma vela e escolha Gravar. Clique nas linhas conforme ouve cada fala. Clique em Gravar de novo para parar.
+	Transparency Grid	Grade de transparência
+	Tree Outline Color	Cor do contorno da árvore
+	Turn on Edit to paste script text.	Ative Editar para colar o texto do roteiro.
+	USER	USUÁRIO
+	Undock Panel	Desacoplar painel
+	Untitled Script	Roteiro sem título
+	Use Default Graphics	Usar gráficos padrão
+	What’s a lined script for?	Para que serve um roteiro marcado?
+	What’s the vertical line?	O que é a linha vertical?
+	When enabled, GIF transparency is on/off: alpha below 128 is transparent; 128 and above is opaque.	Quando ativada, a transparência do GIF é liga/desliga: alfa abaixo de 128 fica transparente; 128 ou mais fica opaco.
+	Work Area Bar	Barra da área de trabalho
+	Wrap margin	Margem de quebra
+	ZIP (1 scan line)	ZIP (1 linha de varredura)
+	ZIP (16 scan lines)	ZIP (16 linhas de varredura)
+	Zoom to Clip	Zoom no clipe
+	close sequence	fechar sequência
+	{current} of {count}	{current} de {count}
+	{field} (metadata)	{field} (metadados)
+	{frames} frames ({seconds} s)	{frames} quadros ({seconds} s)
+	{name} (Modified)	{name} (modificado)
+	{name} already exists, so nothing was exported. To replace it, choose it in the save dialog.	{name} já existe, então nada foi exportado. Para substituí-lo, escolha-o na caixa de diálogo de salvar.
+	{number} – Take	{number} – Take
+	{n} Script-linked clip(s) still need review. Select each remaining source to relink.	{n} clipe(s) vinculado(s) ao roteiro ainda precisam de revisão. Selecione cada origem restante para revincular.
+	Animation Frame Rate	Taxa de quadros da animação
+	Ball Drop	Bola caindo
+	Blue Amplitude	Amplitude do azul
+	Both	Ambos
+	Bounce Back	Ricochete
+	Bounce Position	Posição do quique
+	Bounce Position X	Posição X do quique
+	Bounce Position Y	Posição Y do quique
+	Bounce Rotation	Rotação do quique
+	Bounce Scale	Escala do quique
+	Bounce Skew	Inclinação do quique
+	Bounce Type	Tipo de quique
+	Bounce+	Quique+
+	Cartoon Wiggle	Balanço de desenho
+	Center Map	Centralizar mapa
+	Chromatic Aberration	Aberração cromática
+	Close Up Punch	Soco em close
+	Color Source	Origem da cor
+	Concert Bass	Grave de show
+	Displace+	Deslocar+
+	Displacement Map Behavior	Comportamento do mapa de deslocamento
+	Displacement Map Layer	Camada do mapa de deslocamento
+	Dream	Sonho
+	Drift	Deriva
+	Drunk	Bêbado
+	Edge Behavior	Comportamento das bordas
+	Edges	Bordas
+	Enable Outline	Ativar contorno
+	Energy Aura	Aura de energia
+	Fade Opacity	Esmaecer opacidade
+	FilmCraft Effects	Efeitos do FilmCraft
+	Frosted Glass	Vidro fosco
+	Gentle Sway	Balanço suave
+	Glitch Channels	Falha nos canais
+	Glitch Shift	Deslocamento com falha
+	Glow Behind	Brilho atrás
+	Glow Source	Origem do brilho
+	Glow+	Brilho+
+	Glowing Eyes	Olhos brilhantes
+	Gradient Inner	Gradiente interno
+	Gradient Outer	Gradiente externo
+	Green Amplitude	Amplitude do verde
+	Hand Drawn Loop	Loop desenhado à mão
+	Handheld	Câmera na mão
+	Heat Haze	Miragem de calor
+	Hot Core	Núcleo quente
+	Impact	Impacto
+	In and Out	Entrada e saída
+	Inner Color	Cor interna
+	Inner Depth	Profundidade interna
+	Inner Glow	Brilho interno
+	Inner Intensity	Intensidade interna
+	Invert Selection	Inverter seleção
+	Jelly Wobble	Gelatina
+	Jumpy	Saltitante
+	Line Boil	Linhas fervendo
+	Liquid Self	Líquido próprio
+	Loop Poses	Poses em loop
+	Map Layer	Camada de mapa
+	Map Offset X	Deslocamento X do mapa
+	Map Offset Y	Deslocamento Y do mapa
+	Map Scroll X	Rolagem X do mapa
+	Map Scroll Y	Rolagem Y do mapa
+	Map Smoothness	Suavidade do mapa
+	Max Horizontal Displacement	Deslocamento horizontal máximo
+	Max Vertical Displacement	Deslocamento vertical máximo
+	Motion Blur Length	Comprimento do desfoque de movimento
+	Neon Sign	Letreiro neon
+	On 2s	De 2 em 2
+	On 4s	De 4 em 4
+	Original	Original
+	Outline	Contorno
+	Outline Distance	Distância do contorno
+	Outline Opacity	Opacidade do contorno
+	Outline Softness	Suavidade do contorno
+	Outline Width	Largura do contorno
+	Overscan	Sobrevarredura
+	Pin All Edges	Fixar todas as bordas
+	Pin Horizontal Edges	Fixar bordas horizontais
+	Pin Vertical Edges	Fixar bordas verticais
+	Pulse Depth	Profundidade do pulso
+	Pulse Speed	Velocidade do pulso
+	RGB Frequency	Frequência RGB
+	RGB Randomness	Aleatoriedade RGB
+	Red Amplitude	Amplitude do vermelho
+	Repeat Edge	Repetir borda
+	Seasick	Enjoo
+	Shake+	Tremor+
+	Sketchy Jitter	Rabisco trêmulo
+	Soft Bloom	Brilho suave
+	Spring	Mola
+	Star Streaks	Raios de estrela
+	Streak Angle	Ângulo dos raios
+	Streak Intensity	Intensidade dos raios
+	Streak Length	Comprimento dos raios
+	Streaks	Raios
+	Tile Map	Repetir mapa
+	Tilt Phase	Fase da inclinação
+	Tilt Rand Amp	Amp. aleatória da inclinação
+	Tilt Rand Freq	Freq. aleatória da inclinação
+	Tilt Shake	Tremor de inclinação
+	Tilt Wave Amp	Amp. da onda de inclinação
+	Tilt Wave Freq	Freq. da onda de inclinação
+	Timing	Ritmo
+	Transparent	Transparente
+	Turbulence+	Turbulência+
+	Twitch	Espasmo
+	Use For Horizontal Displacement	Usar para deslocamento horizontal
+	Use For Vertical Displacement	Usar para deslocamento vertical
+	Water Ripple	Ondulação na água
+	Wrap Pixels Around	Dar a volta nos pixels
+	X Phase	Fase X
+	X Rand Amp	Amp. aleatória X
+	X Rand Freq	Freq. aleatória X
+	X Shake	Tremor X
+	X Wave Amp	Amp. da onda X
+	X Wave Freq	Freq. da onda X
+	Y Phase	Fase Y
+	Y Rand Amp	Amp. aleatória Y
+	Y Rand Freq	Freq. aleatória Y
+	Y Shake	Tremor Y
+	Y Wave Amp	Amp. da onda Y
+	Y Wave Freq	Freq. da onda Y
+	Zoom Phase	Fase do zoom
+	Zoom Rand Amp	Amp. aleatória do zoom
+	Zoom Rand Freq	Freq. aleatória do zoom
+	Zoom Shake	Tremor de zoom
+	Zoom Wave Amp	Amp. da onda do zoom
+	Zoom Wave Freq	Freq. da onda do zoom
+	Add Button	Adicionar botão
+	Add Rule	Adicionar regra
+	Apply {effect} to the selected clips	Aplicar {effect} aos clipes selecionados
+	Apply {effect} to the selected clips; Shift adds {modifier}	Aplicar {effect} aos clipes selecionados; Shift adiciona {modifier}
+	Back to the default buttons	Voltar aos botões padrão
+	Bold	Negrito
+	Check this rule earlier	Verificar esta regra antes
+	Choose the effect of each button	Escolher o efeito de cada botão
+	Click to change	Clique para alterar
+	Create	Criar
+	Each item goes by the first rule it matches. Empty fields match anything.	Cada item segue a primeira regra que corresponde. Campos vazios aceitam qualquer coisa.
+	Edit effect bar	Editar barra de efeitos
+	Effect bar	Barra de efeitos
+	Evens out speech: quiet lines come up, loud ones come down, pauses stay as they are.	Equilibra a fala: falas baixas sobem, altas descem, pausas ficam como estão.
+	Give a bin or a label, or this rule does nothing.	Informe uma pasta ou um rótulo, ou esta regra não faz nada.
+	Insert the playhead timecode (Ctrl+Shift+T)	Inserir o timecode do indicador de reprodução (Ctrl+Shift+T)
+	Insert the sequence name (Ctrl+Shift+Q)	Inserir o nome da sequência (Ctrl+Shift+Q)
+	Italic	Itálico
+	Kind	Tipo
+	Level Selected Clips	Nivelar clipes selecionados
+	Links	Links
+	List what would move, without changing anything	Listar o que seria movido, sem alterar nada
+	Move and label the items; one undo step	Mover e rotular os itens; uma etapa de desfazer
+	Name contains	Nome contém
+	New note	Nova nota
+	No folder for this notebook.	Nenhuma pasta para este caderno.
+	No label	Sem rótulo
+	No links. Write [name](address) or paste an address in a note.	Nenhum link. Escreva [nome](endereço) ou cole um endereço numa nota.
+	No notes yet: + makes one.	Nenhuma nota ainda: + cria uma.
+	No second effect	Sem segundo efeito
+	No tasks. A line starting with "- [ ]" in a note is a task.	Nenhuma tarefa. Uma linha que começa com "- [ ]" numa nota é uma tarefa.
+	Note	Nota
+	Notes kept in a folder next to this project	Notas guardadas numa pasta ao lado deste projeto
+	Notes shared by every project	Notas compartilhadas por todos os projetos
+	Nothing to change: everything already follows the rules.	Nada a mudar: tudo já segue as regras.
+	Online	Online
+	Online or not	Online ou não
+	Open the notes folder	Abrir a pasta de notas
+	Organize	Organizar
+	Organized {n} item(s).	{n} item(ns) organizado(s).
+	Pick a note	Escolha uma nota
+	Pick a note.	Escolha uma nota.
+	Preview: {n} item(s) would change.	Prévia: {n} item(ns) mudaria(m).
+	Read the notes again from disk	Ler as notas do disco novamente
+	Remove this button	Remover este botão
+	Remove this rule	Remover esta regra
+	Save the project first: its notes go in a folder beside it	Salve o projeto primeiro: as notas ficam numa pasta ao lado dele
+	Search notes	Buscar notas
+	Select audio clips in the Timeline	Selecione clipes de áudio na Linha do tempo
+	Select clips in the Timeline first	Selecione clipes na Linha do tempo primeiro
+	Shift effect	Efeito com Shift
+	Shift-click adds the button's second effect.	Shift-clique adiciona o segundo efeito do botão.
+	Show done	Mostrar concluídas
+	Task	Tarefa
+	Tasks	Tarefas
+	Unused	Não usados
+	Used	Usados
+	Used or not	Usados ou não
+	Writes Volume keyframes on the selected audio clips (replacing their old ones); one undo step	Grava quadros-chave de Volume nos clipes de áudio selecionados (substituindo os antigos); uma etapa de desfazer
+	bin, e.g. Footage/Drone	pasta, ex.: Filmagens/Drone
+	ext: mp4 mov	ext: mp4 mov
+	link	link
+	name has…	nome tem…
+	some gain was capped at the Volume maximum (+15 dB)	parte do ganho foi limitada ao máximo do Volume (+15 dB)
+	{n} clip(s) levelled ({lo} to {hi} dB, {k} keyframes)	{n} clipe(s) nivelado(s) ({lo} a {hi} dB, {k} quadros-chave)
+	{n} silent clip(s) skipped	{n} clipe(s) silencioso(s) ignorado(s)
+	…and {n} more	…e mais {n}
+	Quick Tools	Ferramentas rápidas
+	Dialogue Leveler	Nivelador de diálogo
+	Auto Organize	Organização automática
+	Notebook	Caderno
+	Create a sequence	Criar uma sequência
+	Adjustment Layer	Camada de ajuste
+	Create an adjustment layer in the project	Criar uma camada de ajuste no projeto
+	Color Matte	Fosco de cor
+	Create a solid colour clip in the project	Criar um clipe de cor sólida no projeto
+	Add a text layer at the playhead	Adicionar uma camada de texto no indicador de reprodução
+	Nest	Aninhar
+	Nest the selected clips into a sequence	Aninhar os clipes selecionados numa sequência
+	Freeze Frame	Congelar quadro
+	Insert a frame hold at the playhead	Inserir congelamento de quadro no indicador de reprodução
+	Podcast	Podcast
+	Gentle	Suave
+	Target Level	Nível alvo
+	The level speech is brought to	O nível ao qual a fala é levada
+	Peak Ceiling	Teto de pico
+	Loud moments are kept under this	Momentos altos ficam abaixo disto
+	Noise Gate	Porta de ruído
+	Quieter than this counts as a pause: the gain holds	Mais baixo que isto conta como pausa: o ganho se mantém
+	Max Gain	Ganho máximo
+	The most a line is raised or lowered	O máximo que uma fala sobe ou desce
+	How much sound the level is judged over	Quanto som é usado para medir o nível
+	Rise Speed	Velocidade de subida
+	How fast the gain may go up	Quão rápido o ganho pode subir
+	Fall Speed	Velocidade de descida
+	How fast the gain may come down	Quão rápido o ganho pode descer
+	Look-ahead	Antecipação
+	Starts turning down this early before a loud word	Começa a abaixar com esta antecedência antes de uma palavra alta
+	By Type	Por tipo
+	Footage, audio, stills, sequences and graphics each in their own bin	Filmagens, áudio, imagens, sequências e gráficos, cada um na sua pasta
+	Clean Up Unused	Limpar não usados
+	Media that no sequence uses goes to an Unused bin	Mídia que nenhuma sequência usa vai para uma pasta de não usados
+	Flag Offline	Marcar offline
+	Offline media gets a label so it stands out	Mídia offline recebe um rótulo para se destacar
+	Still Image	Imagem estática
+	Generated	Gerado
+	Subclip	Subclipe
+	Script	Roteiro
+	Any Item	Qualquer item
+	Choose the buttons (Settings › Quick Tools)	Escolher os botões (Configurações › Ferramentas rápidas)
+	Choose the icon	Escolher o ícone
+	Commands	Comandos
+	Copy Frame	Copiar quadro
+	Copy Frame: the Program frame at the playhead to the clipboard	Copiar quadro: o quadro do Programa no indicador de reprodução para a área de transferência
+	Default Buttons	Botões padrão
+	Evens out speech: quiet lines come up, loud ones come down.	Equilibra a fala: falas baixas sobem, altas descem.
+	Frame Clipboard settings	Configurações da área de quadros
+	Frame Clipboard settings: folder, file names, bin	Configurações da área de quadros: pasta, nomes de arquivo, pasta do projeto
+	Frame {tc} copied	Quadro {tc} copiado
+	Frame {tc} copied and saved to {path}	Quadro {tc} copiado e salvo em {path}
+	Move left	Mover para a esquerda
+	No buttons: the gear adds some.	Nenhum botão: a engrenagem adiciona alguns.
+	Open a sequence first.	Abra uma sequência primeiro.
+	Over	Sobre
+	Paste Frame	Colar quadro
+	Paste Frame: the clipboard's image onto the Timeline at the playhead	Colar quadro: a imagem da área de transferência na Linha do tempo, no indicador de reprodução
+	Paste and push the clips after the playhead later	Colar e empurrar os clipes depois do indicador de reprodução
+	Paste over the clips, on the first free track	Colar sobre os clipes, na primeira trilha livre
+	Pasted {n} image(s) at the playhead	{n} imagem(ns) colada(s) no indicador de reprodução
+	Quick Tools settings	Configurações das Ferramentas rápidas
+	Re-Organize	Reorganizar
+	Re-Organize: everything already follows the template.	Reorganizar: tudo já segue o modelo.
+	Re-Organize: {n} item(s) moved or labelled (Ctrl+Z undoes).	Reorganizar: {n} item(ns) movido(s) ou rotulado(s) (Ctrl+Z desfaz).
+	Shift-click also adds	Shift-clique também adiciona
+	Sort the project into bins and labels with the template from Settings › Re-Organize (one undo step). Right-click to edit the template.	Organiza o projeto em pastas e rótulos com o modelo de Configurações › Reorganizar (uma etapa de desfazer). Clique com o botão direito para editar o modelo.
+	Start from:	Começar de:
+	The clipboard has no image.	A área de transferência não tem imagem.
+	This build can't put images on the clipboard.	Esta versão não consegue pôr imagens na área de transferência.
+	{name} — Shift-click also adds {second}	{name} — Shift-clique também adiciona {second}
+	Frame Clipboard	Área de quadros
+	TV	TV
+	Speech in a film or online video (-18 dB)	Fala em filme ou vídeo online (-18 dB)
+	Voices that stay loud and even (-16 dB)	Vozes que ficam altas e uniformes (-16 dB)
+	Quieter, gentler levels for television (-23 dB)	Níveis mais baixos e suaves para televisão (-23 dB)
+	The buttons of the Quick Tools panel: each runs a command or applies an effect to the selected clips. Shift-click an effect button to add its second effect.	Os botões do painel Ferramentas rápidas: cada um executa um comando ou aplica um efeito aos clipes selecionados. Shift-clique num botão de efeito adiciona o segundo efeito.
+	The template the Project panel's Re-Organize button applies. Each item goes by the first rule it matches; empty fields match anything. One undo step.	O modelo que o botão Reorganizar do painel Projeto aplica. Cada item segue a primeira regra que corresponde; campos vazios aceitam qualquer coisa. Uma etapa de desfazer.
+	Keep a copy of each copied frame	Guardar uma cópia de cada quadro copiado
+	Folder for copies	Pasta das cópias
+	File name	Nome do arquivo
+	File name wildcards: {sequence} {timecode} {frame} {date} {time}. An empty folder means a Frames folder next to the project.	Curingas do nome: {sequence} {timecode} {frame} {date} {time}. Pasta vazia significa uma pasta Frames ao lado do projeto.
+	Paste places the image	Colar põe a imagem
+	Over the clips (first free track)	Sobre os clipes (primeira trilha livre)
+	Insert, pushing clips later	Inserir, empurrando os clipes
+	Bin for pasted images	Pasta do projeto para imagens coladas
+	About Maku Editor	Sobre o Maku Editor
+	Hide Maku Editor	Ocultar o Maku Editor
+	Quit Maku Editor	Sair do Maku Editor
+	Maku Editor Updates	Atualizações do Maku Editor
+	Dock Inside Maku Editor	Encaixar no Maku Editor
+	a FilmCraft Fork by AkayEditora	um fork do FilmCraft por AkayEditora
+	A clean-room, pure-Rust non-linear video editor. Forked from FilmCraft (ArtCraft) by AkayEditora.	Um editor de vídeo não linear em Rust puro — fork do FilmCraft (ArtCraft) por AkayEditora.
+	Maku Editor keeps responding while it works.	O Maku Editor continua respondendo enquanto trabalha.
+	{s} s — Maku Editor keeps responding while it works.	{s} s — o Maku Editor continua respondendo enquanto trabalha.
+	Maku Editor hit an error	O Maku Editor encontrou um erro
+	Maku Editor was closed while “{name}” had unsaved changes.	O Maku Editor foi fechado enquanto “{name}” tinha alterações não salvas.
+	Maku Editor quit unexpectedly while “{name}” had unsaved changes.	O Maku Editor foi encerrado inesperadamente enquanto “{name}” tinha alterações não salvas.
+	Maku Editor Project	Projeto do Maku Editor
+	Selection as Maku Editor Project…	Seleção como projeto do Maku Editor…
+	Maku Editor Graphics Template	Modelo gráfico do Maku Editor
+	Saved as a Maku Editor graphics template (.fcgt) in your templates folder.	Salvo como um modelo gráfico do Maku Editor (.fcgt) na sua pasta de modelos.
+	Maku Editor Help…	Ajuda do Maku Editor…
+	Maku Editor keeps the rest of the RAM free for other applications.	O Maku Editor mantém o restante da RAM livre para outros aplicativos.
+	Maku Editor cannot confirm this is the same footage used by linked Lined Script takes.	O Maku Editor não consegue confirmar se esta é a mesma filmagem usada nas tomadas vinculadas do Roteiro Decupado.
+	Not supported in Maku Editor yet	Ainda não suportado no Maku Editor
+	Maku Editor always composites in linear light	O Maku Editor sempre compõe em luz linear
+	Not supported by Maku Editor's encoders yet	Ainda não suportado pelos codificadores do Maku Editor
+	AV1 needs a hardware encoder; none was found on this machine, and Maku Editor has no software AV1 encoder yet.	AV1 precisa de codificador por hardware; nenhum foi encontrado nesta máquina e o Maku Editor ainda não tem codificador AV1 por software.
+	Shows the version, community links and credits in a Maku Editor window.	Mostra a versão, os links da comunidade e os créditos em uma janela do Maku Editor.
+	Looks for a newer Maku Editor release and offers to update.	Procura uma versão mais recente do Maku Editor e oferece a atualização.
+	Changes are copied in the background a moment after each edit. If Maku Editor quits unexpectedly, they are offered the next time it starts.	As alterações são copiadas em segundo plano logo após cada edição. Se o Maku Editor fechar inesperadamente, elas são oferecidas na próxima inicialização.
+	The media cache holds render previews of unsaved projects and other files Maku Editor can recreate. Deleting them is always safe; Maku Editor rebuilds them as needed.	O cache de mídia guarda pré-visualizações de projetos não salvos e outros arquivos que o Maku Editor pode recriar. Excluí-los é sempre seguro; o Maku Editor os recria quando necessário.
+	Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API or NVDEC for H.264 and HEVC on Linux) for the streams it supports, and Maku Editor's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.	Decodificação por hardware: Automático usa o decodificador de vídeo do sistema (VideoToolbox no macOS, Media Foundation no Windows, VA-API ou NVDEC para H.264 e HEVC no Linux) nos fluxos suportados, e o decodificador próprio do Maku Editor para o restante ou em caso de falha do hardware. Mídias já abertas mantêm o decodificador atual até serem reabertas.
+	No plugins are installed. Changes will take effect the next time you start Maku Editor.	Nenhum plugin instalado. As alterações entram em vigor na próxima vez que você abrir o Maku Editor.

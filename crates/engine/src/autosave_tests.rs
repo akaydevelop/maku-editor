@@ -458,7 +458,7 @@ fn project_scratch_folders_outside_the_project_are_not_used() {
         s.drain_events().iter().any(|e| matches!(e, crate::Event::Toast { message, .. } if message.contains(&named))),
         "the user is told the folder is not used"
     );
-    assert_eq!(crate::project_tools::previews_dir(&s), Some(show.join("FilmCraft Previews").join("cut")));
+    assert_eq!(crate::project_tools::previews_dir(&s), Some(show.join("Maku Editor Previews").join("cut")));
     s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
     let r = s.execute("file.autoSaveNow", json!({})).unwrap();
     let written = std::path::PathBuf::from(r["path"].as_str().unwrap());
@@ -523,5 +523,31 @@ fn project_captured_folder_outside_the_project_is_not_used() {
     .unwrap();
     assert_eq!(crate::voiceover::media_dir(&s, &serde_json::Value::Null, "Captured").unwrap(), inner);
     assert!(s.execute("file.projectSettings.scratchDisks", json!({"captured": "file://192.0.2.1/s/cap"})).is_err());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn legacy_filmcraft_data_is_ported_once_without_overwriting() {
+    let d = temp_dir("legacy-migrate");
+    let legacy = d.join("FilmCraft");
+    let target = d.join("Maku Editor");
+    std::fs::create_dir_all(legacy.join("Media Cache").join("Indexes")).unwrap();
+    std::fs::write(legacy.join("preferences.json"), b"{\"theme\":\"darkest\"}").unwrap();
+    std::fs::write(legacy.join("workspaces.json"), b"[]").unwrap();
+    std::fs::write(legacy.join("Media Cache").join("Indexes").join("abc.fcidx"), b"idx").unwrap();
+    std::fs::write(legacy.join("Media Cache").join("Indexes").join("tmp.part"), b"skip").unwrap();
+
+    let copied = autosave::migrate_legacy_data_dir(&legacy, &target).unwrap();
+    assert_eq!(copied, 3, "should copy regular files and skip .part");
+    assert_eq!(std::fs::read(target.join("preferences.json")).unwrap(), b"{\"theme\":\"darkest\"}");
+    assert_eq!(std::fs::read(target.join("Media Cache").join("Indexes").join("abc.fcidx")).unwrap(), b"idx");
+    assert!(!target.join("Media Cache").join("Indexes").join("tmp.part").exists());
+    // Legacy folder remains untouched as backup
+    assert!(legacy.join("preferences.json").is_file());
+
+    // Subsequent launches do not re-copy or overwrite Maku Editor edits
+    std::fs::write(target.join("preferences.json"), b"{\"theme\":\"maku\"}").unwrap();
+    assert_eq!(autosave::migrate_legacy_data_dir(&legacy, &target).unwrap(), 0);
+    assert_eq!(std::fs::read(target.join("preferences.json")).unwrap(), b"{\"theme\":\"maku\"}");
     let _ = std::fs::remove_dir_all(&d);
 }

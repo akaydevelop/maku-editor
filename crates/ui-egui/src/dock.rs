@@ -53,13 +53,21 @@ pub enum PanelKind {
     CurveEditor,
     /// Asset Library: previews of the media files in folders on this computer.
     Assets,
+    /// Quick Tools: one-click create buttons and an effect hot-bar.
+    QuickTools,
+    /// Dialogue Leveler: rides clip volume towards a target speech level.
+    DialogueLeveler,
+    /// Frame Clipboard: copy the Program frame, paste clipboard images onto the Timeline.
+    FrameClipboard,
+    /// Notebook: markdown notes, tasks and links, per project or shared.
+    Notebook,
     /// A docked CEP extension panel identified by [`PanelKind::extension_slot`] (FNV-1a hash of the
     /// CEP extension id).
     Extension(u32),
 }
 
 impl PanelKind {
-    pub const ALL: [PanelKind; 34] = [
+    pub const ALL: [PanelKind; 38] = [
         PanelKind::Project,
         PanelKind::MediaBrowser,
         PanelKind::Libraries,
@@ -94,6 +102,10 @@ impl PanelKind {
         PanelKind::DownFlow,
         PanelKind::CurveEditor,
         PanelKind::Assets,
+        PanelKind::QuickTools,
+        PanelKind::DialogueLeveler,
+        PanelKind::FrameClipboard,
+        PanelKind::Notebook,
     ];
     pub fn title(self) -> &'static str {
         display_name(self.context_name())
@@ -135,6 +147,10 @@ impl PanelKind {
             PanelKind::DownFlow => "DownFlow",
             PanelKind::CurveEditor => "Curve Editor",
             PanelKind::Assets => "Asset Library",
+            PanelKind::QuickTools => "Quick Tools",
+            PanelKind::DialogueLeveler => "Dialogue Leveler",
+            PanelKind::FrameClipboard => "Frame Clipboard",
+            PanelKind::Notebook => "Notebook",
             PanelKind::Extension(_) => "Extension",
         }
     }

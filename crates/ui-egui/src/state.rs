@@ -477,6 +477,76 @@ pub struct KeyframeRef {
     pub time: filmcraft_time::Tick,
 }
 
+/// Mod: what Effect Controls' keyframe lane shows. Positions are fractions of the shown clip (0 at
+/// its start, 1 at its end), so the view survives moving between clips of other lengths.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EcView {
+    /// 1 = the clip fits the lane (with Pin to Clip off, the clip and a margin either side).
+    pub zoom: f64,
+    /// The clip fraction at the lane's left edge.
+    pub offset: f64,
+    /// Pin to Clip: the lane shows only the clip; off, the sequence around it too.
+    pub pinned: bool,
+    /// The clip the offset was set for (another clip starts at its default view).
+    #[serde(skip)]
+    pub clip: u64,
+}
+
+impl Default for EcView {
+    fn default() -> Self {
+        Self { zoom: 1.0, offset: 0.0, pinned: true, clip: 0 }
+    }
+}
+
+/// Mod: the margin either side of the clip with Pin to Clip off, as a fraction of the clip.
+pub const EC_MARGIN: f64 = 0.25;
+/// Mod: the closest Effect Controls zoom (the clip this many times the lane).
+pub const EC_MAX_ZOOM: f64 = 400.0;
+
+impl EcView {
+    /// The range the lane can scroll over and its width at zoom 1, in clip fractions, for a clip
+    /// at `start` (seconds) of `dur` in a sequence of `seq` seconds.
+    fn bounds(&self, start: f64, dur: f64, seq: f64) -> ((f64, f64), f64) {
+        let dur = dur.max(1e-6);
+        if self.pinned {
+            ((0.0, 1.0), 1.0)
+        } else {
+            let (a, b) = ((-start / dur).min(-EC_MARGIN), ((seq - start) / dur).max(1.0 + EC_MARGIN));
+            ((a, b), 1.0 + 2.0 * EC_MARGIN)
+        }
+    }
+
+    /// The shown window `(left, span)` in clip fractions, after clamping zoom and offset (a new
+    /// clip starts at its default view).
+    pub fn window(&mut self, clip: u64, start: f64, dur: f64, seq: f64) -> (f64, f64) {
+        let ((a, b), fit) = self.bounds(start, dur, seq);
+        if self.clip != clip {
+            self.clip = clip;
+            self.offset = if self.pinned { 0.0 } else { -EC_MARGIN };
+        }
+        let min_zoom = if self.pinned { 1.0 } else { fit / (b - a) };
+        self.zoom = if self.zoom.is_finite() { self.zoom.clamp(min_zoom, EC_MAX_ZOOM) } else { 1.0 };
+        let span = fit / self.zoom;
+        self.offset = if self.offset.is_finite() { self.offset.clamp(a, (b - span).max(a)) } else { a };
+        (self.offset, span)
+    }
+
+    /// Zoom by `f` keeping the clip fraction `at` where it is on screen.
+    pub fn zoom_about(&mut self, f: f64, at: f64, start: f64, dur: f64, seq: f64) {
+        let (left, span) = self.window(self.clip, start, dur, seq);
+        let k = if span > 0.0 { (at - left) / span } else { 0.5 };
+        self.zoom *= f;
+        let (_, span) = self.window(self.clip, start, dur, seq);
+        self.offset = at - k * span;
+        self.window(self.clip, start, dur, seq);
+    }
+
+    /// The whole range the lane can scroll over (clip fractions).
+    pub fn range(&self, start: f64, dur: f64, seq: f64) -> (f64, f64) {
+        self.bounds(start, dur, seq).0
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UiState {
     #[serde(default)]
@@ -518,6 +588,9 @@ pub struct UiState {
     /// share of the panel). Dragging the divider sets it (#643).
     #[serde(default)]
     pub effect_controls_split: f32,
+    /// Mod: the zoom, scroll and Pin to Clip of Effect Controls' keyframe lane.
+    #[serde(default)]
+    pub ec_view: EcView,
     pub show_menu_bar: bool,
     /// The header bar (Home, Import, Edit, Export, workspaces). An app that embeds FilmCraft can hide it.
     #[serde(default = "shown")]
@@ -1072,6 +1145,7 @@ impl Default for UiState {
             lumetri_grid_folder: None,
             collapsed_fx: vec![],
             effect_controls_split: 0.0,
+            ec_view: EcView::default(),
             show_menu_bar: true,
             show_header: true,
             show_status_bar: true,

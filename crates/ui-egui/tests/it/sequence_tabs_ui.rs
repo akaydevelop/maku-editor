@@ -99,7 +99,11 @@ fn timeline_has_a_tab_per_open_sequence() {
     d.click(&format!("timeline.tab.{main}.close"));
     assert_eq!(d.app().session.state.active_sequence.map(|i| i.0), Some(nested));
     assert!(!d.has(&format!("timeline.tab.{main}")));
-    d.click(&format!("timeline.tab.{nested}.close"));
+    // one sequence left: the panel's own tab names it, and its Close closes the sequence
+    // (close_panel_on_the_timeline_tab_closes_the_sequence); there is no separate ×
+    assert!(!d.has(&format!("timeline.tab.{nested}.close")));
+    d.exec("sequence.close", json!({}));
+    d.frames(2);
     assert_eq!(d.app().session.state.active_sequence, None);
     assert!(d.has_timeline(), "closing the last sequence keeps the Timeline panel");
     assert!(d.has("panel.tab.Timeline"));

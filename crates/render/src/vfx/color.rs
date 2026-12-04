@@ -352,6 +352,15 @@ pub fn noise(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let clip = bv(e, "clip");
     let grain = (fv(e, "grain_size", cx).max(1.0) * cx.px_scale).max(1.0);
     let frame = crate::effects::noise_frame_seed(cx);
+    noise_px(img, amt, colored, clip, grain, frame);
+}
+
+/// Noise's pass with evaluated parameters (`amt` 0..1, `grain` in working pixels, `frame` the
+/// hash seed); also the CPU reference of the GPU op.
+pub(crate) fn noise_px(img: &mut Image, amt: f32, colored: bool, clip: bool, grain: f32, frame: u64) {
+    if amt <= 0.0 {
+        return;
+    }
     let w = img.w;
     img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
         for x in 0..w {

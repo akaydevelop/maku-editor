@@ -353,7 +353,7 @@ pub(super) static CATEGORIES: &[Category] = &[
                     b("autoSave.recoveryJournal", "Keep a recovery copy of unsaved changes", true),
                     sub("autoSave.recoveryIntervalSeconds", "Update it at least every", int(1.0, 600.0, "second(s)"), "autoSave.recoveryJournal", true),
                     Row::Note(
-                        "Changes are copied in the background a moment after each edit. If FilmCraft quits unexpectedly, they are offered the next time it starts.",
+                        "Changes are copied in the background a moment after each edit. If Maku Editor quits unexpectedly, they are offered the next time it starts.",
                     ),
                     Row::Custom("autoSaveStatus"),
                 ],
@@ -509,7 +509,7 @@ pub(super) static CATEGORIES: &[Category] = &[
                 ],
             ),
             Row::Note(
-                "The media cache holds render previews of unsaved projects and other files FilmCraft can recreate. Deleting them is always safe; FilmCraft rebuilds them as needed.",
+                "The media cache holds render previews of unsaved projects and other files Maku Editor can recreate. Deleting them is always safe; Maku Editor rebuilds them as needed.",
             ),
         ],
     },
@@ -536,7 +536,7 @@ pub(super) static CATEGORIES: &[Category] = &[
             b("playback.draftDecode", "Draft decoding at reduced playback resolution (H.264: faster, some frames less filtered)", true),
             f("playback.hardwareDecoding", "Hardware decoding", Kind::Choice(HW_DECODE), true),
             Row::Note(
-                "Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API or NVDEC for H.264 and HEVC on Linux) for the streams it supports, and FilmCraft's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.",
+                "Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API or NVDEC for H.264 and HEVC on Linux) for the streams it supports, and Maku Editor's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.",
             ),
         ],
     },
@@ -545,7 +545,7 @@ pub(super) static CATEGORIES: &[Category] = &[
         title: "Plugins",
         rows: &[
             Row::Group("Plugins", &[b("plugins.developerMode", "Enable developer mode", false)]),
-            Row::Note("No plugins are installed. Changes will take effect the next time you start FilmCraft."),
+            Row::Note("No plugins are installed. Changes will take effect the next time you start Maku Editor."),
         ],
     },
     Category {
@@ -591,6 +591,60 @@ pub(super) static CATEGORIES: &[Category] = &[
             sub("trim.rippleAddsEdits", "Ripple trim adds edits to keep both sides of trim in sync", Kind::Bool, "trim.shiftOverlappingClips", false),
             b("trim.playheadDeterminesLoop", "Playhead position determines trim monitor loop playback", true),
             b("trim.dynamicRippleUpdates", "Update timeline dynamically during ripple edits.", false),
+        ],
+    },
+    // Mod: pages for FilmCraft's native suite panels.
+    Category {
+        id: "quickTools",
+        title: "Quick Tools",
+        rows: &[
+            Row::Note(
+                "The buttons of the Quick Tools panel: each runs a command or applies an effect to the selected clips. Shift-click an effect button to add its second effect.",
+            ),
+            Row::Custom("quickToolsButtons"),
+        ],
+    },
+    Category {
+        id: "organize",
+        title: "Re-Organize",
+        rows: &[
+            Row::Note(
+                "The template the Project panel's Re-Organize button applies. Each item goes by the first rule it matches; empty fields match anything. One undo step.",
+            ),
+            Row::Custom("organizeRules"),
+        ],
+    },
+    Category {
+        id: "frameClipboard",
+        title: "Frame Clipboard",
+        rows: &[
+            b("frameClipboard.saveCopies", "Keep a copy of each copied frame", true),
+            Row::Field(Field {
+                key: "frameClipboard.folder",
+                label: "Folder for copies",
+                kind: Kind::Path,
+                indent: true,
+                enabled_by: Some("frameClipboard.saveCopies"),
+                wired: true,
+                unavailable: false,
+            }),
+            Row::Field(Field {
+                key: "frameClipboard.namePattern",
+                label: "File name",
+                kind: Kind::Text,
+                indent: true,
+                enabled_by: Some("frameClipboard.saveCopies"),
+                wired: true,
+                unavailable: false,
+            }),
+            Row::Note("File name wildcards: {sequence} {timecode} {frame} {date} {time}. An empty folder means a Frames folder next to the project."),
+            f(
+                "frameClipboard.pasteMode",
+                "Paste places the image",
+                Kind::Choice(&[("overlay", "Over the clips (first free track)"), ("insert", "Insert, pushing clips later")]),
+                true,
+            ),
+            f("frameClipboard.bin", "Bin for pasted images", Kind::Text, true),
         ],
     },
 ];

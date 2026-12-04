@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use craft_nightly::AppProfileSpec;
 
 pub const APP_ID: &str = "filmcraft";
-pub const DISPLAY_NAME: &str = "FilmCraft";
-pub const STABLE_DIR_NAMES: &[&str] = &["filmcraft", "FilmCraft"];
+pub const DISPLAY_NAME: &str = "Maku Editor";
+pub const STABLE_DIR_NAMES: &[&str] = &["maku-editor", "Maku Editor", "filmcraft", "FilmCraft"];
 pub const FORBIDDEN_ENV_VARS: &[&str] = &["FILMCRAFT_DATA_DIR"];
 /// The portable marker `filmcraft_engine::autosave` looks for beside the executable.
 pub const PORTABLE_MARKERS: &[&str] = &["portable.txt"];

@@ -137,6 +137,10 @@ pub struct BrowserState {
     pub probing: BTreeSet<String>,
     #[serde(skip)]
     pub probe_results: Arc<Mutex<Vec<(String, Option<MediaInfo>)>>>,
+    /// Mod: files [`probe_background`] left alone because their content is only in the cloud
+    /// (iCloud, OneDrive placeholders): reading them would download them.
+    #[serde(skip)]
+    pub cloud_only: BTreeSet<String>,
 }
 
 /// A listed entry with what the browser shows about it.
@@ -657,6 +661,25 @@ pub fn probe(s: &mut Session, path: &str) -> Option<MediaInfo> {
 /// At most this many [`probe_background`] threads at once.
 const PROBE_THREADS: usize = 4;
 
+/// Mod: whether the file at `path` is a cloud placeholder whose content is not on this computer
+/// (Windows' offline / recall-on-open / recall-on-data-access attributes, which iCloud Drive and
+/// OneDrive set). Reading the attributes does not download the file; elsewhere always false.
+pub fn is_cloud_only(path: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const OFFLINE: u32 = 0x1000;
+        const RECALL_ON_OPEN: u32 = 0x4_0000;
+        const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+        std::fs::symlink_metadata(path).is_ok_and(|m| m.file_attributes() & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// [`probe`] without blocking: an unknown file is probed on a background thread and `None` is
 /// returned until its result is in (big files take seconds to open).
 pub fn probe_background(s: &mut Session, path: &str) -> Option<Option<MediaInfo>> {
@@ -673,6 +696,12 @@ pub fn probe_background(s: &mut Session, path: &str) -> Option<Option<MediaInfo>
     }
     if s.browser.probing.contains(path) || s.browser.probing.len() >= PROBE_THREADS {
         return None;
+    }
+    // Mod: a cloud placeholder is not read for a preview; reading it downloads the whole file
+    if is_cloud_only(path) {
+        s.browser.cloud_only.insert(path.to_string());
+        s.browser.probes.insert(path.to_string(), None);
+        return Some(None);
     }
     let (media, services, results, key) = (s.media.clone(), s.services.clone(), s.browser.probe_results.clone(), path.to_string());
     let run = move || {

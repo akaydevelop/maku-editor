@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use filmcraft_render::gpufx::FxOp;
+use filmcraft_render::gpufx::{FxOp, WarpMap};
 use filmcraft_render::plan::LayerFx;
 
 /// Working texture format.
@@ -58,6 +58,185 @@ const OP_BOKEH: u32 = 34;
 const OP_BOKEH_UP: u32 = 35;
 const OP_THREE_WAY: u32 = 36;
 const OP_MOTION_RESAMPLE: u32 = 37;
+// Mod: effects that were CPU-only
+const OP_RGB_SPLIT: u32 = 38;
+const OP_MOSAIC: u32 = 39;
+const OP_NOISE: u32 = 40;
+const OP_WARP: u32 = 41;
+const OP_ALPHA_PLANE: u32 = 42;
+const OP_ALPHA_GLOW: u32 = 43;
+const OP_LENS_FLARE: u32 = 44;
+const OP_GRADIENT: u32 = 45;
+const OP_CHECKERBOARD: u32 = 46;
+const OP_ELLIPSE: u32 = 47;
+const OP_HIGHLIGHTS: u32 = 48;
+const OP_ACC: u32 = 49;
+const OP_GLOW_ADD: u32 = 50;
+const OP_EDGES: u32 = 51;
+const OP_EDGE_FIX: u32 = 52;
+const OP_EDGE_LIGHT: u32 = 53;
+const OP_STREAK: u32 = 54;
+const OP_MAGNIFY: u32 = 55;
+const OP_TURBULENT: u32 = 56;
+const OP_CELL_PATTERN: u32 = 57;
+const OP_LIGHT_LEAKS: u32 = 58;
+const OP_RAYS: u32 = 59;
+const OP_COLOR_EMBOSS: u32 = 60;
+const OP_SHADOW_INIT: u32 = 61;
+const OP_SHADOW_PASS: u32 = 62;
+const OP_SHADOW_SHADE: u32 = 63;
+const OP_SHADOW_COMBINE: u32 = 64;
+const OP_BLOCK_DISSOLVE: u32 = 65;
+const OP_LINEAR_WIPE: u32 = 66;
+const OP_ROUGHEN: u32 = 67;
+const OP_BRUSH_STROKES: u32 = 68;
+const OP_GRADIENT_WIPE: u32 = 69;
+
+// Mod: the slots a glow keeps: the picture it started from, its highlights (or edge core), the
+// running sum of its blurred parts
+const SLOT_ORIG: usize = 0;
+const SLOT_HI: usize = 1;
+const SLOT_ACC: usize = 2;
+
+fn glow_steps(g: &filmcraft_render::vfx::Glow, boxes: &[(Vec<u32>, Vec<u32>)], out: &mut Vec<Step>) {
+    // `vfx::Glow::apply`: highlights kept, each part blurred from them and summed, the
+    // sum added onto the original
+    let mut hi = step(OP_HIGHLIGHTS, [0; 4], &[g.threshold, g.soft, g.sat, g.tint_k, g.tint[0], g.tint[1], g.tint[2]]);
+    hi.slots = SlotUse { pin_input: Some(SLOT_ORIG), save: Some(SLOT_HI), ..Default::default() };
+    out.push(hi);
+    for (j, (part, b)) in g.parts.iter().zip(boxes).enumerate() {
+        let blurred = blur_slot(b, SLOT_HI, 0, out);
+        let mut acc = step(OP_ACC, [(j > 0) as u32, 0, 0, 0], &[part.1]);
+        acc.slots = SlotUse { src: (!blurred).then_some(SLOT_HI), aux: (j > 0).then_some(SLOT_ACC), save: Some(SLOT_ACC), ..Default::default() };
+        out.push(acc);
+    }
+    let rt = g.retint.unwrap_or_default();
+    let mut add = step(OP_GLOW_ADD, [g.screen as u32, 0, 0, 0], &[g.gain, g.gain, g.gain, g.retint.is_some() as u32 as f32, rt[0], rt[1], rt[2]]);
+    add.slots = SlotUse { src: Some(SLOT_ACC), aux: Some(SLOT_ORIG), release: true, ..Default::default() };
+    out.push(add);
+}
+
+fn glint_steps(g: &filmcraft_render::vfx::Glint, out: &mut Vec<Step>) {
+    // `vfx::Glint::apply`: per ray, the doubling streak passes from the highlights, its
+    // normalisation as the running sum's weight
+    let mut hi = step(OP_HIGHLIGHTS, [0; 4], &[g.threshold, 0.08, 1.0, 0.0]);
+    hi.slots = SlotUse { pin_input: Some(SLOT_ORIG), save: Some(SLOT_HI), ..Default::default() };
+    out.push(hi);
+    for (j, &d) in g.dirs.iter().enumerate() {
+        let (passes, norm) = filmcraft_render::vfx::streak_passes(d, g.len * 0.35, g.reach * 0.35);
+        for (i, &(dx, dy, k)) in passes.iter().enumerate() {
+            let mut st = step(OP_STREAK, [0; 4], &[dx, dy, k]);
+            st.slots.src = (i == 0).then_some(SLOT_HI);
+            out.push(st);
+        }
+        let mut acc = step(OP_ACC, [(j > 0) as u32, 0, 0, 0], &[norm]);
+        acc.slots = SlotUse { src: passes.is_empty().then_some(SLOT_HI), aux: (j > 0).then_some(SLOT_ACC), save: Some(SLOT_ACC), ..Default::default() };
+        out.push(acc);
+    }
+    let gain = g.gain();
+    let mut add = step(OP_GLOW_ADD, [0; 4], &[gain[0], gain[1], gain[2], g.colorize, g.color[0], g.color[1], g.color[2]]);
+    add.slots = SlotUse { src: Some(SLOT_ACC), aux: Some(SLOT_ORIG), release: true, ..Default::default() };
+    out.push(add);
+}
+
+/// Mod: `vfx::VolumetricRays::apply`: the highlights halved while wider than 960 (Bokeh's
+/// passes, on the top-left part of the textures), the rays gathered there, scaled back up and
+/// added onto the original.
+fn rays_steps(v: &filmcraft_render::vfx::VolumetricRays, w: u32, h: u32, out: &mut Vec<Step>) {
+    let mut hi = step(OP_HIGHLIGHTS, [0; 4], &[v.threshold, 0.1, 1.0, 0.0]);
+    hi.slots = SlotUse { pin_input: Some(SLOT_ORIG), ..Default::default() };
+    out.push(hi);
+    let (mut ww, mut wh, mut down) = (w, h, 1.0f64);
+    while ww > 960 {
+        out.push(step(OP_BOKEH_DOWN, [ww, wh, 0, 0], &[]));
+        (ww, wh) = ((ww / 2).max(1), (wh / 2).max(1));
+        down *= 2.0;
+    }
+    let (ccx, ccy) = ((v.c[0] / down) as f32, (v.c[1] / down) as f32);
+    out.push(step(OP_RAYS, [ww, wh, filmcraft_render::vfx::RAY_SAMPLES as u32, 0], &[ccx, ccy, v.len]));
+    if down > 1.0 {
+        let m = filmcraft_geom::Affine::scale(w as f64 / ww as f64, h as f64 / wh as f64);
+        if let Some(inv) = m.inverse() {
+            out.push(step(OP_BOKEH_UP, [ww, wh, 0, 0], &[inv.a as f32, inv.d as f32, inv.e as f32, inv.f as f32]));
+        }
+    }
+    let g = v.gain();
+    let mut add = step(OP_GLOW_ADD, [0, v.only as u32, 0, 0], &[g[0], g[1], g[2], 0.0]);
+    add.slots = SlotUse { aux: Some(SLOT_ORIG), release: true, ..Default::default() };
+    out.push(add);
+}
+
+/// Mod: `vfx::LongShadow::apply`: the distance along the shadow from the opaque parts (red) by
+/// doubling passes, shaded, softened, and drawn under (or instead of) the original.
+fn long_shadow_steps(l: &filmcraft_render::vfx::LongShadow, soften: &(Vec<u32>, Vec<u32>), out: &mut Vec<Step>) {
+    let mut init = step(OP_SHADOW_INIT, [0; 4], &[]);
+    init.slots = SlotUse { pin_input: Some(SLOT_ORIG), ..Default::default() };
+    out.push(init);
+    for s in l.steps() {
+        out.push(step(OP_SHADOW_PASS, [0; 4], &[l.d[0], l.d[1], s]));
+    }
+    out.push(step(OP_SHADOW_SHADE, [l.fade as u32, 0, 0, 0], &[l.reach, l.len, l.opacity]));
+    boxes_masked(&soften.0, false, false, 1, out);
+    boxes_masked(&soften.1, true, false, 1, out);
+    let mut comb = step(OP_SHADOW_COMBINE, [l.only as u32, 0, 0, 0], &[l.color[0], l.color[1], l.color[2]]);
+    comb.slots = SlotUse { aux: Some(SLOT_ORIG), release: true, ..Default::default() };
+    out.push(comb);
+}
+
+/// Mod: `vfx::RoughenEdges::apply`: the alpha (red) blurred into the border depth, then the
+/// roughened edge cut from the original.
+fn roughen_steps(r: &filmcraft_render::vfx::RoughenEdges, boxes: &(Vec<u32>, Vec<u32>), out: &mut Vec<Step>) {
+    let mut plane = step(OP_ALPHA_PLANE, [0; 4], &[]);
+    plane.slots = SlotUse { pin_input: Some(SLOT_ORIG), ..Default::default() };
+    out.push(plane);
+    boxes_masked(&boxes.0, false, false, 1, out);
+    boxes_masked(&boxes.1, true, false, 1, out);
+    let mut cut = step(
+        OP_ROUGHEN,
+        [r.kind, 0, r.seed as u32, (r.seed >> 32) as u32],
+        &[r.sharp, r.infl, r.scale, r.stretch, r.off[0], r.off[1], r.cplx, r.evo, r.edge_color[0], r.edge_color[1], r.edge_color[2]],
+    );
+    cut.slots = SlotUse { aux: Some(SLOT_ORIG), release: true, ..Default::default() };
+    out.push(cut);
+}
+
+fn edge_glow_steps(g: &filmcraft_render::vfx::EdgeGlow, width_boxes: &(Vec<u32>, Vec<u32>), halo_boxes: &(Vec<u32>, Vec<u32>), out: &mut Vec<Step>) {
+    // `vfx::EdgeGlow::apply`: the edge mask (red) widened into the core, blurred into the
+    // halo, both lit and added onto the original
+    let mut edges = step(OP_EDGES, [0; 4], &[g.threshold]);
+    edges.slots = SlotUse { pin_input: Some(SLOT_ORIG), ..Default::default() };
+    out.push(edges);
+    if g.width > 1.0 {
+        boxes_masked(&width_boxes.0, false, false, 1, out);
+        boxes_masked(&width_boxes.1, true, false, 1, out);
+        out.push(step(OP_EDGE_FIX, [0; 4], &[]));
+    }
+    if let Some(last) = out.last_mut() {
+        last.slots.save = Some(SLOT_HI);
+    }
+    let blurred = blur_slot(halo_boxes, SLOT_HI, 1, out);
+    let mut light = step(OP_EDGE_LIGHT, [0; 4], &[g.intensity, g.color[0], g.color[1], g.color[2]]);
+    light.slots = SlotUse { src: (!blurred).then_some(SLOT_HI), aux: Some(SLOT_HI), ..Default::default() };
+    out.push(light);
+    let mut add = step(OP_GLOW_ADD, [0, g.only as u32, 0, 0], &[1.0, 1.0, 1.0, 0.0]);
+    add.slots = SlotUse { aux: Some(SLOT_ORIG), release: true, ..Default::default() };
+    out.push(add);
+}
+
+/// Mod: Gaussian box passes (x, then y) blurring slot `from` (only `mask`'s channels; 0: all).
+/// False when there are none (the image to use is still in `from`).
+fn blur_slot(boxes: &(Vec<u32>, Vec<u32>), from: usize, mask: u32, out: &mut Vec<Step>) -> bool {
+    let at = out.len();
+    boxes_masked(&boxes.0, false, false, mask, out);
+    boxes_masked(&boxes.1, true, false, mask, out);
+    match out.get_mut(at) {
+        Some(first) => {
+            first.slots.src = Some(from);
+            true
+        }
+        None => false,
+    }
+}
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
@@ -108,6 +287,74 @@ struct Step {
     kernel: Vec<(i32, i32, f32)>,
     /// Extra float4 texels for `OP_MOTION_RESAMPLE` (3 texels per sample), read as the aux texture.
     aux_texels: Vec<[f32; 4]>,
+    /// Mod: named images an effect keeps across its passes (`SLOTS` of them), e.g. a glow's
+    /// original, highlights and running sum.
+    slots: SlotUse,
+}
+
+/// Mod: how a step uses the slots: pin its input as slot `pin_input` first, read slot `src`
+/// instead of the previous result, bind slot `aux` as the aux texture, pin its output as slot
+/// `save`, and with `release` free every slot afterwards (the effect's last pass).
+#[derive(Clone, Copy, Default)]
+struct SlotUse {
+    pin_input: Option<usize>,
+    src: Option<usize>,
+    aux: Option<usize>,
+    save: Option<usize>,
+    release: bool,
+}
+
+const SLOTS: usize = 4;
+
+/// Mod: the texture each step reads (`src`), writes (`dst`) and binds as aux (a slot's, or
+/// Unsharp's original), and the texture count, worked out before any texture is made.
+struct Routing {
+    passes: Vec<(usize, usize, Option<usize>)>,
+    count: usize,
+    result: usize,
+}
+
+fn route(all: &[Step]) -> Option<Routing> {
+    let mut passes = Vec::with_capacity(all.len());
+    let mut cur = 0usize;
+    let mut count = 1usize;
+    // Unsharp: the image its blur started from (kept while its blur passes run)
+    let mut orig: Option<usize> = None;
+    let mut slots: [Option<usize>; SLOTS] = [None; SLOTS];
+    for s in all {
+        let u = s.slots;
+        if let Some(k) = u.pin_input {
+            *slots.get_mut(k)? = Some(cur);
+        }
+        // (an Unsharp without blur passes, radius 0, combines the original with itself)
+        if (s.unsharp_blur || s.combine) && orig.is_none() {
+            orig = Some(cur);
+        }
+        let keep = if s.unsharp_blur || s.combine { orig } else { None };
+        let src = match u.src {
+            Some(k) => (*slots.get(k)?)?,
+            None => cur,
+        };
+        let aux = match u.aux {
+            Some(k) => Some((*slots.get(k)?)?),
+            None if s.combine => orig,
+            None => None,
+        };
+        let dst = (0..).find(|k| *k != src && *k != cur && Some(*k) != keep && Some(*k) != aux && !slots.contains(&Some(*k)))?;
+        count = count.max(dst + 1);
+        passes.push((src, dst, aux));
+        cur = dst;
+        if let Some(k) = u.save {
+            *slots.get_mut(k)? = Some(dst);
+        }
+        if u.release {
+            slots = [None; SLOTS];
+        }
+        if s.combine {
+            orig = None;
+        }
+    }
+    Some(Routing { passes, count, result: cur })
 }
 
 fn step(code: u32, i1: [u32; 4], p: &[f32]) -> Step {
@@ -115,7 +362,7 @@ fn step(code: u32, i1: [u32; 4], p: &[f32]) -> Step {
     for (d, s) in q.iter_mut().zip(p) {
         *d = *s;
     }
-    Step { run: false, code, i1, p: q, combine: false, unsharp_blur: false, kernel: Vec::new(), aux_texels: Vec::new() }
+    Step { run: false, code, i1, p: q, combine: false, unsharp_blur: false, kernel: Vec::new(), aux_texels: Vec::new(), slots: SlotUse::default() }
 }
 
 /// Texels a row of a kernel texture holds.
@@ -157,9 +404,14 @@ fn kernel_texture(device: &wgpu::Device, queue: &wgpu::Queue, kernel: &[(i32, i3
 }
 
 /// Box passes along x (vertical = false) or y for the radii (radius 0 is a no-op on the CPU).
+/// `mask`: the channels blurred (bit 0 = R … bit 3 = A); 0 = all, the others pass through.
 fn boxes(radii: &[u32], vertical: bool, repeat: bool, out: &mut Vec<Step>) {
+    boxes_masked(radii, vertical, repeat, 0, out);
+}
+
+fn boxes_masked(radii: &[u32], vertical: bool, repeat: bool, mask: u32, out: &mut Vec<Step>) {
     for &r in radii.iter().filter(|r| **r > 0) {
-        let mut s = step(OP_BOX, [r, repeat as u32, vertical as u32, 0], &[]);
+        let mut s = step(OP_BOX, [r, repeat as u32, vertical as u32, mask], &[]);
         s.run = r > BOX_PER_PIXEL_MAX;
         out.push(s);
     }
@@ -200,6 +452,144 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
         FxOp::Invert { channel: 4, blend } => out.push(step(OP_INVERT_ALPHA, [0; 4], &[*blend])),
         FxOp::Invert { channel, blend } => out.push(step(OP_INVERT, [*channel, 0, 0, 0], &[*blend])),
         FxOp::Posterize { n } => out.push(step(OP_POSTERIZE, [0; 4], &[*n])),
+        FxOp::RgbSplit { amt, radial, ang, center, blend } => {
+            if amt.abs() >= 1e-3 {
+                // the CPU's trigonometry and half diagonal, so only the sampling runs on the GPU
+                let maxd = ((w as f64).hypot(h as f64) / 2.0) as f32;
+                out.push(step(OP_RGB_SPLIT, [*radial as u32, 0, 0, 0], &[*amt, ang.cos() * amt, ang.sin() * amt, *blend, center[0], center[1], maxd]));
+            }
+        }
+        FxOp::Mosaic { bx, by, soft } => {
+            let bw = (w as f32 / *bx as f32).max(1.0);
+            let bh = (h as f32 / *by as f32).max(1.0);
+            let (nx, ny) = (((w as f32 / bw).ceil() as u32).max(1), ((h as f32 / bh).ceil() as u32).max(1));
+            out.push(step(OP_MOSAIC, [nx, ny, 0, 0], &[bw, bh, *soft]));
+        }
+        FxOp::Noise { amt, colored, clip, grain, frame } => {
+            if *amt > 0.0 {
+                out.push(step(OP_NOISE, [*colored as u32, *clip as u32, *frame as u32, (*frame >> 32) as u32], &[*amt, *grain]));
+            }
+        }
+        FxOp::Warp(m) => out.push(match *m {
+            // the CPU maps in f64; the GPU gets f32 parameters, the wave's phase as a fraction of
+            // a cycle so a long timeline does not cost the sine its precision
+            WarpMap::Twirl { c, ang, rad } => step(OP_WARP, [0, 0, 0, 0], &[c[0] as f32, c[1] as f32, ang as f32, rad as f32]),
+            WarpMap::Wave { hgt, wid, phase, u } => {
+                let cycles = (phase / std::f64::consts::TAU).rem_euclid(1.0);
+                step(OP_WARP, [1, 0, 0, 0], &[hgt as f32, wid as f32, cycles as f32, u[0] as f32, u[1] as f32])
+            }
+            WarpMap::Lens { k, c, norm } => step(OP_WARP, [2, 0, 0, 0], &[k as f32, c[0] as f32, c[1] as f32, norm as f32]),
+            WarpMap::Spherize { c, r } => step(OP_WARP, [3, 0, 0, 0], &[c[0] as f32, c[1] as f32, r as f32]),
+        }),
+        FxOp::AlphaGlow { glow: Some(g), boxes } => {
+            // as Unsharp Mask: the original is kept while its alpha, alone in red, is blurred,
+            // then the combine reads both (`vfx::AlphaGlow::apply`)
+            let mut pre = vec![step(OP_ALPHA_PLANE, [0; 4], &[])];
+            boxes_masked(boxes, false, false, 1, &mut pre);
+            boxes_masked(boxes, true, false, 1, &mut pre);
+            for s in &mut pre {
+                s.unsharp_blur = true;
+            }
+            out.extend(pre);
+            let mut s =
+                step(OP_ALPHA_GLOW, [g.use_end as u32, g.fade as u32, 0, 0], &[g.bright, g.start[0], g.start[1], g.start[2], g.end[0], g.end[1], g.end[2]]);
+            s.combine = true;
+            out.push(s);
+        }
+        FxOp::AlphaGlow { glow: None, .. } => {}
+        FxOp::LensFlare(l) => {
+            // ghosts in a table: (centre, radius), (colour)
+            let mut s = step(
+                OP_LENS_FLARE,
+                [l.lens, l.ghosts.len() as u32, 0, 0],
+                &[l.c[0] as f32, l.c[1] as f32, l.scale as f32, l.core_k as f32, l.k, l.tint[0], l.tint[1], l.tint[2]],
+            );
+            s.aux_texels = l.ghosts.iter().flat_map(|(c, r, hue)| [[c[0] as f32, c[1] as f32, *r as f32, 0.0], [hue[0], hue[1], hue[2], 0.0]]).collect();
+            if s.aux_texels.is_empty() {
+                s.aux_texels.push([0.0; 4]);
+            }
+            out.push(s);
+        }
+        FxOp::Gradient(g) => {
+            let (sc, ec) = (g.start_color, g.end_color);
+            out.push(step(
+                OP_GRADIENT,
+                [g.shape, 0, 0, 0],
+                &[g.start[0], g.start[1], g.v[0], g.v[1], g.gamma, g.blend, g.scatter, 0.0, sc[0], sc[1], sc[2], sc[3], ec[0], ec[1], ec[2], ec[3]],
+            ))
+        }
+        FxOp::Checkerboard(c) => out.push(step(
+            OP_CHECKERBOARD,
+            [c.mode, 0, 0, 0],
+            &[c.anchor[0], c.anchor[1], c.cell[0], c.cell[1], c.color[0], c.color[1], c.color[2], c.feather, c.opacity],
+        )),
+        FxOp::Ellipse(el) => out.push(step(
+            OP_ELLIPSE,
+            [el.composite as u32, 0, 0, 0],
+            &[
+                el.center[0],
+                el.center[1],
+                el.radii[0],
+                el.radii[1],
+                el.inside[0],
+                el.inside[1],
+                el.inside[2],
+                el.thickness,
+                el.outside[0],
+                el.outside[1],
+                el.outside[2],
+                el.soft,
+            ],
+        )),
+        FxOp::Glow { glow, boxes } => glow_steps(glow, boxes, &mut out),
+        FxOp::Glint(g) => glint_steps(g, &mut out),
+        FxOp::VolumetricRays(v) => rays_steps(v, w, h, &mut out),
+        FxOp::BrushStrokes(Some(b)) => out.push(step(OP_BRUSH_STROKES, [b.steps as u32, b.surface, 0, 0], &[b.angle, b.size, b.len, b.rnd, b.cell, b.blend])),
+        FxOp::BrushStrokes(None) => {}
+        FxOp::GradientWipe { completion, soft, invert } => {
+            if *completion > 0.0 {
+                out.push(step(OP_GRADIENT_WIPE, [*invert as u32, 0, 0, 0], &[*completion, *soft]));
+            }
+        }
+        FxOp::BlockDissolve(b) => {
+            if b.completion > 0.0 {
+                out.push(step(OP_BLOCK_DISSOLVE, [b.soft as u32, 0, 0, 0], &[b.completion, b.block[0], b.block[1], b.feather]));
+            }
+        }
+        FxOp::LinearWipe(l) => {
+            if l.completion > 0.0 {
+                out.push(step(OP_LINEAR_WIPE, [0; 4], &[l.completion, l.d[0], l.d[1], l.lo, l.ext, l.soft]));
+            }
+        }
+        FxOp::RoughenEdges { edges: Some(r), boxes } => roughen_steps(r, boxes, &mut out),
+        FxOp::RoughenEdges { edges: None, .. } => {}
+        FxOp::ColorEmboss(c) => out.push(step(OP_COLOR_EMBOSS, [0; 4], &[c.d[0], c.d[1], c.contrast, c.blend])),
+        FxOp::LongShadow { shadow: Some(l), soften } => long_shadow_steps(l, soften, &mut out),
+        FxOp::LongShadow { shadow: None, .. } => {}
+        FxOp::Turbulent(Some(t)) => out.push(step(
+            OP_TURBULENT,
+            [t.kind, t.pin, t.seed as u32, (t.seed >> 32) as u32],
+            &[t.amount, t.size, t.o[0], t.o[1], t.cplx, t.ev[0], t.ev[1], t.ev[2], t.wh[0], t.wh[1]],
+        )),
+        FxOp::Turbulent(None) => {}
+        FxOp::CellPattern(c) => out.push(step(
+            OP_CELL_PATTERN,
+            [c.pat, c.overflow | (c.invert as u32) << 8, c.seed as u32, (c.seed >> 32) as u32],
+            &[c.contrast, c.disperse, c.size, c.evo, c.off[0], c.off[1]],
+        )),
+        FxOp::LightLeaks(l) => out.push(step(
+            OP_LIGHT_LEAKS,
+            [l.mode, 0, l.seed as u32, (l.seed >> 32) as u32],
+            &[l.c1[0], l.c1[1], l.c1[2], l.intensity, l.c2[0], l.c2[1], l.c2[2], l.scale, l.dir[0], l.dir[1], l.t],
+        )),
+        FxOp::Magnify(m) => out.push(step(OP_MAGNIFY, [m.square as u32, m.mode, 0, 0], &[m.c[0] as f32, m.c[1] as f32, m.m as f32, m.r, m.feather, m.opacity])),
+        FxOp::EdgeGlow { glow, width_boxes, halo_boxes } => edge_glow_steps(glow, width_boxes, halo_boxes, &mut out),
+        FxOp::ChannelBlur { radii, repeat } => {
+            for (ch, (rx, ry)) in radii.iter().enumerate() {
+                boxes_masked(rx, false, *repeat, 1 << ch, &mut out);
+                boxes_masked(ry, true, *repeat, 1 << ch, &mut out);
+            }
+        }
         FxOp::Gaussian { rx, ry, repeat } => {
             boxes(rx, false, *repeat, &mut out);
             boxes(ry, true, *repeat, &mut out);
@@ -546,20 +936,11 @@ impl FxStage {
             return None;
         }
         let all: Vec<Step> = fx.ops.iter().flat_map(|op| steps(op, w, h)).collect();
-        let n = if all.iter().any(|s| s.combine) { 3 } else { 2 };
-        let targets = self.targets(device, (w, h), n);
+        let routing = route(&all)?;
+        let targets = self.targets(device, (w, h), routing.count.max(2));
         let views: Vec<wgpu::TextureView> = targets.iter().map(|t| t.1.clone()).collect();
         let mut dispatches = Vec::with_capacity(all.len());
-        let mut cur = 0usize;
-        // Unsharp: the image its blur started from (kept while its blur passes run)
-        let mut orig: Option<usize> = None;
-        for s in &all {
-            // (an Unsharp without blur passes, radius 0, combines the original with itself)
-            if (s.unsharp_blur || s.combine) && orig.is_none() {
-                orig = Some(cur);
-            }
-            let keep = if s.unsharp_blur || s.combine { orig } else { None };
-            let dst = (0..n).find(|k| *k != cur && Some(*k) != keep)?;
+        for (s, &(src, dst, aux_tex)) in all.iter().zip(&routing.passes) {
             let kernel = if !s.kernel.is_empty() {
                 Some(kernel_texture(device, queue, &s.kernel))
             } else if !s.aux_texels.is_empty() {
@@ -567,9 +948,9 @@ impl FxStage {
             } else {
                 None
             };
-            let aux = match (s.combine, orig, &kernel) {
-                (true, Some(o), _) => views.get(o)?,
-                (_, _, Some(k)) => k,
+            let aux = match (aux_tex, &kernel) {
+                (Some(o), _) => views.get(o)?,
+                (_, Some(k)) => k,
                 _ => dummy,
             };
             let mut bytes = Vec::with_capacity(128);
@@ -591,7 +972,7 @@ impl FxStage {
                 layout: &self.bgl,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(views.get(cur)?) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(views.get(src)?) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(views.get(dst)?) },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(aux) },
                 ],
@@ -603,11 +984,8 @@ impl FxStage {
                 (w.div_ceil(16), h.div_ceil(16))
             };
             dispatches.push(Dispatch { run: s.run, bg, groups });
-            cur = dst;
-            if s.combine {
-                orig = None;
-            }
         }
+        let cur = routing.result;
         Some(FxJob {
             source_bg,
             source_target: views.first()?.clone(),

@@ -467,7 +467,12 @@ impl FilmcraftApp {
                 .collect(),
             active: self.session.state.active_sequence.map(|id| id.0),
         };
-        let timeline_title = seqs.open.is_empty().then(|| seqs.label());
+        // Mod: one open sequence names the Timeline tab itself (no sequence strip beside it)
+        let timeline_title = match seqs.open.as_slice() {
+            [] => Some(seqs.label()),
+            [(_, name)] => Some(name.clone()),
+            _ => None,
+        };
         if self.dock_specs.timeline_title != timeline_title {
             self.dock_specs.edit(|specs| specs.timeline_title = timeline_title);
         }
@@ -845,11 +850,23 @@ impl FilmcraftApp {
             };
             found.push((DockHit { id, rect: source.rect, widget: source.id, viewport: source.viewport, grip }, label));
         }
+        // Mod: with one sequence open the Timeline's own tab names it (no strip of sequence tabs), so
+        // that tab is also the sequence's `timeline.tab.<id>`.
+        let only = match self.session.state.open_sequences.as_slice() {
+            [only] => Some(only.0),
+            _ => None,
+        };
         for (hit, label) in &found {
-            self.auto.add_in(hit.viewport, &hit.id, hit.rect, label);
-            if let Some(element) = self.auto.elements.last_mut() {
-                element.widget_id = Some(format!("{:016x}", hit.widget.value()));
-                element.response_id = Some(hit.widget);
+            let mut ids = vec![hit.id.clone()];
+            if let Some(seq) = only.filter(|_| hit.id == "panel.tab.Timeline") {
+                ids.push(format!("timeline.tab.{seq}"));
+            }
+            for id in ids {
+                self.auto.add_in(hit.viewport, &id, hit.rect, label);
+                if let Some(element) = self.auto.elements.last_mut() {
+                    element.widget_id = Some(format!("{:016x}", hit.widget.value()));
+                    element.response_id = Some(hit.widget);
+                }
             }
         }
         let hits: Vec<DockHit> = found.into_iter().map(|(hit, _)| hit).collect();
@@ -984,7 +1001,8 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         let Some(active) = panels.get(active).copied() else { return };
         crate::framework::app_style(ui);
         let t = self.tokens;
-        let sequences = active == PanelKind::Timeline && !self.seqs.open.is_empty();
+        // Mod: the strip of sequence tabs only with two or more open (one names the panel's tab)
+        let sequences = active == PanelKind::Timeline && self.seqs.open.len() > 1;
         let width = if sequences { (self.seq_width + MENU_W).min(ui.available_width() * 2.0 / 3.0).max(MENU_W) } else { MENU_W };
         // Match craft-ui's panel tab height (`size.panel_header`) so the ≡ button and sequence
         // tabs align vertically with the panel tabs beside them.

@@ -185,6 +185,12 @@ pub struct Preferences {
     pub project_panel: crate::project_panel::ProjectPanelPrefs,
     /// Media Browser: Favorites, recent directories, file types, view, columns.
     pub media_browser: crate::media_browser::MediaBrowserPrefs,
+    /// Mod: Settings ▸ Quick Tools (the Quick Tools panel's buttons).
+    pub quick_tools: crate::quick_tools::QuickToolsPrefs,
+    /// Mod: Settings ▸ Re-Organize (the template of the Project panel's Re-Organize button).
+    pub organize: crate::organize::OrganizePrefs,
+    /// Mod: Settings ▸ Frame Clipboard (Copy Frame / Paste Frame).
+    pub frame_clipboard: crate::frame_clipboard::FrameClipboardPrefs,
 }
 
 impl Default for Preferences {
@@ -212,6 +218,9 @@ impl Default for Preferences {
             voice_over: Default::default(),
             project_panel: Default::default(),
             media_browser: Default::default(),
+            quick_tools: Default::default(),
+            organize: Default::default(),
+            frame_clipboard: Default::default(),
         }
     }
 }
@@ -525,22 +534,10 @@ pub fn data_dir_override() -> Option<&'static Path> {
     DATA_DIR_OVERRIDE.get().map(PathBuf::as_path)
 }
 
-/// The data directory. A selected private root ([`set_data_dir_override`]) wins; otherwise
-/// `FILMCRAFT_DATA_DIR` overrides; a portable install ([`PORTABLE_MARKER`] next to the executable)
-/// uses `<exe dir>/data`; otherwise the per-user directory:
-/// macOS `~/Library/Application Support/FilmCraft`, Windows `%APPDATA%\FilmCraft`,
-/// elsewhere `$XDG_DATA_HOME/filmcraft` or `~/.local/share/filmcraft`.
-pub fn default_data_dir() -> Option<PathBuf> {
-    if let Some(root) = data_dir_override() {
-        return Some(root.to_path_buf());
-    }
+/// The legacy upstream FilmCraft per-user data directory, used only for one-time migration into
+/// Maku Editor's own folder.
+pub fn legacy_filmcraft_data_dir() -> Option<PathBuf> {
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    if let Some(d) = env("FILMCRAFT_DATA_DIR") {
-        return Some(d);
-    }
-    if let Some(d) = std::env::current_exe().ok().and_then(|exe| exe.parent().and_then(portable_data_dir)) {
-        return Some(d);
-    }
     if cfg!(target_os = "macos") {
         return env("HOME").map(|h| h.join("Library/Application Support/FilmCraft"));
     }
@@ -548,6 +545,109 @@ pub fn default_data_dir() -> Option<PathBuf> {
         return env("APPDATA").map(|h| h.join("FilmCraft"));
     }
     env("XDG_DATA_HOME").map(|d| d.join("filmcraft")).or_else(|| env("HOME").map(|h| h.join(".local/share/filmcraft")))
+}
+
+/// The per-user Maku Editor data directory (ignoring overrides and portable markers).
+fn per_user_data_dir() -> Option<PathBuf> {
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if cfg!(target_os = "macos") {
+        return env("HOME").map(|h| h.join("Library/Application Support/Maku Editor"));
+    }
+    if cfg!(windows) {
+        return env("APPDATA").map(|h| h.join("Maku Editor"));
+    }
+    env("XDG_DATA_HOME").map(|d| d.join("maku-editor")).or_else(|| env("HOME").map(|h| h.join(".local/share/maku-editor")))
+}
+
+/// The data directory. A selected private root ([`set_data_dir_override`]) wins; otherwise
+/// `MAKU_EDITOR_DATA_DIR` / `FILMCRAFT_DATA_DIR` overrides; a portable install ([`PORTABLE_MARKER`]
+/// next to the executable) uses `<exe dir>/data`; otherwise the per-user directory:
+/// macOS `~/Library/Application Support/Maku Editor`, Windows `%APPDATA%\Maku Editor`,
+/// elsewhere `$XDG_DATA_HOME/maku-editor` or `~/.local/share/maku-editor`.
+pub fn default_data_dir() -> Option<PathBuf> {
+    if let Some(root) = data_dir_override() {
+        return Some(root.to_path_buf());
+    }
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(d) = env("MAKU_EDITOR_DATA_DIR").or_else(|| env("FILMCRAFT_DATA_DIR")) {
+        return Some(d);
+    }
+    if let Some(d) = std::env::current_exe().ok().and_then(|exe| exe.parent().and_then(portable_data_dir)) {
+        return Some(d);
+    }
+    per_user_data_dir()
+}
+
+const LEGACY_MIGRATION_MARKER: &str = ".migrated-from-filmcraft";
+
+/// Recursively copy files from `src` into `dst` without overwriting existing files or following
+/// symlinks. Returns the number of files copied.
+fn copy_tree_missing(src: &Path, dst: &Path) -> std::io::Result<usize> {
+    std::fs::create_dir_all(dst)?;
+    let mut copied = 0usize;
+    let Ok(rd) = std::fs::read_dir(src) else {
+        return Ok(0);
+    };
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name();
+        let src_path = entry.path();
+        let dst_path = dst.join(&name);
+        if ft.is_dir() {
+            copied += copy_tree_missing(&src_path, &dst_path)?;
+        } else if ft.is_file() {
+            if dst_path.exists() {
+                continue;
+            }
+            if src_path.extension().and_then(|e| e.to_str()) == Some("part") {
+                continue;
+            }
+            if std::fs::copy(&src_path, &dst_path).is_ok() {
+                copied += 1;
+            }
+        }
+    }
+    Ok(copied)
+}
+
+/// Non-destructively port user data (preferences, presets, workspaces, shortcuts, media cache,
+/// recovery) from `legacy` into `target` once, leaving `legacy` untouched. Returns the number of
+/// files copied (0 if already migrated, target already initialized, or legacy folder absent).
+pub fn migrate_legacy_data_dir(legacy: &Path, target: &Path) -> std::io::Result<usize> {
+    if legacy == target || !legacy.is_dir() {
+        return Ok(0);
+    }
+    let marker = target.join(LEGACY_MIGRATION_MARKER);
+    if marker.exists() || target.join("preferences.json").exists() {
+        return Ok(0);
+    }
+    let copied = copy_tree_missing(legacy, target)?;
+    let note = format!("Ported {copied} file(s) from {} at unix {}\n", legacy.display(), unix_now());
+    let _ = std::fs::write(&marker, note);
+    Ok(copied)
+}
+
+/// One-time automatic migration of the default per-user FilmCraft folder into Maku Editor's
+/// folder. Skips when an explicit override, env var, or portable install is active.
+pub fn ensure_migrated_from_legacy() -> Option<(PathBuf, PathBuf, usize)> {
+    if data_dir_override().is_some() {
+        return None;
+    }
+    if std::env::var_os("MAKU_EDITOR_DATA_DIR").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("FILMCRAFT_DATA_DIR").is_some_and(|v| !v.is_empty())
+    {
+        return None;
+    }
+    if std::env::current_exe().ok().and_then(|exe| exe.parent().and_then(portable_data_dir)).is_some() {
+        return None;
+    }
+    let legacy = legacy_filmcraft_data_dir()?;
+    let target = per_user_data_dir()?;
+    let copied = migrate_legacy_data_dir(&legacy, &target).ok()?;
+    (copied > 0).then_some((legacy, target, copied))
 }
 
 pub fn unix_now() -> i64 {

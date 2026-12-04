@@ -172,7 +172,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("help.revealLogFiles", "Reveal Log Files…", ["Help"], None),
     uic!("help.systemCompatibilityReport", "System Compatibility Report…", ["Help"], None),
     uic!("app.checkForUpdates", "Check for Updates…", ["Help"], None),
-    uic!("app.about", "About FilmCraft", ["Help"], None),
+    uic!("app.about", "About Maku Editor", ["Help"], None),
     uic!("app.keyboardShortcuts", "Keyboard Shortcuts…", ["Edit"], Some("Cmd+Alt+K")),
     uic!("app.settings.general", "General…", ["Edit", "Preferences"], Some("Cmd+,")),
     uic!("app.settings.appearance", "Appearance…", ["Edit", "Preferences"], None),
@@ -616,6 +616,12 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         "playback.loop" => {
             app.playback.looping = !app.playback.looping;
             return Ok(json!({"loop": app.playback.looping}));
+        }
+        // Mod: with Effect Controls focused they zoom its keyframe lane
+        "view.zoomIn" | "view.zoomOut" | "view.zoomToSequence"
+            if app.ui.focused == crate::dock::PanelKind::EffectControls && crate::panels::effect_controls::zoom_keys(app, id) =>
+        {
+            return Ok(Value::Null);
         }
         "view.zoomIn" | "view.zoomOut" => {
             let f = if id == "view.zoomIn" { 1.6 } else { 1.0 / 1.6 };
@@ -1110,7 +1116,7 @@ pub const MENUS: [&str; 9] = ["File", "Edit", "Clip", "Sequence", "Markers", "Gr
 /// Labels only the native macOS app menu shows, with no command in the menu tree behind them: the
 /// Settings submenu and the predefined Hide, Hide Others and Quit items. They are translated through
 /// the catalogs like menu labels (`apps/filmcraft/src/native_menu.rs`).
-pub const NATIVE_APP_MENU: [&str; 4] = ["Settings", "Hide FilmCraft", "Hide Others", "Quit FilmCraft"];
+pub const NATIVE_APP_MENU: [&str; 4] = ["Settings", "Hide Maku Editor", "Hide Others", "Quit Maku Editor"];
 
 pub fn menu_items(app: &FilmcraftApp) -> Vec<MenuItem> {
     let mut v = menu_items_for(&app.session);
@@ -1179,38 +1185,115 @@ struct ExtensionEntry {
     dockable: bool,
 }
 
+/// Mod: FilmCraft's own re-creations of extension panels, grouped apart from the CEP extensions
+/// they stand in for (so the native Cutflow is not mistaken for the embedded one).
+const NATIVE_GROUP: &str = "FilmCraft (native)";
+
+/// Mod: where a panel's Window menu entry sits: FilmCraft's native suite panels in their own group
+/// under Extensions, the rest directly in Window.
+fn panel_menu_path(p: PanelKind) -> &'static [&'static str] {
+    match p {
+        PanelKind::AnchorPoint
+        | PanelKind::Cutflow
+        | PanelKind::DownFlow
+        | PanelKind::CurveEditor
+        | PanelKind::Assets
+        | PanelKind::QuickTools
+        | PanelKind::DialogueLeveler
+        | PanelKind::FrameClipboard
+        | PanelKind::Notebook => &["Window", "Extensions", NATIVE_GROUP],
+        _ => &["Window"],
+    }
+}
+
+/// Mod: Window ▸ Extensions groups, by what the extension does, matched on its id (vendor and
+/// product). An extension not listed here goes to "Other".
+const EXTENSION_GROUPS: [(&str, &[&str]); 8] = [
+    (
+        "Editing Tools",
+        &[
+            "leyero.architectpro",
+            "knights_of_the_editing_table.arrow",
+            "knights_of_the_editing_table.compass",
+            "knights_of_the_editing_table.portal",
+            "threshold.kprime",
+            "pluginplay.copy-pasta",
+            "leyero.shifter",
+            "gridmaker",
+            "exportbutton",
+            "bytearte.autocut.fxpopup",
+        ],
+    ),
+    ("Motion and Animation", &["anchorpro", "anchorer", "easify", "creovanta.eaze", "felix.fluss", "smoothify", "pauloedits.tracker", "badedits", "motion"]),
+    ("Audio", &["audioseparator", "beatdetector", "perfectpitch", "threshold.primelevel"]),
+    (
+        "Media and Assets",
+        &["misterhorse", "database.premiere", "filemanager", "mediasort", "threshold.autoprime", "aeviewer", "transmitter", "pluginplay.browser"],
+    ),
+    ("Downloads and Sync", &["bytearte.autocut", "downflow", "youtubedownloader", "cutflow"]),
+    ("Color and Formats", &["redgiant", "autokroma"]),
+    ("Notes and Time", &["aenotepad", "threshold.primenotes", "timetracker"]),
+    ("Adobe", &["com.adobe."]),
+];
+
+/// The Window ▸ Extensions group of the extension `id`.
+fn extension_group(id: &str) -> &'static str {
+    let id = id.to_ascii_lowercase();
+    EXTENSION_GROUPS.iter().find(|(_, keys)| keys.iter().any(|k| id.contains(k))).map_or("Other", |(g, _)| g)
+}
+
+/// A dialog's own name that says nothing without its extension's ("Preferences", "Dialog").
+fn generic_name(name: &str) -> bool {
+    const GENERIC: [&str; 9] = ["preferences", "about", "dialog", "popup", "settings", "licensing", "welcome", "confirmation", "presets"];
+    let n = name.trim().to_ascii_lowercase();
+    n.is_empty() || GENERIC.iter().any(|g| n == *g)
+}
+
+/// A name that is the extension's id rather than words (`knights_of_the_editing_table.excalibur`).
+fn id_like(name: &str, id: &str) -> bool {
+    let n = name.trim();
+    n == id || (!n.contains(' ') && n.contains('.'))
+}
+
+/// `knights_of_the_editing_table` → `Knights Of The Editing Table`.
+fn id_words(w: &str) -> String {
+    w.replace(['_', '-'], " ")
+        .split(' ')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let mut c = p.chars();
+            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// A readable name for an extension whose manifest gives none (its id): the last parts of the id,
 /// `com.leyero.easify3.preferences` → `Easify3 — Preferences`.
 fn extension_label(name: &str, id: &str) -> String {
-    let looks_like_id = !name.contains(' ') && name.matches('.').count() >= 2;
-    if !looks_like_id && !name.trim().is_empty() {
+    if !id_like(name, id) && !name.trim().is_empty() {
         return name.trim().to_string();
     }
     let parts: Vec<&str> = id.split('.').filter(|p| !p.is_empty()).collect();
-    let word = |w: &str| {
-        let w = w.replace(['_', '-'], " ");
-        let mut c = w.chars();
-        c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-    };
     match parts.as_slice() {
-        [.., product, last] if parts.len() >= 3 => format!("{} — {}", word(product), word(last)),
-        [.., last] => word(last),
+        [.., product, last] if parts.len() >= 3 => format!("{} — {}", id_words(product), id_words(last)),
+        [.., last] => id_words(last),
         [] => id.to_string(),
     }
 }
 
-/// Window ▸ Extensions: dockable panels sorted by name (same names told apart by their id's last
-/// part), then a "Dialogs and Settings" submenu with the rest.
+/// Window ▸ Extensions: dockable panels in groups by what they do (sorted by name; same names told
+/// apart by their id's last part), then a "Dialogs and Settings" submenu with the rest, each
+/// named after its extension's panel ("KPrime (free) — Dialog").
 fn extension_menu(panels: &[crate::extensions::ExtensionPanel]) -> Vec<ExtensionEntry> {
     let base: Vec<String> = crate::extensions::MENU.iter().map(|s| s.to_string()).collect();
     let mut out: Vec<ExtensionEntry> = panels
         .iter()
+        .filter(|p| p.dockable)
         .map(|p| {
             let mut path = base.clone();
-            if !p.dockable {
-                path.push("Dialogs and Settings".into());
-            }
-            ExtensionEntry { id: p.id.clone(), label: extension_label(&p.name, &p.id), path, dockable: p.dockable }
+            path.push(extension_group(&p.id).into());
+            ExtensionEntry { id: p.id.clone(), label: extension_label(&p.name, &p.id), path, dockable: true }
         })
         .collect();
     // a name shared by two entries of one level gets the end of its id: "KPrime (free)"
@@ -1220,7 +1303,37 @@ fn extension_menu(panels: &[crate::extensions::ExtensionPanel]) -> Vec<Extension
             e.label = format!("{} ({tail})", e.label);
         }
     }
-    out.sort_by_key(|e| (e.path.len(), e.label.to_lowercase()));
+    // a dialog takes the name of the panel whose id is the longest start of its own
+    let owner = |id: &str| -> Option<String> {
+        out.iter()
+            .filter(|e| id.len() > e.id.len() && id.starts_with(&e.id) && id[e.id.len()..].starts_with('.'))
+            .max_by_key(|e| e.id.len())
+            .or_else(|| {
+                // `vendor.product.preferences` beside `vendor.product.main`
+                let stem = id.rsplit_once('.').map(|(a, _)| a)?;
+                out.iter().find(|e| e.id.rsplit_once('.').is_some_and(|(a, _)| a == stem))
+            })
+            .map(|e| e.label.clone())
+    };
+    let dialogs: Vec<ExtensionEntry> = panels
+        .iter()
+        .filter(|p| !p.dockable)
+        .map(|p| {
+            let mut path = base.clone();
+            path.push("Dialogs and Settings".into());
+            let tail = p.id.rsplit('.').next().unwrap_or(&p.id);
+            let label = match owner(&p.id) {
+                Some(product) if id_like(&p.name, &p.id) || generic_name(&p.name) => {
+                    let what = if generic_name(&p.name) && !p.name.trim().is_empty() { p.name.trim().to_string() } else { id_words(tail) };
+                    format!("{product} — {what}")
+                }
+                _ => extension_label(&p.name, &p.id),
+            };
+            ExtensionEntry { id: p.id.clone(), label, path, dockable: false }
+        })
+        .collect();
+    out.extend(dialogs);
+    out.sort_by_key(|e| (e.dockable as u8 == 0, e.path.clone(), e.label.to_lowercase()));
     out
 }
 
@@ -1309,7 +1422,7 @@ pub fn menu_items_for(session: &filmcraft_engine::Session) -> Vec<MenuItem> {
         out.push(MenuItem {
             id: panel_command_id(p),
             label: p.title().into(),
-            path: vec!["Window".into()],
+            path: panel_menu_path(p).iter().map(|s| s.to_string()).collect(),
             shortcut: session.shortcuts.primary(&panel_command_id(p)),
             enabled: true,
             checked: None,
@@ -1479,7 +1592,7 @@ pub fn external_commands() -> Vec<filmcraft_engine::shortcuts::CommandInfo> {
     let mut v: Vec<CommandInfo> =
         UI_COMMANDS.iter().chain(crate::panels::keyboard::COMMANDS).map(|c| CommandInfo::new(c.id, c.label, c.menu, c.shortcut)).collect();
     for p in PanelKind::ALL {
-        v.push(CommandInfo::new(&panel_command_id(p), p.title(), &["Window"], p.window_shortcut()));
+        v.push(CommandInfo::new(&panel_command_id(p), p.title(), panel_menu_path(p), p.window_shortcut()));
     }
     v
 }
@@ -1881,13 +1994,31 @@ mod extension_menu_tests {
             panel("com.threshold.kprime.free", "KPrime", true),
             panel("a.panel", "Anchor", true),
         ]);
-        let top: Vec<&str> = menu.iter().filter(|e| e.dockable).map(|e| e.label.as_str()).collect();
+        let top: Vec<&str> = menu.iter().filter(|e| e.dockable && e.path == menu[0].path).map(|e| e.label.as_str()).collect();
         assert!(top.windows(2).all(|w| w[0].to_lowercase() <= w[1].to_lowercase()), "{top:?}");
         let kprime: Vec<&str> = top.iter().copied().filter(|l| l.starts_with("KPrime")).collect();
         assert!(kprime.len() == 2 && kprime[0] != kprime[1], "same names are told apart: {kprime:?}");
         let dialog = menu.iter().find(|e| !e.dockable).unwrap();
-        assert!(dialog.path.len() > menu[0].path.len(), "dialogs sit in a submenu");
+        assert!(menu.iter().filter(|e| e.dockable).all(|e| e.path != dialog.path), "dialogs sit in a submenu of their own");
         assert!(dialog.label.contains(' ') && !dialog.label.starts_with("com."), "{}", dialog.label);
         assert!(menu.last().is_some_and(|e| !e.dockable), "dialogs come after the panels");
+    }
+
+    #[test]
+    fn panels_are_grouped_by_what_they_do_and_dialogs_take_their_panels_name() {
+        let menu = extension_menu(&[
+            panel("com.threshold.primelevel.panel", "PrimeLevel", true),
+            panel("com.threshold.kprime.free", "KPrime", true),
+            panel("com.threshold.kprime.free.dialog", "com.threshold.kprime.free.dialog", false),
+            panel("com.leyero.architectpro.main", "Architect Pro", true),
+            panel("com.leyero.architectpro.preferences", "Preferences", false),
+            panel("com.unknown.thing", "Thing", true),
+        ]);
+        let group = |label: &str| menu.iter().find(|e| e.label == label).map(|e| e.path.last().cloned().unwrap_or_default());
+        assert_ne!(group("PrimeLevel"), group("KPrime"), "an audio tool and an editing tool sit in different groups");
+        assert_eq!(group("Thing").as_deref(), Some("Other"));
+        let names: Vec<&str> = menu.iter().filter(|e| !e.dockable).map(|e| e.label.as_str()).collect();
+        assert!(names.iter().any(|n| n.starts_with("KPrime") && n.ends_with("Dialog")), "{names:?}");
+        assert!(names.iter().any(|n| n.starts_with("Architect Pro") && n.contains("Preferences")), "{names:?}");
     }
 }

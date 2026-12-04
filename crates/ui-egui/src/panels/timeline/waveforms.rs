@@ -1,5 +1,57 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::layout::Layout;
 use super::{Align2, Arc, Color32, FilmcraftApp, ItemId, Rect, Tick, Tokens, TrackItem, pos2, vec2};
+
+/// Small bounded background pool for waveform scanning so opening a project with many audio clips
+/// never spawns unbounded threads or blocks the UI thread.
+#[cfg(not(target_arch = "wasm32"))]
+struct WaveformPool {
+    queue: Arc<(std::sync::Mutex<std::collections::VecDeque<Box<dyn FnOnce() + Send>>>, std::sync::Condvar)>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl WaveformPool {
+    fn new(name: &'static str, workers: usize) -> Self {
+        let queue: Arc<(std::sync::Mutex<std::collections::VecDeque<Box<dyn FnOnce() + Send>>>, std::sync::Condvar)> =
+            Arc::new((std::sync::Mutex::new(std::collections::VecDeque::new()), std::sync::Condvar::new()));
+        for i in 0..workers {
+            let q = queue.clone();
+            let _ = std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || loop {
+                let job = {
+                    let (lock, cv) = &*q;
+                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    while guard.is_empty() {
+                        guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                    }
+                    guard.pop_front()
+                };
+                if let Some(job) = job {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                }
+            });
+        }
+        Self { queue }
+    }
+
+    fn submit(&self, job: impl FnOnce() + Send + 'static) {
+        let (lock, cv) = &*self.queue;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).push_back(Box::new(job));
+        cv.notify_one();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn enqueue_peak_job(job: impl FnOnce() + Send + 'static) {
+    static POOL: std::sync::OnceLock<WaveformPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| WaveformPool::new("filmcraft-peaks", 2)).submit(job);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn enqueue_detail_job(job: impl FnOnce() + Send + 'static) {
+    static POOL: std::sync::OnceLock<WaveformPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| WaveformPool::new("filmcraft-peaks-detail", 1)).submit(job);
+}
 
 const OVERVIEW_SPP: f64 = 256.0;
 const OVERVIEW_SR: f64 = 48_000.0;
@@ -71,7 +123,7 @@ pub(super) fn draw_waveform(
     it: &TrackItem,
     col: Color32,
 ) {
-    let Some(peaks) = request_peaks(app, it.item, it.audio_stream) else { return };
+    let Some(peaks) = request_peaks(app, ctx, it.item, it.audio_stream) else { return };
     let pkey = (it.item, it.audio_stream);
     let zone_h = waveform_zone_height(body.height());
     let area = Rect::from_min_max(pos2(body.min.x + 1.0, body.max.y - zone_h - 1.0), pos2(body.max.x - 1.0, body.max.y - 1.0));
@@ -206,39 +258,56 @@ fn request_detail_samples(app: &mut FilmcraftApp, ctx: &egui::Context, item: Ite
     if is_seq {
         let project = app.session.project.clone();
         let provider = app.session.media.provider(project.clone(), app.session.services.clone());
+        let cancel = app.tl.peaks_cancel.clone();
         let run = move || {
-            let samples = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let seq = project.sequence(item)?;
-                let buf = filmcraft_render::audio::mix_sequence(&project, seq, req_start, req_len, &provider);
-                Some(buf.channels.into_iter().next().unwrap_or_default())
-            }));
-            if let Ok(Some(samples)) = samples {
-                detail_map
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(pkey, DetailWindow { start: req_start, sample_rate: sr_f, samples: Arc::new(samples), seq_key });
-                ctx.request_repaint();
+            if !cancel.load(Ordering::Relaxed) {
+                let samples = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let seq = project.sequence(item)?;
+                    let buf = filmcraft_render::audio::mix_sequence(&project, seq, req_start, req_len, &provider);
+                    Some(buf.channels.into_iter().next().unwrap_or_default())
+                }));
+                if let Ok(Some(samples)) = samples
+                    && !cancel.load(Ordering::Relaxed)
+                {
+                    detail_map
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(pkey, DetailWindow { start: req_start, sample_rate: sr_f, samples: Arc::new(samples), seq_key });
+                    ctx.request_repaint();
+                }
             }
             pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|i| *i != pkey);
         };
         #[cfg(not(target_arch = "wasm32"))]
-        std::thread::spawn(run);
+        enqueue_detail_job(run);
         #[cfg(target_arch = "wasm32")]
         run();
-    } else if let Some(src) = app.session.source(item) {
+    } else if app.session.project.resolve_media(item).is_some() {
+        // Resolve the media source on the worker thread so opening an uncached multi-GB file
+        // never blocks the UI thread.
+        let project = app.session.project.clone();
+        let pool = app.session.media.clone();
+        let services = app.session.services.clone();
+        let cancel = app.tl.peaks_cancel.clone();
         let run = move || {
-            if let Ok(buf) = src.audio_stream(stream, req_start, req_len, sr) {
+            if !cancel.load(Ordering::Relaxed)
+                && let Some(src) = pool.source_for(&project, item, &*services)
+                && !cancel.load(Ordering::Relaxed)
+                && let Ok(buf) = src.audio_stream(stream, req_start, req_len, sr)
+            {
                 let samples = buf.channels.into_iter().next().unwrap_or_default();
-                detail_map
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(pkey, DetailWindow { start: req_start, sample_rate: sr_f, samples: Arc::new(samples), seq_key: None });
-                ctx.request_repaint();
+                if !cancel.load(Ordering::Relaxed) {
+                    detail_map
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(pkey, DetailWindow { start: req_start, sample_rate: sr_f, samples: Arc::new(samples), seq_key: None });
+                    ctx.request_repaint();
+                }
             }
             pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|i| *i != pkey);
         };
         #[cfg(not(target_arch = "wasm32"))]
-        std::thread::spawn(run);
+        enqueue_detail_job(run);
         #[cfg(target_arch = "wasm32")]
         run();
     } else {
@@ -271,7 +340,7 @@ fn sequence_audio_key(project: &filmcraft_project::Project, item: ItemId) -> u64
 /// Waveform peaks of a nested sequence's mix, in the same form as a media item's (min, max per
 /// 256 samples at 48 kHz). They are mixed in the background, and again whenever the sequence's
 /// sound changes; until the new ones are ready the old ones stay on show.
-fn request_sequence_peaks(app: &mut FilmcraftApp, item: ItemId) -> Option<Arc<Vec<(f32, f32)>>> {
+fn request_sequence_peaks(app: &mut FilmcraftApp, ctx: &egui::Context, item: ItemId) -> Option<Arc<Vec<(f32, f32)>>> {
     let revision = app.session.revision;
     let key = match app.tl.seq_keys_seen.get(&item) {
         Some(&(rev, key)) if rev == revision => key,
@@ -297,6 +366,8 @@ fn request_sequence_peaks(app: &mut FilmcraftApp, item: ItemId) -> Option<Arc<Ve
     let (peaks, keys, pending) = (app.tl.peaks.clone(), app.tl.seq_peak_keys.clone(), app.tl.peaks_pending.clone());
     let project = app.session.project.clone();
     let provider = app.session.media.provider(project.clone(), app.session.services.clone());
+    let cancel = app.tl.peaks_cancel.clone();
+    let ctx = ctx.clone();
     let run = move || {
         // a panic in the mix must not take the app down with it, nor leave the item pending for good
         let mixed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -309,6 +380,9 @@ fn request_sequence_peaks(app: &mut FilmcraftApp, item: ItemId) -> Option<Arc<Ve
             let mut out = Vec::with_capacity((total / bucket + 1).min(INITIAL_PEAKS));
             let mut s = 0usize;
             while s < total {
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
                 let n = chunk.min(total - s);
                 let buf = filmcraft_render::audio::mix_sequence(&project, seq, s as i64, n, &provider);
                 let ch = buf.channels.first()?;
@@ -320,14 +394,17 @@ fn request_sequence_peaks(app: &mut FilmcraftApp, item: ItemId) -> Option<Arc<Ve
             }
             Some(out)
         }));
-        if let Ok(Some(out)) = mixed {
+        if let Ok(Some(out)) = mixed
+            && !cancel.load(Ordering::Relaxed)
+        {
             peaks.lock().unwrap_or_else(|e| e.into_inner()).insert(pkey, Arc::new(out));
             keys.lock().unwrap_or_else(|e| e.into_inner()).insert(item, key);
+            ctx.request_repaint();
         }
         pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|i| *i != pkey);
     };
     #[cfg(not(target_arch = "wasm32"))]
-    std::thread::spawn(run);
+    enqueue_peak_job(run);
     #[cfg(target_arch = "wasm32")]
     run();
     have
@@ -340,7 +417,12 @@ const MAX_PEAKS: usize = 1 << 24;
 const INITIAL_PEAKS: usize = 1 << 16;
 
 /// Min/max peaks (one per 256 samples at 48 kHz) of audio stream `stream` of `src`, `dur` long.
+#[cfg(test)]
 pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick) -> Vec<(f32, f32)> {
+    source_peaks_cancelable(src, stream, dur, None).unwrap_or_default()
+}
+
+fn source_peaks_cancelable(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick, cancel: Option<&AtomicBool>) -> Option<Vec<(f32, f32)>> {
     let sr = 48_000u32;
     // clamp in i64 before narrowing, and saturate so the limit itself fits a 32-bit usize
     let total = dur.to_units_floor(sr as i64).max(0).min(MAX_PEAKS.saturating_mul(256) as i64) as usize;
@@ -348,6 +430,9 @@ pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize
     let chunk = 48_000 * 4;
     let mut s = 0usize;
     while s < total {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return None;
+        }
         let n = chunk.min(total - s);
         match src.audio_stream(stream, s as i64, n, sr) {
             Ok(buf) => {
@@ -361,20 +446,72 @@ pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize
         }
         s += n;
     }
+    Some(out)
+}
+
+#[cfg(any(test, not(target_arch = "wasm32")))]
+const PEAKS_CACHE_MAGIC: &[u8; 8] = b"FCPEAK01";
+
+#[cfg(any(test, not(target_arch = "wasm32")))]
+fn encode_peaks(peaks: &[(f32, f32)]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(16 + peaks.len() * 8);
+    out.extend_from_slice(PEAKS_CACHE_MAGIC);
+    out.extend_from_slice(&(peaks.len() as u64).to_le_bytes());
+    for &(lo, hi) in peaks {
+        out.extend_from_slice(&lo.to_le_bytes());
+        out.extend_from_slice(&hi.to_le_bytes());
+    }
     out
 }
 
+#[cfg(any(test, not(target_arch = "wasm32")))]
+fn decode_peaks(data: &[u8]) -> Option<Vec<(f32, f32)>> {
+    if data.len() < 16 || data.get(..8) != Some(PEAKS_CACHE_MAGIC.as_slice()) {
+        return None;
+    }
+    let count_bytes: [u8; 8] = data.get(8..16)?.try_into().ok()?;
+    let count = usize::try_from(u64::from_le_bytes(count_bytes)).ok()?;
+    if count > MAX_PEAKS || 16usize.checked_add(count.checked_mul(8)?) != Some(data.len()) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(count);
+    for chunk in data[16..].chunks_exact(8) {
+        let lo = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let hi = f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+        if !lo.is_finite() || !hi.is_finite() {
+            return None;
+        }
+        out.push((lo, hi));
+    }
+    Some(out)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn peaks_cache_key(project: &filmcraft_project::Project, pool: &filmcraft_engine::MediaPool, item: ItemId, stream: usize) -> Option<String> {
+    let (_, media, _) = project.resolve_media(item)?;
+    if media.offline {
+        return None;
+    }
+    let filmcraft_project::MediaRef::File { path } = &media.media else { return None };
+    let file = pool.follow(path).ok()?;
+    let (size, fp) = filmcraft_media::disk_cache::file_fingerprint(std::path::Path::new(&file))?;
+    Some(format!("peaks-{size:016x}-{fp:016x}-s{stream}.fcpeaks"))
+}
+
 /// Waveform peaks of audio stream `stream` of `item` (a clip's `audio_stream`).
-pub(crate) fn request_peaks(app: &mut FilmcraftApp, item: ItemId, stream: usize) -> Option<Arc<Vec<(f32, f32)>>> {
+/// Never resolves media on the UI thread: an uncached file (such as a multi-GB MKV) is opened
+/// and scanned on the bounded waveform worker pool, then repaints once peaks are ready.
+pub(crate) fn request_peaks(app: &mut FilmcraftApp, ctx: &egui::Context, item: ItemId, stream: usize) -> Option<Arc<Vec<(f32, f32)>>> {
     if app.session.project.sequence(item).is_some() {
-        return request_sequence_peaks(app, item);
+        return request_sequence_peaks(app, ctx, item);
     }
     let pkey = (item, stream);
     if let Some(p) = app.tl.peaks.lock().unwrap_or_else(|e| e.into_inner()).get(&pkey) {
         return Some(p.clone());
     }
-    // No source: try again on a later frame instead of leaving the item pending forever.
-    let src = app.session.source(item)?;
+    if app.session.project.resolve_media(item).is_none() {
+        return None;
+    }
     {
         let mut pend = app.tl.peaks_pending.lock().unwrap_or_else(|e| e.into_inner());
         if pend.contains(&pkey) {
@@ -382,16 +519,50 @@ pub(crate) fn request_peaks(app: &mut FilmcraftApp, item: ItemId, stream: usize)
         }
         pend.push(pkey);
     }
+    let project = app.session.project.clone();
+    let pool = app.session.media.clone();
+    let services = app.session.services.clone();
     let peaks = app.tl.peaks.clone();
     let pending = app.tl.peaks_pending.clone();
-    let dur = src.info().duration;
+    let cancel = app.tl.peaks_cancel.clone();
+    let ctx = ctx.clone();
     let run = move || {
-        let out = source_peaks(&*src, stream, dur);
-        peaks.lock().unwrap_or_else(|e| e.into_inner()).insert(pkey, Arc::new(out));
+        if !cancel.load(Ordering::Relaxed) {
+            #[cfg(not(target_arch = "wasm32"))]
+            let cache_key = peaks_cache_key(&project, &pool, item, stream);
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(ref key) = cache_key
+                && let Some(raw) = filmcraft_media::disk_cache::read_entry("Waveforms", key)
+                && let Some(cached) = decode_peaks(&raw)
+            {
+                if !cancel.load(Ordering::Relaxed) {
+                    peaks.lock().unwrap_or_else(|e| e.into_inner()).insert(pkey, Arc::new(cached));
+                    ctx.request_repaint();
+                }
+                pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|i| *i != pkey);
+                return;
+            }
+            if let Some(src) = pool.source_for(&project, item, &*services) {
+                let dur = src.info().duration;
+                if let Some(out) = source_peaks_cancelable(&*src, stream, dur, Some(&cancel))
+                    && !cancel.load(Ordering::Relaxed)
+                {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let Some(ref key) = cache_key
+                        && !out.is_empty()
+                    {
+                        let encoded = encode_peaks(&out);
+                        let _ = filmcraft_media::disk_cache::write_entry("Waveforms", key, &encoded);
+                    }
+                    peaks.lock().unwrap_or_else(|e| e.into_inner()).insert(pkey, Arc::new(out));
+                    ctx.request_repaint();
+                }
+            }
+        }
         pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|i| *i != pkey);
     };
     #[cfg(not(target_arch = "wasm32"))]
-    std::thread::spawn(run);
+    enqueue_peak_job(run);
     #[cfg(target_arch = "wasm32")]
     run();
     None
@@ -428,5 +599,16 @@ mod tests {
         let sub = win.peak_in(105.1 / 48_000.0, 105.5 / 48_000.0).unwrap();
         assert!((sub - 0.9).abs() < 1e-4, "sub={sub}");
         assert!(win.peak_in(300.0 / 48_000.0, 310.0 / 48_000.0).is_none());
+    }
+
+    #[test]
+    fn waveform_peak_cache_round_trips_and_rejects_corrupt_data() {
+        let sample = vec![(-0.75, 0.8), (-0.1, 0.2), (0.0, 0.0)];
+        let bytes = encode_peaks(&sample);
+        assert_eq!(decode_peaks(&bytes), Some(sample));
+        assert!(decode_peaks(&bytes[..bytes.len() - 1]).is_none());
+        let mut bad_magic = bytes.clone();
+        bad_magic[0] = b'X';
+        assert!(decode_peaks(&bad_magic).is_none());
     }
 }

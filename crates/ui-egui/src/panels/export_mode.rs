@@ -87,7 +87,7 @@ pub struct ExportUi {
 
 impl Default for ExportUi {
     fn default() -> Self {
-        let preset = filmcraft_engine::export::presets::find_builtin(DEFAULT_PRESET).map(|p| p.settings).unwrap_or_default();
+        let preset = filmcraft_engine::export::presets::find_builtin(DEFAULT_PRESET).map(|p| p.settings).unwrap_or_default().accelerated();
         ExportUi {
             preset: DEFAULT_PRESET.into(),
             settings: preset,
@@ -142,7 +142,7 @@ fn settings_json(s: &ExportSettings) -> Value {
 pub fn apply_preset(app: &mut FilmcraftApp, name: &str) -> bool {
     match app.session.export_presets.find(name) {
         Some(p) => {
-            app.ui.export.settings = p.settings;
+            app.ui.export.settings = p.settings.accelerated();
             app.ui.export.preset = p.name;
             true
         }

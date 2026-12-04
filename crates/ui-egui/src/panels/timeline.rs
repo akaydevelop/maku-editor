@@ -103,6 +103,8 @@ pub struct TlState {
     snap_x: Option<f32>,
     pub peaks: Arc<Mutex<HashMap<PeakKey, Arc<Vec<(f32, f32)>>>>>,
     peaks_pending: Arc<Mutex<Vec<PeakKey>>>,
+    /// Flipped on project change so long waveform scans from a closed project stop promptly.
+    peaks_cancel: Arc<std::sync::atomic::AtomicBool>,
     /// High-resolution PCM windows cached for zoomed-in waveforms (visible range + padding).
     detail_audio: Arc<Mutex<HashMap<PeakKey, waveforms::DetailWindow>>>,
     detail_pending: Arc<Mutex<Vec<PeakKey>>>,
@@ -130,6 +132,8 @@ impl TlState {
     /// (opening another project would otherwise show the old project's waveforms). Peak jobs
     /// still running finish into the old maps and are dropped.
     pub fn reset_media_caches(&mut self) {
+        self.peaks_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.peaks_cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.peaks = Default::default();
         self.peaks_pending = Default::default();
         self.detail_audio = Default::default();
@@ -847,11 +851,13 @@ fn empty_state(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let hint = tl!("Double-click a sequence in the Project panel to open it here.");
         ui.painter().text(rect.center() + vec2(0.0, 50.0), Align2::CENTER_CENTER, hint, Tokens::ui(12.0), t.text_dim);
     }
-    let b = Rect::from_center_size(rect.center() + vec2(0.0, 20.0), vec2(170.0, 26.0));
+    // Mod: as wide as its (translated) label plus padding, so a longer translation stays inside
+    let label = ui.painter().layout_no_wrap(tl!("Open Demo Project").to_string(), Tokens::semibold(12.0), Color32::WHITE);
+    let b = Rect::from_center_size(rect.center() + vec2(0.0, 20.0), vec2((label.size().x + 32.0).max(170.0), 26.0));
     let resp = ui.interact(b, egui::Id::unique("tl-open-demo"), Sense::click());
     app.auto.add("timeline.openDemo", b, "Open Demo Project");
     ui.painter().rect_filled(b, 13.0, if resp.hovered() { t.accent_hover } else { t.accent });
-    ui.painter().text(b.center(), Align2::CENTER_CENTER, tl!("Open Demo Project"), Tokens::semibold(12.0), Color32::WHITE);
+    ui.painter().galley(b.center() - label.size() / 2.0, label, Color32::WHITE);
     if resp.clicked() {
         let _ = app.session.execute("file.openDemoProject", json!({}));
     }

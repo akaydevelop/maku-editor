@@ -1,5 +1,10 @@
 //! Vector icons drawn in code on a 16×16 design grid (crisp at any DPI, recolourable, no
 //! third-party or Adobe artwork). Shapes follow NLE conventions (ripple brackets, razor blade…).
+//!
+//! Mod (icon audit): the icons that read poorly at 16 points (Razor, Magnet, Link, Offline, Gear,
+//! Automate, Network) are redrawn, and Bug added, following the shapes Google's Material Symbols
+//! (Apache-2.0) uses for the same objects. They are drawn here with the same pen, not copied from
+//! its artwork. `cargo run -p filmcraft-ui-egui --example icon_sheet -- out.png` draws them all.
 
 use egui::epaint::{PathShape, PathStroke};
 use egui::{Color32, Painter, Pos2, Rect, Stroke, pos2, vec2};
@@ -137,6 +142,32 @@ pub enum Icon {
     Moon,
     /// Colour parameters: pick a colour from the Program monitor (a pipette).
     Eyedropper,
+    /// Mod (icon audit): report a problem, a beetle, after Material Symbols' `bug_report`.
+    Bug,
+    /// Mod (Quick Tools): a glow, a bright core with soft rays (after Material Symbols' `flare`).
+    Glow,
+    /// Mod: shake, a frame between vibration marks (after `vibration`).
+    Shake,
+    /// Mod: bounce, a ball over its bounce arcs.
+    Bounce,
+    /// Mod: turbulence, stacked waves (after `waves`).
+    Waves,
+    /// Mod: displace / distort, a warped grid.
+    Distort,
+    /// Mod: blur, dots fading out from the centre (after `blur_on`).
+    Blur,
+    /// Mod: drop shadow, a square with its offset shadow.
+    Shadow,
+    /// Mod: colour, a palette (after `palette`).
+    Palette,
+    /// Mod (Frame Clipboard): copy the frame, two stacked pages (after `content_copy`).
+    Copy,
+    /// Mod (Frame Clipboard): paste, a clipboard board (after `content_paste`).
+    Paste,
+    /// Mod (Quick Tools): freeze frame, a snowflake (after Material Symbols' `ac_unit`).
+    FreezeFrame,
+    /// Mod: Re-Organize, a folder with a sparkle.
+    Reorganize,
 }
 
 pub struct Pen16<'a> {
@@ -248,6 +279,17 @@ impl Pen16<'_> {
     }
 }
 
+/// A filled four-point star centred at (cx, cy) with arm length `r`, as four convex spikes and a
+/// centre square, so egui's convex fill draws it exactly.
+fn star4(pen: &Pen16, cx: f32, cy: f32, r: f32) {
+    let w = r * 0.28;
+    pen.fill(&[(cx - w, cy - w), (cx + w, cy - w), (cx + w, cy + w), (cx - w, cy + w)]);
+    pen.fill(&[(cx, cy - r), (cx + w, cy - w), (cx - w, cy - w)]);
+    pen.fill(&[(cx + r, cy), (cx + w, cy + w), (cx + w, cy - w)]);
+    pen.fill(&[(cx, cy + r), (cx - w, cy + w), (cx + w, cy + w)]);
+    pen.fill(&[(cx - r, cy), (cx - w, cy - w), (cx - w, cy + w)]);
+}
+
 /// Paint `icon` centred in `rect`.
 pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
     let pen = Pen16 { painter, rect, color, width: 1.25 };
@@ -296,11 +338,12 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.line(&[(12.0, 13.5), (4.0, 13.5)]);
             pen.fill(&[(3.5, 13.5), (5.5, 12.0), (5.5, 14.8)]);
         }
+        // Mod (icon audit): a slanted utility blade with its snap lines, after Material Symbols'
+        // blade shapes; the old box with a hole read as a camera
         Razor => {
-            pen.closed(&[(2.5, 5.0), (13.5, 5.0), (13.5, 11.0), (2.5, 11.0)]);
-            pen.circle(8.0, 8.0, 1.3);
-            pen.line(&[(5.0, 8.0), (6.5, 8.0)]);
-            pen.line(&[(9.5, 8.0), (11.0, 8.0)]);
+            pen.closed(&[(2.0, 13.5), (9.0, 2.5), (14.0, 2.5), (14.0, 6.0), (6.0, 13.5)]);
+            pen.line(&[(8.0, 6.0), (11.5, 6.0)]);
+            pen.line(&[(6.0, 9.2), (9.6, 9.2)]);
         }
         Slip => {
             pen.line(&[(2.5, 4.0), (2.5, 12.0)]);
@@ -489,10 +532,14 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.line(&[(5.5, 3.0), (5.5, 13.0)]);
             pen.line(&[(10.5, 3.0), (10.5, 13.0)]);
         }
+        // Mod (icon audit): a timeline, staggered clips on tracks and a playhead (Material's
+        // `view_timeline`), instead of a card-like box
         Sequence => {
-            pen.rect(1.5, 3.5, 14.5, 12.5);
-            pen.rect_fill(3.0, 5.5, 9.0, 7.5);
-            pen.rect_fill(6.0, 9.0, 13.0, 11.0);
+            pen.rect_fill(1.5, 2.5, 8.0, 4.8);
+            pen.rect_fill(4.0, 6.9, 10.5, 9.2);
+            pen.rect_fill(2.5, 11.2, 9.0, 13.5);
+            pen.line(&[(13.0, 3.5), (13.0, 14.5)]);
+            pen.fill(&[(11.3, 1.5), (14.7, 1.5), (13.0, 3.8)]);
         }
         Audio => {
             for (i, h) in [3.0, 6.0, 9.0, 5.0, 7.0, 3.0].iter().enumerate() {
@@ -553,16 +600,27 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         }
         ChevronDown => pen.line(&[(4.0, 6.0), (8.0, 10.0), (12.0, 6.0)]),
         ChevronRight => pen.line(&[(6.0, 4.0), (10.0, 8.0), (6.0, 12.0)]),
+        // Mod (icon audit): a thick horseshoe with banded poles, as Material Symbols draws a magnet
         Magnet => {
-            pen.arc(8.0, 8.0, 4.5, 0.0, 180.0);
-            pen.line(&[(3.5, 8.0), (3.5, 2.5)]);
-            pen.line(&[(12.5, 8.0), (12.5, 2.5)]);
-            pen.rect_fill(2.5, 2.5, 4.8, 4.8);
-            pen.rect_fill(11.2, 2.5, 13.5, 4.8);
+            pen.arc(8.0, 8.0, 5.5, 0.0, 180.0);
+            pen.arc(8.0, 8.0, 2.5, 0.0, 180.0);
+            for x in [2.5, 5.5, 10.5, 13.5] {
+                pen.line(&[(x, 8.0), (x, 2.5)]);
+            }
+            pen.line(&[(2.5, 2.5), (5.5, 2.5)]);
+            pen.line(&[(10.5, 2.5), (13.5, 2.5)]);
+            pen.rect_fill(2.5, 2.5, 5.5, 5.0);
+            pen.rect_fill(10.5, 2.5, 13.5, 5.0);
         }
+        // Mod (icon audit): two chain loops joined by a bar, after Material Symbols' `link`
         Link => {
-            pen.closed(&[(2.0, 6.0), (8.0, 6.0), (8.0, 10.0), (2.0, 10.0)]);
-            pen.closed(&[(8.0, 6.0), (14.0, 6.0), (14.0, 10.0), (8.0, 10.0)]);
+            pen.arc(5.0, 8.0, 3.0, 90.0, 270.0);
+            pen.line(&[(5.0, 5.0), (7.0, 5.0)]);
+            pen.line(&[(5.0, 11.0), (7.0, 11.0)]);
+            pen.arc(11.0, 8.0, 3.0, -90.0, 90.0);
+            pen.line(&[(9.0, 5.0), (11.0, 5.0)]);
+            pen.line(&[(9.0, 11.0), (11.0, 11.0)]);
+            pen.line(&[(5.5, 8.0), (10.5, 8.0)]);
         }
         Keyframe => pen.fill(&[(8.0, 3.0), (13.0, 8.0), (8.0, 13.0), (3.0, 8.0)]),
         Stopwatch => {
@@ -606,13 +664,19 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.line(&[(7.0, 9.0), (14.0, 2.0)]);
             pen.line(&[(9.0, 2.0), (14.0, 2.0), (14.0, 7.0)]);
         }
+        // Mod (icon audit): one toothed outline round a hub, after Material Symbols' `settings`;
+        // the old spokes in a ring read as a sun
         Gear => {
-            pen.circle(8.0, 8.0, 2.2);
+            let mut pts = Vec::with_capacity(32);
             for i in 0..8 {
-                let a = (i as f32 * 45.0).to_radians();
-                pen.line(&[(8.0 + 4.0 * a.cos(), 8.0 + 4.0 * a.sin()), (8.0 + 6.0 * a.cos(), 8.0 + 6.0 * a.sin())]);
+                let a = i as f32 * 45.0;
+                for (r, d) in [(4.6_f32, -15.0_f32), (6.5, -9.0), (6.5, 9.0), (4.6, 15.0)] {
+                    let t = (a + d).to_radians();
+                    pts.push((8.0 + r * t.cos(), 8.0 + r * t.sin()));
+                }
             }
-            pen.circle(8.0, 8.0, 4.2);
+            pen.closed(&pts);
+            pen.circle(8.0, 8.0, 2.0);
         }
         Info => {
             pen.circle(8.0, 8.0, 6.0);
@@ -682,8 +746,11 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.line(&[(11.0, 4.0), (14.5, 8.0), (11.0, 12.0)]);
             pen.line(&[(9.5, 2.5), (6.5, 13.5)]);
         }
+        // Mod (icon audit): a four-point star drawn as convex pieces (one non-convex polygon filled
+        // as a blob), with a small second star (Material's `auto_awesome`)
         Sparkle => {
-            pen.fill(&[(8.0, 1.5), (9.5, 6.5), (14.5, 8.0), (9.5, 9.5), (8.0, 14.5), (6.5, 9.5), (1.5, 8.0), (6.5, 6.5)]);
+            star4(&pen, 7.0, 9.0, 6.0);
+            star4(&pen, 13.0, 3.0, 2.5);
         }
         Grid => {
             pen.rect(2.0, 2.0, 14.0, 14.0);
@@ -699,13 +766,15 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.line(&[(9.5, 7.0), (12.5, 4.5)]);
             pen.line(&[(10.5, 4.5), (12.5, 4.5), (12.5, 6.5)]);
         }
+        // Mod (icon audit): the link struck through, after Material Symbols' `link_off`
         Offline => {
-            pen.line(&[(7.0, 4.0), (4.5, 4.0), (2.5, 6.0), (2.5, 7.5), (4.0, 9.0)]);
-            pen.line(&[(9.0, 12.0), (11.5, 12.0), (13.5, 10.0), (13.5, 8.5), (12.0, 7.0)]);
-            pen.line(&[(5.5, 2.0), (6.5, 0.8)]);
-            pen.line(&[(10.5, 14.0), (9.5, 15.2)]);
-            pen.line(&[(3.0, 1.5), (3.5, 2.8)]);
-            pen.line(&[(13.0, 14.5), (12.5, 13.2)]);
+            pen.arc(5.0, 8.0, 3.0, 90.0, 270.0);
+            pen.line(&[(5.0, 5.0), (6.5, 5.0)]);
+            pen.line(&[(5.0, 11.0), (6.5, 11.0)]);
+            pen.arc(11.0, 8.0, 3.0, -90.0, 90.0);
+            pen.line(&[(9.5, 5.0), (11.0, 5.0)]);
+            pen.line(&[(9.5, 11.0), (11.0, 11.0)]);
+            pen.line(&[(2.0, 2.0), (14.0, 14.0)]);
         }
         TrackMaskBack => {
             pen.fill(&[(8.0, 3.5), (2.0, 8.0), (8.0, 12.5)]);
@@ -723,11 +792,14 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 pen.line(&[(2.0, y), (2.0 + w, y)]);
             }
         }
+        // Mod (icon audit): three clips going down into one sequence bar
         Automate => {
-            pen.rect_fill(1.5, 5.0, 4.5, 11.0);
-            pen.rect_fill(5.5, 5.0, 8.5, 11.0);
-            pen.rect_fill(9.5, 5.0, 12.0, 11.0);
-            pen.line(&[(13.5, 5.0), (13.5, 11.0)]);
+            pen.rect_fill(1.5, 2.0, 4.5, 5.5);
+            pen.rect_fill(6.5, 2.0, 9.5, 5.5);
+            pen.rect_fill(11.5, 2.0, 14.5, 5.5);
+            pen.line(&[(8.0, 7.0), (8.0, 10.0)]);
+            pen.fill(&[(5.8, 9.0), (10.2, 9.0), (8.0, 11.0)]);
+            pen.rect(1.5, 11.8, 14.5, 14.5);
         }
         Star => {
             let pts: Vec<(f32, f32)> = (0..10)
@@ -749,11 +821,128 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.dot(12.0, 8.25, 0.8);
             pen.line(&[(3.5, 8.25), (8.0, 8.25)]);
         }
+        // Mod (icon audit): three connected boxes, after Material Symbols' `lan`; the old circle
+        // with crossing lines read as a target
+        Glow => {
+            pen.dot(8.0, 8.0, 2.2);
+            for k in 0..8 {
+                let a = (k as f32 * 45.0).to_radians();
+                let (r0, r1) = if k % 2 == 0 { (4.0, 7.0) } else { (4.0, 5.6) };
+                pen.line(&[(8.0 + r0 * a.cos(), 8.0 + r0 * a.sin()), (8.0 + r1 * a.cos(), 8.0 + r1 * a.sin())]);
+            }
+        }
+        Shake => {
+            pen.rect(5.0, 2.5, 11.0, 13.5);
+            pen.line(&[(3.0, 4.5), (1.5, 6.0), (3.0, 7.5), (1.5, 9.0), (3.0, 10.5)]);
+            pen.line(&[(13.0, 4.5), (14.5, 6.0), (13.0, 7.5), (14.5, 9.0), (13.0, 10.5)]);
+        }
+        Bounce => {
+            pen.dot(12.8, 3.6, 2.0);
+            pen.arc(5.0, 14.0, 3.8, 180.0, 360.0);
+            pen.arc(11.0, 14.0, 2.2, 180.0, 360.0);
+            pen.line(&[(13.2, 14.0), (13.2, 13.0)]);
+        }
+        Waves => {
+            for y in [4.0_f32, 8.0, 12.0] {
+                let pts: Vec<(f32, f32)> = (0..=24)
+                    .map(|i| {
+                        let x = 1.5 + 13.0 * i as f32 / 24.0;
+                        (x, y + 1.2 * (x * 0.95).sin())
+                    })
+                    .collect();
+                pen.line(&pts);
+            }
+        }
+        Distort => {
+            pen.rect(2.0, 2.0, 14.0, 14.0);
+            let n = 16;
+            let v: Vec<(f32, f32)> = (0..=n)
+                .map(|j| {
+                    let y = 2.0 + 12.0 * j as f32 / n as f32;
+                    (8.0 + 2.4 * (std::f32::consts::PI * (y - 2.0) / 12.0).sin(), y)
+                })
+                .collect();
+            pen.line(&v);
+            let h: Vec<(f32, f32)> = (0..=n)
+                .map(|j| {
+                    let x = 2.0 + 12.0 * j as f32 / n as f32;
+                    (x, 8.0 + 2.4 * (std::f32::consts::PI * (x - 2.0) / 12.0).sin())
+                })
+                .collect();
+            pen.line(&h);
+        }
+        Blur => {
+            pen.dot(8.0, 8.0, 1.6);
+            for (x, y) in [(5.0, 8.0), (11.0, 8.0), (8.0, 5.0), (8.0, 11.0)] {
+                pen.dot(x, y, 1.15);
+            }
+            for (x, y) in [(5.0, 5.0), (11.0, 5.0), (5.0, 11.0), (11.0, 11.0)] {
+                pen.dot(x, y, 0.85);
+            }
+            for (x, y) in [(2.0, 8.0), (14.0, 8.0), (8.0, 2.0), (8.0, 14.0)] {
+                pen.dot(x, y, 0.55);
+            }
+        }
+        Shadow => {
+            pen.rect_fill(5.5, 5.5, 14.0, 14.0);
+            pen.rect(2.0, 2.0, 10.5, 10.5);
+        }
+        Palette => {
+            pen.arc(8.0, 8.0, 6.0, 0.0, 300.0);
+            pen.line(&[(11.0, 2.8), (10.2, 6.0), (13.8, 6.2), (14.0, 8.0)]);
+            pen.dot(5.0, 7.0, 1.0);
+            pen.dot(7.5, 4.5, 1.0);
+            pen.dot(5.8, 10.5, 1.0);
+            pen.dot(9.5, 11.5, 1.0);
+        }
+        Copy => {
+            pen.rect(5.5, 1.5, 13.5, 11.0);
+            pen.line(&[(3.0, 4.5), (2.5, 4.5), (2.5, 14.5), (10.5, 14.5), (10.5, 13.5)]);
+        }
+        Paste => {
+            pen.rect(3.0, 3.0, 13.0, 14.5);
+            pen.rect_fill(6.0, 1.5, 10.0, 4.5);
+            pen.line(&[(5.5, 8.0), (10.5, 8.0)]);
+            pen.line(&[(5.5, 11.0), (9.0, 11.0)]);
+        }
+        // a snowflake (Material's `ac_unit`): freezing the frame, unlike Pause and Nest
+        FreezeFrame => {
+            for k in 0..3 {
+                let a = (90.0 + k as f32 * 60.0_f32).to_radians();
+                let (c, sn) = (a.cos(), a.sin());
+                pen.line(&[(8.0 - 6.5 * c, 8.0 - 6.5 * sn), (8.0 + 6.5 * c, 8.0 + 6.5 * sn)]);
+                for side in [-1.0_f32, 1.0] {
+                    let (bx, by) = (8.0 + side * 4.3 * c, 8.0 + side * 4.3 * sn);
+                    for turn in [-1.0_f32, 1.0] {
+                        let b = a + turn * 0.75;
+                        let (dx, dy) = (side * 2.0 * b.cos(), side * 2.0 * b.sin());
+                        pen.line(&[(bx, by), (bx + dx, by + dy)]);
+                    }
+                }
+            }
+        }
+        // Mod: Re-Organize, a folder with a sparkle (sorting the project automatically)
+        Reorganize => {
+            pen.closed(&[(1.5, 3.5), (6.0, 3.5), (7.5, 5.0), (14.5, 5.0), (14.5, 13.5), (1.5, 13.5)]);
+            star4(&pen, 9.5, 9.5, 3.0);
+        }
+        Bug => {
+            pen.closed(&[(5.0, 7.0), (11.0, 7.0), (11.0, 11.0), (8.0, 14.0), (5.0, 11.0)]);
+            pen.arc(8.0, 7.0, 3.0, 180.0, 360.0);
+            pen.line(&[(8.0, 7.0), (8.0, 13.0)]);
+            for y in [8.5_f32, 11.0] {
+                pen.line(&[(2.5, y), (5.0, y)]);
+                pen.line(&[(11.0, y), (13.5, y)]);
+            }
+            pen.line(&[(6.0, 2.0), (6.8, 4.2)]);
+            pen.line(&[(10.0, 2.0), (9.2, 4.2)]);
+        }
         Network => {
-            pen.circle(8.0, 8.0, 6.0);
-            pen.line(&[(2.0, 8.0), (14.0, 8.0)]);
-            pen.arc(8.0, 8.0, 6.0, -90.0, 90.0);
-            pen.line(&[(8.0, 2.0), (8.0, 14.0)]);
+            pen.rect(6.0, 1.5, 10.0, 5.0);
+            pen.line(&[(8.0, 5.0), (8.0, 8.0)]);
+            pen.line(&[(3.5, 10.5), (3.5, 8.0), (12.5, 8.0), (12.5, 10.5)]);
+            pen.rect(1.5, 10.5, 5.5, 14.0);
+            pen.rect(10.5, 10.5, 14.5, 14.0);
         }
         Clock => {
             pen.circle(8.0, 8.0, 6.0);

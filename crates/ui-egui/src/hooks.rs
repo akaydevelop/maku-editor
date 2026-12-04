@@ -98,6 +98,9 @@ pub struct HostHooks {
     pub clipboard_media: Option<Box<dyn FnMut() -> Option<ClipboardMedia>>>,
     /// Plain text for native menu Paste; web/keyboard hosts can supply Event::Paste directly.
     pub clipboard_text: Option<Box<dyn FnMut() -> Option<String>>>,
+    /// Mod: put an 8-bit RGBA image (width, height, pixels row by row) on the system clipboard,
+    /// for Frame Clipboard ▸ Copy Frame. Without it Copy Frame reports that it can't.
+    pub clipboard_set_image: Option<Box<dyn FnMut(usize, usize, Vec<u8>) -> Result<(), String>>>,
 }
 
 /// What [`HostHooks::clipboard_media`] found on the system clipboard.

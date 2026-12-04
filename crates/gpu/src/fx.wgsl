@@ -56,6 +56,195 @@ const OP_BOKEH: u32 = 34u;
 const OP_BOKEH_UP: u32 = 35u;
 const OP_THREE_WAY: u32 = 36u;
 const OP_MOTION_RESAMPLE: u32 = 37u;
+// Mod: effects that were CPU-only
+const OP_RGB_SPLIT: u32 = 38u;
+const OP_MOSAIC: u32 = 39u;
+const OP_NOISE: u32 = 40u;
+const OP_WARP: u32 = 41u;
+const OP_ALPHA_PLANE: u32 = 42u;
+const OP_ALPHA_GLOW: u32 = 43u;
+const OP_LENS_FLARE: u32 = 44u;
+const OP_GRADIENT: u32 = 45u;
+const OP_CHECKERBOARD: u32 = 46u;
+const OP_ELLIPSE: u32 = 47u;
+const OP_HIGHLIGHTS: u32 = 48u;
+const OP_ACC: u32 = 49u;
+const OP_GLOW_ADD: u32 = 50u;
+const OP_EDGES: u32 = 51u;
+const OP_EDGE_FIX: u32 = 52u;
+const OP_EDGE_LIGHT: u32 = 53u;
+const OP_STREAK: u32 = 54u;
+const OP_MAGNIFY: u32 = 55u;
+const OP_TURBULENT: u32 = 56u;
+const OP_CELL_PATTERN: u32 = 57u;
+const OP_LIGHT_LEAKS: u32 = 58u;
+const OP_RAYS: u32 = 59u;
+const OP_COLOR_EMBOSS: u32 = 60u;
+const OP_SHADOW_INIT: u32 = 61u;
+const OP_SHADOW_PASS: u32 = 62u;
+const OP_SHADOW_SHADE: u32 = 63u;
+const OP_SHADOW_COMBINE: u32 = 64u;
+const OP_BLOCK_DISSOLVE: u32 = 65u;
+const OP_LINEAR_WIPE: u32 = 66u;
+const OP_ROUGHEN: u32 = 67u;
+const OP_BRUSH_STROKES: u32 = 68u;
+const OP_GRADIENT_WIPE: u32 = 69u;
+
+// A box pass's channel mask (i1.w; bit 0 = R … bit 3 = A, 0 = all): blurred channels from `b`,
+// the others from the original `o` (Channel Blur blurs each channel by its own radius).
+fn box_masked(b: vec4<f32>, o: vec4<f32>) -> vec4<f32> {
+    let m = u.i1.w;
+    if m == 0u {
+        return b;
+    }
+    return select(o, b, vec4<bool>((m & 1u) != 0u, (m & 2u) != 0u, (m & 4u) != 0u, (m & 8u) != 0u));
+}
+
+// ---- Noise's hash (`effects::hash3`) in 64-bit arithmetic on (lo, hi) u32 pairs
+fn mul32(a: u32, b: u32) -> vec2<u32> {
+    let al = a & 0xffffu; let ah = a >> 16u;
+    let bl = b & 0xffffu; let bh = b >> 16u;
+    let ll = al * bl; let lh = al * bh; let hl = ah * bl; let hh = ah * bh;
+    let mid = (ll >> 16u) + (lh & 0xffffu) + (hl & 0xffffu);
+    return vec2((ll & 0xffffu) | (mid << 16u), hh + (lh >> 16u) + (hl >> 16u) + (mid >> 16u));
+}
+fn mul64(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
+    let p = mul32(a.x, b.x);
+    return vec2(p.x, p.y + a.x * b.y + a.y * b.x);
+}
+// a >> n for 0 < n < 32
+fn shr64(a: vec2<u32>, n: u32) -> vec2<u32> {
+    return vec2((a.x >> n) | (a.y << (32u - n)), a.y >> n);
+}
+fn add64(a: vec2<u32>, k: u32) -> vec2<u32> {
+    let lo = a.x + k;
+    return vec2(lo, a.y + select(0u, 1u, lo < a.x));
+}
+fn hash3(x: u32, y: u32, z: vec2<u32>) -> f32 {
+    var h = mul64(vec2(x, 0u), vec2(0x7F4A7C15u, 0x9E3779B9u)) ^ mul64(vec2(y, 0u), vec2(0x27D4EB4Fu, 0xC2B2AE3Du)) ^ mul64(z, vec2(0x9E3779F9u, 0x165667B1u));
+    h = h ^ shr64(h, 31u);
+    h = mul64(h, vec2(0x1CE4E5B9u, 0xBF58476Du));
+    h = h ^ shr64(h, 29u);
+    return f32(h.y >> 8u) / 16777216.0;
+}
+
+// ---- `vfx::hash_u`, `noise3` and `fbm` (64-bit values as (lo, hi) u32 pairs)
+// `i as u64` for an i32 (sign-extended)
+fn i64u(x: i32) -> vec2<u32> {
+    return vec2(u32(x), select(0u, 0xffffffffu, x < 0));
+}
+fn hash_u(x: i32, y: i32, z: i32, seed: vec2<u32>) -> vec2<u32> {
+    var h = mul64(i64u(x), vec2(0x7F4A7C15u, 0x9E3779B9u))
+        ^ mul64(i64u(y), vec2(0x27D4EB4Fu, 0xC2B2AE3Du))
+        ^ mul64(i64u(z), vec2(0x9E3779F9u, 0x165667B1u))
+        ^ mul64(seed, vec2(0x165667C5u, 0x27D4EB2Fu));
+    h = h ^ shr64(h, 31u);
+    h = mul64(h, vec2(0x1CE4E5B9u, 0xBF58476Du));
+    h = h ^ shr64(h, 29u);
+    h = mul64(h, vec2(0x133111EBu, 0x94D049BBu));
+    return h ^ vec2(h.y, 0u);
+}
+// `hash01`: the top 24 bits over 2^24
+fn hash01_u(x: i32, y: i32, z: i32, seed: vec2<u32>) -> f32 {
+    return f32(hash_u(x, y, z, seed).y >> 8u) / 16777216.0;
+}
+fn fade5(t: f32) -> f32 {
+    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+fn grad3(h: vec2<u32>, x: f32, y: f32, z: f32) -> f32 {
+    // the 64-bit value mod 12, with 2^32 ≡ 4 (mod 12)
+    switch ((h.y % 12u) * 4u + h.x % 12u) % 12u {
+        case 0u: { return x + y; }
+        case 1u: { return -x + y; }
+        case 2u: { return x - y; }
+        case 3u: { return -x - y; }
+        case 4u: { return x + z; }
+        case 5u: { return -x + z; }
+        case 6u: { return x - z; }
+        case 7u: { return -x - z; }
+        case 8u: { return y + z; }
+        case 9u: { return -y + z; }
+        case 10u: { return y - z; }
+        default: { return -y - z; }
+    }
+}
+fn noise3(x: f32, y: f32, z: f32, seed: vec2<u32>) -> f32 {
+    let fl = floor(vec3(x, y, z));
+    let f = vec3(x, y, z) - fl;
+    let i = vec3<i32>(fl);
+    let uu = fade5(f.x); let vv = fade5(f.y); let ww = fade5(f.z);
+    let g000 = grad3(hash_u(i.x, i.y, i.z, seed), f.x, f.y, f.z);
+    let g100 = grad3(hash_u(i.x + 1, i.y, i.z, seed), f.x - 1.0, f.y, f.z);
+    let g010 = grad3(hash_u(i.x, i.y + 1, i.z, seed), f.x, f.y - 1.0, f.z);
+    let g110 = grad3(hash_u(i.x + 1, i.y + 1, i.z, seed), f.x - 1.0, f.y - 1.0, f.z);
+    let g001 = grad3(hash_u(i.x, i.y, i.z + 1, seed), f.x, f.y, f.z - 1.0);
+    let g101 = grad3(hash_u(i.x + 1, i.y, i.z + 1, seed), f.x - 1.0, f.y, f.z - 1.0);
+    let g011 = grad3(hash_u(i.x, i.y + 1, i.z + 1, seed), f.x, f.y - 1.0, f.z - 1.0);
+    let g111 = grad3(hash_u(i.x + 1, i.y + 1, i.z + 1, seed), f.x - 1.0, f.y - 1.0, f.z - 1.0);
+    let x00 = g000 + (g100 - g000) * uu;
+    let x10 = g010 + (g110 - g010) * uu;
+    let x01 = g001 + (g101 - g001) * uu;
+    let x11 = g011 + (g111 - g011) * uu;
+    let a = x00 + (x10 - x00) * vv;
+    let b = x01 + (x11 - x01) * vv;
+    return (a + (b - a) * ww) * 0.9;
+}
+fn fbm(x: f32, y: f32, z: f32, octaves: f32, seed: vec2<u32>) -> f32 {
+    let n = clamp(octaves, 1.0, 10.0);
+    var sum = 0.0; var amp = 1.0; var freq = 1.0; var norm = 0.0;
+    var i = 0u;
+    loop {
+        if f32(i) >= n {
+            break;
+        }
+        let k = min(n - f32(i), 1.0);
+        sum += noise3(x * freq, y * freq, z * freq + f32(i) * 17.13, add64(seed, i)) * amp * k;
+        norm += amp * k;
+        amp *= 0.5;
+        freq *= 2.0;
+        i++;
+    }
+    return sum / max(norm, 1e-6);
+}
+// `f32::rem_euclid` for m > 0
+fn rem_euclid(x: f32, m: f32) -> f32 {
+    let r = x - m * trunc(x / m);
+    return select(r, r + m, r < 0.0);
+}
+
+// Turbulent Displace's noise for channel `ch`: p1 = (complexity, evolution shift), i1.zw = seed
+fn turb_n(x: f32, y: f32, ch: f32) -> f32 {
+    return fbm(x + u.p1.y + ch * 31.7, y + u.p1.z, u.p1.w + ch * 3.1, u.p1.x, u.i1.zw);
+}
+fn turb_edge(d: f32, len: f32) -> f32 {
+    return smoothstep_fx(1.0, max(len * 0.1, 2.0), d);
+}
+
+// Mosaic: tile (i, j)'s colour, `vfx::mosaic_px`'s small image (sampled at the tile centre)
+fn mosaic_tile(i: i32, j: i32) -> vec4<f32> {
+    return sample_clamped((f32(i) + 0.5) * u.p0.x, (f32(j) + 0.5) * u.p0.y);
+}
+
+// `Image::unpremul`
+fn unpremul(p: vec4<f32>) -> vec3<f32> {
+    if p.a <= 1e-6 {
+        return vec3(0.0);
+    }
+    return p.rgb / p.a;
+}
+
+// `vfx::blend_simple`: 1 add, 2 screen, 3 multiply, 4 overlay, else normal
+fn blend_simple(mode: u32, b: vec3<f32>, s: vec3<f32>) -> vec3<f32> {
+    let bc = min(b, vec3(1.0));
+    let sc = min(s, vec3(1.0));
+    switch mode {
+        case 1u: { return b + s; }
+        case 2u: { return 1.0 - (1.0 - bc) * (1.0 - sc); }
+        case 3u: { return b * s; }
+        case 4u: { return select(1.0 - 2.0 * (1.0 - bc) * (1.0 - sc), 2.0 * b * s, b < vec3(0.5)); }
+        default: { return s; }
+    }
+}
 
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));
@@ -694,7 +883,7 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
                     acc += ld(select(vec2(j, p.y), vec2(p.x, j), vertical));
                 }
             }
-            return acc * (1.0 / f32(2 * r + 1));
+            return box_masked(acc * (1.0 / f32(2 * r + 1)), ld(p));
         }
         case OP_DIRECTIONAL: {
             let steps = u.i1.x;
@@ -777,6 +966,628 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
         }
         case OP_HFLIP: {
             return ld(vec2(s.x - 1 - p.x, p.y));
+        }
+        case OP_RGB_SPLIT: {
+            // p0 = (amt, cos·amt, sin·amt, blend), p1 = (centre x, y, half diagonal), i1.x = radial
+            var off = u.p0.yz;
+            if u.i1.x != 0u {
+                off = (pc - u.p1.xy) / u.p1.z * u.p0.x;
+            }
+            let r = sample_bilinear(pc.x - off.x, pc.y - off.y);
+            let g = ld(p);
+            let b = sample_bilinear(pc.x + off.x, pc.y + off.y);
+            let o = vec4(r.r, g.g, b.b, max(max(r.a, g.a), b.a));
+            return o + (g - o) * u.p0.w;
+        }
+        case OP_MOSAIC: {
+            // p0 = (block w, block h, softness), i1 = (tiles across, down)
+            let bw = u.p0.x; let bh = u.p0.y; let soft = u.p0.z;
+            let n = vec2<i32>(i32(u.i1.x), i32(u.i1.y));
+            let ti = min(i32(u32(f32(p.x) / bw)), n.x - 1);
+            let tj = min(i32(u32(f32(p.y) / bh)), n.y - 1);
+            let sharp = mosaic_tile(ti, tj);
+            if soft <= 0.0 {
+                return sharp;
+            }
+            // `Image::sample_bilinear_clamped` on the tile image
+            let fx = clamp(pc.x / bw - 0.5, 0.0, f32(n.x) - 1.0);
+            let fy = clamp(pc.y / bh - 0.5, 0.0, f32(n.y) - 1.0);
+            let x0 = i32(floor(fx)); let y0 = i32(floor(fy));
+            let x1 = min(x0 + 1, n.x - 1); let y1 = min(y0 + 1, n.y - 1);
+            let tx = fx - f32(x0); let ty = fy - f32(y0);
+            let a = mosaic_tile(x0, y0); let b = mosaic_tile(x1, y0);
+            let c = mosaic_tile(x0, y1); let d = mosaic_tile(x1, y1);
+            let top = a + (b - a) * tx;
+            let bot = c + (d - c) * tx;
+            let sm = top + (bot - top) * ty;
+            return sharp + (sm - sharp) * soft;
+        }
+        case OP_WARP: {
+            // `gpufx::WarpMap::map`, then `Image::sample_bilinear`; i1.x picks the map
+            var q = pc;
+            switch u.i1.x {
+                case 0u: {
+                    // Twirl: p0 = (centre, angle, radius)
+                    let d = pc - u.p0.xy;
+                    let r = length(d);
+                    if r < u.p0.w {
+                        let k = 1.0 - r / u.p0.w;
+                        let a = u.p0.z * k * k;
+                        let sn = sin(a); let cs = cos(a);
+                        q = u.p0.xy + vec2(d.x * cs - d.y * sn, d.x * sn + d.y * cs);
+                    }
+                }
+                case 1u: {
+                    // Wave Warp: p0 = (height, width, phase in cycles, ux), p1.x = uy
+                    let uv = vec2(u.p0.w, u.p1.x);
+                    let t = fract(dot(pc, uv) / u.p0.y - u.p0.z);
+                    let off = u.p0.x * sin(t * 6.283185307179586);
+                    q = pc + vec2(-uv.y * off, uv.x * off);
+                }
+                case 2u: {
+                    // Lens Distortion: p0 = (k, centre, norm)
+                    let d = (pc - u.p0.yz) / u.p0.w;
+                    let sc = 1.0 - u.p0.x * dot(d, d);
+                    q = u.p0.yz + d * sc * u.p0.w;
+                }
+                default: {
+                    // Spherize: p0 = (centre, radius)
+                    let d = pc - u.p0.xy;
+                    let r = length(d);
+                    if r < u.p0.z && r >= 1e-9 {
+                        let n = r / u.p0.z;
+                        q = u.p0.xy + d * (1.0 - 0.5 * sqrt(1.0 - n * n));
+                    }
+                }
+            }
+            return sample_bilinear(q.x, q.y);
+        }
+        case OP_ALPHA_PLANE: {
+            // `vfx::blur_plane`'s image: the alpha in red, nothing else
+            return vec4(ld(p).a, 0.0, 0.0, 0.0);
+        }
+        case OP_ALPHA_GLOW: {
+            // src: the blurred alpha (red), aux: the original. p0 = (brightness, start rgb),
+            // p1.xyz = end rgb, i1 = (use end colour, fade out)
+            let o = textureLoad(aux, p, 0);
+            let gv = min(ld(p).r * 2.0, 1.0);
+            var k = 0.0;
+            if u.i1.y != 0u {
+                k = gv * u.p0.x;
+            } else if gv > 0.02 {
+                k = u.p0.x;
+            }
+            if k <= 0.0 || o.a >= 1.0 {
+                return o;
+            }
+            var col = u.p0.yzw;
+            if u.i1.x != 0u {
+                col = u.p1.xyz + (u.p0.yzw - u.p1.xyz) * gv;
+            }
+            // the glow behind the layer: front over under
+            return o + vec4(col * k, k) * (1.0 - o.a);
+        }
+        case OP_LENS_FLARE: {
+            // `vfx::LensFlare::apply`. p0 = (centre, scale, core k), p1 = (gain, tint rgb),
+            // i1 = (lens type, ghosts); aux row 0: per ghost (centre, radius), (colour)
+            let c = u.p0.xy; let scale = u.p0.z; let lens = u.i1.x;
+            let d = length(pc - c) / scale;
+            var add = vec3(0.35 * exp(-d * u.p0.w) + 0.08 * exp(-d * 3.0));
+            if lens == 1u || lens == 2u {
+                let ring = max(1.0 - abs((d - 0.12) / 0.012), 0.0) * 0.08;
+                add += ring * vec3(0.6, 0.8, 1.0);
+            }
+            if lens == 3u {
+                let st = exp(-(abs(pc.y - c.y) / scale) * 160.0) * exp(-(abs(pc.x - c.x) / scale) * 2.0) * 0.5;
+                add += st * vec3(0.5, 0.7, 1.0);
+            }
+            for (var i = 0u; i < u.i1.y; i++) {
+                let gq = textureLoad(aux, vec2(i32(2u * i), 0), 0);
+                let hue = textureLoad(aux, vec2(i32(2u * i + 1u), 0), 0).rgb;
+                let dd = length(pc - gq.xy) / scale;
+                var g = max(1.0 - abs((dd - gq.z) / 0.01), 0.0) * 0.12;
+                if dd < gq.z {
+                    g += 0.05;
+                }
+                add += hue * g;
+            }
+            let l = add * u.p1.yzw * u.p1.x;
+            // `vfx::add_light`
+            let o = ld(p);
+            let m = clamp(max(max(l.r, l.g), l.b), 0.0, 1.0);
+            return vec4(o.rgb + l, o.a + (1.0 - o.a) * m);
+        }
+        case OP_GRADIENT: {
+            // `vfx::Gradient::apply`. p0 = (start, start→end), p1.xyz = (gamma, blend,
+            // scatter), p2 = start colour, p3 = end colour (sRGB, straight), i1.x = shape
+            let v = u.p0.zw;
+            let l2 = max(dot(v, v), 1e-6);
+            let d = pc - u.p0.xy;
+            let along = dot(d, v) / l2;
+            let across = (-d.x * v.y + d.y * v.x) / l2;
+            var t = along;
+            switch u.i1.x {
+                case 1u: { t = length(d) / sqrt(l2); }
+                case 2u: { t = abs(along); }
+                case 3u: { t = abs(along) + abs(across); }
+                default: {}
+            }
+            if u.p1.z > 0.0 {
+                // Scatter: `hash01(x as i64, y as i64, 0, 13)` of the pixel centre
+                t += (hash01_u(i32(trunc(pc.x)), i32(trunc(pc.y)), 0, vec2(13u, 0u)) - 0.5) * u.p1.z * 0.1;
+            }
+            t = powf(clamp(t, 0.0, 1.0), u.p1.x);
+            let c = dec(u.p2.rgb + (u.p3.rgb - u.p2.rgb) * t);
+            let a = u.p2.a + (u.p3.a - u.p2.a) * t;
+            let g = vec4(c * a, a);
+            return g + (ld(p) - g) * u.p1.y;
+        }
+        case OP_CHECKERBOARD: {
+            // `vfx::Checkerboard::apply`, Normal and Over. p0 = (anchor, cell w, h),
+            // p1 = (colour, feather), p2.x = opacity, i1.x = mode
+            let q = (pc - u.p0.xy) / u.p0.zw;
+            let fl = floor(q);
+            let par = f32((i32(fl.x) + i32(fl.y)) & 1);
+            var edge = 1.0;
+            if u.p1.w > 0.0 {
+                let du = abs(q.x - round_away(q.x)) * u.p0.z;
+                let dv = abs(q.y - round_away(q.y)) * u.p0.w;
+                edge = smoothstep_fx(0.0, u.p1.w, min(du, dv));
+            }
+            let k = par * edge * u.p2.x;
+            let s = vec4(u.p1.rgb * k, k);
+            if u.i1.x == 0u {
+                return s;
+            }
+            let o = ld(p);
+            if u.i1.x == 1u {
+                return s + o * (1.0 - s.a);
+            }
+            // the blend modes: Add, Multiply, Screen, Overlay
+            var bms = array<u32, 6>(0u, 0u, 1u, 3u, 2u, 4u);
+            let base = unpremul(o);
+            let bm = blend_simple(bms[min(u.i1.x, 5u)], base, u.p1.rgb);
+            return vec4((base + (bm - base) * k) * o.a, o.a);
+        }
+        case OP_ELLIPSE: {
+            // `vfx::Ellipse::apply`. p0 = (centre, radii), p1 = (inside, thickness),
+            // p2 = (outside, softness), i1.x = composite
+            let q = (pc - u.p0.xy) / u.p0.zw;
+            let d = abs(length(q) - 1.0) * min(u.p0.z, u.p0.w);
+            let half = u.p1.w / 2.0;
+            let a = 1.0 - smoothstep_fx(half * (1.0 - u.p2.w) - 0.5, half + 0.5, d);
+            let inner = 1.0 - smoothstep_fx(0.0, half, d);
+            let col = u.p2.rgb + (u.p1.rgb - u.p2.rgb) * inner;
+            let s = vec4(col * a, a);
+            if u.i1.x == 0u {
+                return s;
+            }
+            let o = ld(p);
+            return s + o * (1.0 - s.a);
+        }
+        case OP_HIGHLIGHTS: {
+            // `vfx::highlights`, then `saturate_image` and `tint` (lights.rs). p0 = (threshold,
+            // softness, saturation, tint amount), p1.xyz = tint colour
+            var o = ld(p);
+            if o.a <= 1e-6 {
+                return vec4(0.0);
+            }
+            let l = luma709(enc(o.rgb / o.a));
+            o *= smoothstep_fx(u.p0.x, u.p0.x + max(u.p0.y, 1e-3), l);
+            if abs(u.p0.z - 1.0) >= 1e-4 {
+                let m = luma709(o.rgb);
+                o = vec4(max(m + (o.rgb - m) * u.p0.z, vec3(0.0)), o.a);
+            }
+            if u.p0.w > 0.0 {
+                let m = luma709(o.rgb);
+                o = vec4(o.rgb + (m * u.p1.xyz * 1.5 - o.rgb) * u.p0.w, o.a);
+            }
+            return o;
+        }
+        case OP_ACC: {
+            // a glow's running sum: src × weight (+ aux, the sum so far, when i1.x)
+            var o = ld(p) * u.p0.x;
+            if u.i1.x != 0u {
+                o = textureLoad(aux, p, 0) + o;
+            }
+            return o;
+        }
+        case OP_GLOW_ADD: {
+            // `add_image` (lights.rs): src, the light (`tint`ed to p1.xyz by p0.w), onto aux,
+            // the original (cleared first when i1.y), × p0.xyz; screened when i1.x
+            var l = ld(p);
+            if u.p0.w > 0.0 {
+                let m = luma709(l.rgb);
+                l = vec4(l.rgb + (m * u.p1.xyz * 1.5 - l.rgb) * u.p0.w, l.a);
+            }
+            var o = textureLoad(aux, p, 0);
+            if u.i1.y != 0u {
+                o = vec4(0.0);
+            }
+            let add = l.rgb * u.p0.xyz;
+            if u.i1.x != 0u {
+                let a = min(add, vec3(1.0));
+                return vec4(o.rgb + a - min(o.rgb, vec3(1.0)) * a, o.a + (1.0 - o.a) * max(max(a.r, a.g), a.b));
+            }
+            let m = clamp(max(max(add.r, add.g), add.b), 0.0, 1.0);
+            return vec4(o.rgb + add, o.a + (1.0 - o.a) * m);
+        }
+        case OP_TURBULENT: {
+            // `vfx::Turbulent::map`, then `Image::sample_bilinear`. p0 = (amount, size, offset),
+            // p2.xy = image size, i1 = (kind, pinning, seed)
+            let size = u.p0.y;
+            let uu = pc.x / size + u.p0.z;
+            let vv = pc.y / size + u.p0.w;
+            let kind = u.i1.x;
+            var d = vec2(0.0);
+            switch kind {
+                case 0u, 3u: { d = vec2(turb_n(uu, vv, 0.0), turb_n(uu, vv, 1.0)); }
+                case 1u, 2u, 4u, 5u: {
+                    let eps = 0.05;
+                    let gx = (turb_n(uu + eps, vv, 0.0) - turb_n(uu - eps, vv, 0.0)) / (2.0 * eps);
+                    let gy = (turb_n(uu, vv + eps, 0.0) - turb_n(uu, vv - eps, 0.0)) / (2.0 * eps);
+                    if kind == 1u || kind == 4u {
+                        d = vec2(gx * 0.3, gy * 0.3);
+                    } else {
+                        d = vec2(-gy * 0.3, gx * 0.3);
+                    }
+                }
+                case 6u: { d = vec2(0.0, turb_n(uu, vv, 0.0)); }
+                case 7u: { d = vec2(turb_n(uu, vv, 0.0), 0.0); }
+                default: {
+                    let q = turb_n(uu, vv, 0.0);
+                    d = vec2(q, q);
+                }
+            }
+            let w = u.p2.x; let h = u.p2.y;
+            var k = 1.0;
+            switch u.i1.y {
+                case 1u: { k = min(turb_edge(min(pc.x, w - pc.x), w), turb_edge(min(pc.y, h - pc.y), h)); }
+                case 2u: { k = turb_edge(min(pc.x, w - pc.x), w); }
+                case 3u: { k = turb_edge(min(pc.y, h - pc.y), h); }
+                default: {}
+            }
+            return sample_bilinear(pc.x - d.x * u.p0.x * k, pc.y - d.y * u.p0.x * k);
+        }
+        case OP_CELL_PATTERN: {
+            // `vfx::CellPattern::apply`. p0 = (contrast, disperse, size, evolution), p1.xy =
+            // offset, i1 = (pattern, overflow | invert << 8, seed)
+            let seed = u.i1.zw;
+            let disperse = u.p0.y; let evo = u.p0.w;
+            let q = (pc + u.p1.xy) / u.p0.z;
+            let c = vec2<i32>(floor(q));
+            var f1 = 3.0e38; var f2 = 3.0e38; var id = 0.0;
+            for (var dj = -1; dj <= 1; dj++) {
+                for (var di = -1; di <= 1; di++) {
+                    let gi = c.x + di; let gj = c.y + dj;
+                    let ph = hash01_u(gi, gj, 9, seed) * 6.2831855;
+                    let jx = 0.5 + (hash01_u(gi, gj, 0, seed) - 0.5) * disperse + cos(evo + ph) * 0.15 * disperse;
+                    let jy = 0.5 + (hash01_u(gi, gj, 1, seed) - 0.5) * disperse + sin(evo + ph) * 0.15 * disperse;
+                    let ex = f32(gi) + jx - q.x; let ey = f32(gj) + jy - q.y;
+                    let dd = sqrt(ex * ex + ey * ey);
+                    if dd < f1 {
+                        f2 = f1;
+                        f1 = dd;
+                        id = hash01_u(gi, gj, 2, seed);
+                    } else if dd < f2 {
+                        f2 = dd;
+                    }
+                }
+            }
+            var val = 0.0;
+            switch u.i1.x {
+                case 0u: { val = max(1.0 - f1 * 1.4, 0.0); }
+                case 1u: { val = (f2 - f1) * 2.0; }
+                case 2u, 3u: { val = id; }
+                case 4u: { val = id * smoothstep_fx(0.0, 0.12, f2 - f1); }
+                case 5u: { val = (f2 - f1) / max(f2 + f1, 1e-4) * 2.0; }
+                case 6u: { val = ((f2 - f1) * 2.0 + id) * 0.5; }
+                default: { val = 1.0 - smoothstep_fx(0.0, 0.12, abs(f1 - 0.35)); }
+            }
+            val = (val - 0.5) * u.p0.x + 0.5;
+            switch u.i1.y & 0xffu {
+                case 1u: { val = 1.0 / (1.0 + exp(-(val - 0.5) * 4.0)); }
+                case 2u: {
+                    let m = rem_euclid(val, 2.0);
+                    val = select(m, 2.0 - m, m > 1.0);
+                }
+                default: { val = clamp(val, 0.0, 1.0); }
+            }
+            if (u.i1.y >> 8u) != 0u {
+                val = 1.0 - val;
+            }
+            return vec4(vec3(srgb_to_linear1(val)), 1.0);
+        }
+        case OP_LIGHT_LEAKS: {
+            // `vfx::LightLeaks::apply`. p0 = (colour 1, intensity), p1 = (colour 2, scale),
+            // p2 = (direction, time), i1 = (mode, -, seed)
+            let seed = u.i1.zw;
+            let s = vec2<f32>(size());
+            let scale = u.p1.w; let dx = u.p2.x; let dy = u.p2.y; let t = u.p2.z;
+            let uu = pc.x / scale; let vv = pc.y / scale;
+            let along = ((pc.x / s.x - 0.5) * dx + (pc.y / s.y - 0.5) * dy) * 2.0;
+            let bias = smoothstep_fx(-0.2, 1.0, -along);
+            let n = fbm(uu + dx * t * 0.3, vv + dy * t * 0.3, t * 0.15, 3.0, seed) * 0.5 + 0.5;
+            let m = fbm(uu * 0.7 + 5.2, vv * 0.7, t * 0.1 + 9.0, 2.0, seed) * 0.5 + 0.5;
+            let k = smoothstep_fx(0.35, 0.85, n) * bias * u.p0.w;
+            let light = (u.p0.xyz + (u.p1.xyz - u.p0.xyz) * m) * k;
+            let o = ld(p);
+            let base = unpremul(o);
+            var c = blend_simple(2u, base, light);
+            if u.i1.x == 1u {
+                c = base + light;
+            } else if u.i1.x == 2u {
+                c = blend_simple(4u, base, base + (light + 0.5 - base) * min(k, 1.0));
+            }
+            let a = o.a + (1.0 - o.a) * min(k, 1.0);
+            return vec4(c * a, a);
+        }
+        case OP_RAYS: {
+            // Volumetric Rays' gather on the (halved) image in the top-left i1.xy: i1.z samples
+            // towards the centre p0.xy over length p0.z, nearer ones weighing more
+            let r = vec2<i32>(i32(u.i1.x), i32(u.i1.y));
+            if p.x >= r.x || p.y >= r.y {
+                return vec4(0.0);
+            }
+            let n = u.i1.z;
+            var acc = vec4(0.0);
+            var wsum = 0.0;
+            for (var i = 0u; i < n; i++) {
+                let t = f32(i) / f32(n) * u.p0.z;
+                let sp = sample_bilinear_in(pc.x + (u.p0.x - pc.x) * t, pc.y + (u.p0.y - pc.y) * t, r);
+                let wgt = 1.0 - f32(i) / f32(n) * 0.6;
+                acc += sp * wgt;
+                wsum += wgt;
+            }
+            return acc / wsum;
+        }
+        case OP_COLOR_EMBOSS: {
+            // `vfx::ColorEmboss::apply` (on straight colour, as `Image::map_rgb`). p0 = (relief
+            // offset, contrast, blend)
+            let o = ld(p);
+            if o.a <= 1e-6 {
+                return o;
+            }
+            let a = sample_clamped(pc.x + u.p0.x, pc.y + u.p0.y);
+            let b = sample_clamped(pc.x - u.p0.x, pc.y - u.p0.y);
+            let d = luma709(unpremul(a)) - luma709(unpremul(b));
+            let v = enc(o.rgb / o.a);
+            let e = clamp(v + d * u.p0.z * 2.0, vec3(0.0), vec3(1.0));
+            return vec4(dec(e + (v - e) * u.p0.w) * o.a, o.a);
+        }
+        case OP_SHADOW_INIT: {
+            // distance 0 on the opaque parts, "infinite" elsewhere (red)
+            return vec4(select(3.0e38, 0.0, ld(p).a > 0.5), 0.0, 0.0, 0.0);
+        }
+        case OP_SHADOW_PASS: {
+            // one doubling pass: the distance s back along the shadow, + s. p0 = (direction, s)
+            var v = ld(p).r;
+            let s = u.p0.z;
+            let sx = round_away(f32(p.x) - u.p0.x * s);
+            let sy = round_away(f32(p.y) - u.p0.y * s);
+            let sz = vec2<f32>(size());
+            if sx >= 0.0 && sy >= 0.0 && sx < sz.x && sy < sz.y {
+                v = min(v, ld(vec2<i32>(i32(sx), i32(sy))).r + s);
+            }
+            return vec4(v, 0.0, 0.0, 0.0);
+        }
+        case OP_SHADOW_SHADE: {
+            // p0 = (reach, length, opacity), i1.x = fade
+            let v = ld(p).r;
+            var k = 0.0;
+            if v <= u.p0.x {
+                k = select(1.0, 1.0 - v / u.p0.y, u.i1.x != 0u) * u.p0.z;
+            }
+            return vec4(k, 0.0, 0.0, 0.0);
+        }
+        case OP_SHADOW_COMBINE: {
+            // src: the softened shadow (red), aux: the original; p0.xyz = colour, i1.x = only
+            let a = ld(p).r;
+            let sh = vec4(u.p0.xyz * a, a);
+            if u.i1.x != 0u {
+                return sh;
+            }
+            let o = textureLoad(aux, p, 0);
+            return o + sh * (1.0 - o.a);
+        }
+        case OP_BRUSH_STROKES: {
+            // `vfx::BrushStrokes::apply`. p0 = (angle, size, length, randomness), p1.xy = (cell,
+            // blend), i1 = (steps, surface)
+            let size = u.p0.y; let len = u.p0.z; let cell = u.p1.x;
+            let ci = vec2<i32>(floor(pc / cell));
+            let jit = (hash01_u(ci.x, ci.y, 1, vec2(77u, 0u)) - 0.5) * u.p0.w * 1.5707964;
+            let a = u.p0.x + jit;
+            let dir = vec2(cos(a), -sin(a));
+            let nrm = vec2(-dir.y, dir.x);
+            let steps = u.i1.x;
+            var acc = vec4(0.0);
+            var n = 0.0;
+            for (var i = 0u; i < steps; i++) {
+                let t = (f32(i) / f32(steps - 1u) - 0.5) * len;
+                for (var j = 0; j < 3; j++) {
+                    let sv = f32(j - 1) * 0.5;
+                    let q = pc + dir * t + nrm * sv * size;
+                    acc += sample_clamped(q.x, q.y);
+                    n += 1.0;
+                }
+            }
+            let perp = dot(pc, nrm);
+            let bristle = 1.0 + 0.1 * noise3(perp / max(size, 1.0), dot(pc, dir) / max(len, 1.0), f32(ci.x) * 0.37, vec2(5u, 0u));
+            var o = acc / n;
+            o = vec4(o.rgb * bristle, o.a);
+            let cov = min(0.75 + 0.25 * hash01_u(ci.x, ci.y, 3, vec2(77u, 0u)), 1.0);
+            switch u.i1.y {
+                case 1u: { o *= cov; }
+                case 2u, 3u: {
+                    let bg = select(0.0, 1.0, u.i1.y == 2u);
+                    let f = o * cov;
+                    o = f + vec4(bg, bg, bg, 1.0) * (1.0 - f.a);
+                }
+                default: {}
+            }
+            let orig = ld(p);
+            return o + (orig - o) * u.p1.y;
+        }
+        case OP_GRADIENT_WIPE: {
+            // Gradient Wipe by the layer's own display luma, `wipe_alpha`. p0.xy = (completion,
+            // softness), i1.x = invert
+            let o = ld(p);
+            var g = linear_to_srgb1(clamp(luma709(o.rgb), 0.0, 1.0));
+            if u.i1.x != 0u {
+                g = 1.0 - g;
+            }
+            let c = u.p0.x; let soft = u.p0.y;
+            var a = 0.0;
+            if soft <= 1e-4 {
+                a = select(0.0, 1.0, c <= 0.0 || g >= c);
+            } else {
+                let t = c * (1.0 + soft);
+                a = clamp((g - t + soft) / soft, 0.0, 1.0);
+            }
+            return o * a;
+        }
+        case OP_BLOCK_DISSOLVE: {
+            // `vfx::BlockDissolve::apply`. p0 = (completion, block w, h, feather), i1.x = soft
+            let o = ld(p);
+            let c = u.p0.x; let fe = u.p0.w;
+            if c >= 1.0 {
+                return o * 0.0;
+            }
+            let r = hash01_u(i32(f32(p.x) / u.p0.y), i32(f32(p.y) / u.p0.z), 0, vec2(41u, 0u));
+            var a = select(0.0, 1.0, r >= c);
+            if u.i1.x != 0u && fe > 0.0 {
+                a = smoothstep_fx(c - fe, c + fe, r);
+            }
+            if a < 1.0 {
+                return o * a;
+            }
+            return o;
+        }
+        case OP_LINEAR_WIPE: {
+            // `vfx::LinearWipe::apply` with `wipe_alpha`. p0 = (completion, direction, low end),
+            // p1.xy = (extent, softness)
+            let g = (pc.x * u.p0.y + pc.y * u.p0.z - u.p0.w) / u.p1.x;
+            let c = u.p0.x; let soft = u.p1.y;
+            var a = 0.0;
+            if soft <= 1e-4 {
+                a = select(0.0, 1.0, c <= 0.0 || g >= c);
+            } else {
+                let t = c * (1.0 + soft);
+                a = clamp((g - t + soft) / soft, 0.0, 1.0);
+            }
+            return ld(p) * a;
+        }
+        case OP_ROUGHEN: {
+            // `vfx::RoughenEdges::apply`. src: the border depth (red), aux: the original.
+            // p0 = (sharpness, influence, scale, stretch), p1 = (offset, complexity, evolution),
+            // p2.xyz = edge colour, i1 = (edge type, -, seed)
+            var o = textureLoad(aux, p, 0);
+            if o.a <= 1e-6 {
+                return o;
+            }
+            let kind = u.i1.x; let seed = u.i1.zw;
+            let scale = u.p0.z; let stretch = u.p0.w;
+            let uu = (f32(p.x) + u.p1.x) / (scale * stretch);
+            let vv = (f32(p.y) + u.p1.y) * stretch / scale;
+            var n = fbm(uu, vv, u.p1.w, u.p1.z, seed);
+            if kind == 3u {
+                n = 1.0 - 2.0 * abs(n);
+            }
+            let d = ld(p).r;
+            var k = clamp((d - 0.5 + n * u.p0.y * 0.5) * (1.0 + u.p0.x * 4.0) + 0.5, 0.0, 1.0);
+            if kind == 2u {
+                k = select(0.0, 1.0, k > 0.5);
+            }
+            if kind >= 4u && kind <= 7u {
+                let hole = fbm(uu * 2.3 + 11.0, vv * 2.3, u.p1.w, u.p1.z, add64(seed, 1u));
+                if d < 0.97 && hole > 0.25 {
+                    k *= 1.0 - smoothstep_fx(0.25, 0.4, hole) * (1.0 - d);
+                }
+            }
+            if (kind == 1u || kind == 5u || kind == 7u) && d < 0.97 {
+                let t = min((1.0 - d) * 1.5, 1.0);
+                let c = unpremul(o);
+                o = vec4((c + (u.p2.xyz - c) * t) * o.a, o.a);
+            }
+            if kind == 6u {
+                let l = select(0.0, 1.0, luma709(enc(unpremul(o))) > 0.5);
+                o = vec4(vec3(l * o.a), o.a);
+            }
+            return o * k;
+        }
+        case OP_MAGNIFY: {
+            // `vfx::Magnify::apply`. p0 = (centre, magnification, size), p1.xy = (feather,
+            // opacity), i1 = (square, blend mode)
+            let d2 = pc - u.p0.xy;
+            var d = length(d2);
+            if u.i1.x != 0u {
+                d = max(abs(d2.x), abs(d2.y));
+            }
+            let r = u.p0.w; let fe = u.p1.x;
+            var k = clamp(r - d + 0.5, 0.0, 1.0);
+            if fe > 0.0 {
+                k = clamp((r - d) / fe, 0.0, 1.0);
+            }
+            k *= u.p1.y;
+            let o = ld(p);
+            if k <= 0.0 {
+                return o;
+            }
+            let q = u.p0.xy + d2 / u.p0.z;
+            let s = sample_bilinear(q.x, q.y);
+            let mixed = blend_simple(u.i1.y, unpremul(o), unpremul(s));
+            let res = vec4(mixed * s.a, s.a);
+            return o + (res - o) * k;
+        }
+        case OP_STREAK: {
+            // one of `streak`'s doubling passes: + the image p0.xy back, × p0.z
+            return ld(p) + sample_bilinear(pc.x - u.p0.x, pc.y - u.p0.y) * u.p0.z;
+        }
+        case OP_EDGES: {
+            // `edges` (lights.rs, Sobel on display luma, edges clamped) through the threshold's
+            // smoothstep, in red. p0.x = threshold
+            let s = size();
+            var lv: array<f32, 9>;
+            for (var j = 0; j < 3; j++) {
+                for (var i = 0; i < 3; i++) {
+                    let q = textureLoad(src, clamp(p + vec2(i - 1, j - 1), vec2(0), s - vec2(1)), 0);
+                    lv[j * 3 + i] = linear_to_srgb1(clamp(luma709(q.rgb), 0.0, 1.0)) * min(q.a, 1.0);
+                }
+            }
+            let gx = lv[2] + 2.0 * lv[5] + lv[8] - lv[0] - 2.0 * lv[3] - lv[6];
+            let gy = lv[6] + 2.0 * lv[7] + lv[8] - lv[0] - 2.0 * lv[1] - lv[2];
+            let v = sqrt(gx * gx + gy * gy) / 4.0;
+            return vec4(smoothstep_fx(u.p0.x, u.p0.x + 0.1, v), 0.0, 0.0, 0.0);
+        }
+        case OP_EDGE_FIX: {
+            return vec4(min(ld(p).r * 3.0, 1.0), 0.0, 0.0, 0.0);
+        }
+        case OP_EDGE_LIGHT: {
+            // src: the halo, aux: the core (red). p0 = (intensity, colour)
+            let v = (textureLoad(aux, p, 0).r * 0.6 + ld(p).r * 1.6) * u.p0.x;
+            return vec4(u.p0.yzw * v, min(v, 1.0));
+        }
+        case OP_NOISE: {
+            // p0 = (amount, grain), i1 = (colored, clip, seed lo, seed hi)
+            let o = ld(p);
+            let a = o.a;
+            if a <= 0.0 {
+                return o;
+            }
+            let grain = u.p0.y;
+            let gx = u32(f32(p.x) / grain);
+            let gy = u32(f32(p.y) / grain);
+            let seed = vec2(u.i1.z, u.i1.w);
+            let n0 = hash3(gx, gy, seed) - 0.5;
+            var ns = vec3(n0);
+            if u.i1.x != 0u {
+                ns = vec3(n0, hash3(gx, gy, add64(seed, 7777u)) - 0.5, hash3(gx, gy, add64(seed, 99991u)) - 0.5);
+            }
+            var e = enc(o.rgb / a) + ns * u.p0.x;
+            if u.i1.y != 0u {
+                e = clamp(e, vec3(0.0), vec3(1.0));
+            }
+            return vec4(dec(e) * a, a);
         }
         case OP_VFLIP: {
             return ld(vec2(p.x, s.y - 1 - p.y));
@@ -908,7 +1719,8 @@ fn fx_run(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     for (var x = 0; x < n; x++) {
-        textureStore(dst, select(vec2(x, line), vec2(line, x), vertical), acc * inv);
+        let q = select(vec2(x, line), vec2(line, x), vertical);
+        textureStore(dst, q, box_masked(acc * inv, ld(q)));
         let out_i = x - r;
         let in_i = x + r + 1;
         if repeat || out_i >= 0 {

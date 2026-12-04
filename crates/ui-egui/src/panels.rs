@@ -4,12 +4,14 @@
 pub mod anchor;
 pub mod assets;
 pub mod audio_fx_editor;
+pub mod auto_organize;
 pub mod caption_export;
 pub mod clip_dialogs;
 pub mod clip_mismatch;
 pub mod color_dialogs;
 pub mod curves;
 pub mod dialogs;
+pub mod dialogue_leveler;
 pub mod downflow;
 pub mod effect_controls;
 pub mod effects;
@@ -17,6 +19,7 @@ pub mod essential_sound;
 pub mod events;
 pub mod export_mode;
 pub mod file_dialogs;
+pub mod frame_clipboard;
 pub mod frame_export;
 pub mod graphics;
 pub mod graphics_templates;
@@ -36,12 +39,14 @@ pub mod monitor;
 pub mod monitor_view;
 pub mod motion_path;
 pub mod multicam;
+pub mod notebook;
 pub mod notes;
 pub mod panel_state;
 pub mod presets;
 pub mod project;
 pub mod project_dialogs;
 pub mod project_views;
+pub mod quick_tools;
 pub mod reference;
 pub mod remix;
 pub mod scopes;
@@ -183,6 +188,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: Rect)
         PanelKind::Cutflow => cutflow::show(app, ui, rect),
         PanelKind::DownFlow => downflow::show(app, ui, rect),
         PanelKind::CurveEditor => curves::show(app, ui, rect),
+        PanelKind::QuickTools => quick_tools::show(app, ui, rect),
+        PanelKind::DialogueLeveler => dialogue_leveler::show(app, ui, rect),
+        PanelKind::FrameClipboard => frame_clipboard::show(app, ui, rect),
+        PanelKind::Notebook => notebook::show(app, ui, rect),
         PanelKind::Assets => assets::show(app, ui, rect),
         PanelKind::Extension(slot) => show_extension_panel(app, ui, rect, slot),
         other => crate::dock::placeholder(ui, rect, &app.tokens, &tlf!("{panel} — coming in a later milestone", panel = crate::i18n::t(other.title()))),
@@ -204,7 +213,7 @@ fn show_extension_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, s
                     ui.add_space((rect.height() * 0.35).max(12.0));
                     ui.label(egui::RichText::new(format!("{} (popped out)", panel.name)).color(t.text_dim).size(12.0));
                     ui.add_space(8.0);
-                    if ui.button(tl!("Dock Inside FilmCraft")).clicked()
+                    if ui.button(tl!("Dock Inside Maku Editor")).clicked()
                         && let Some(host) = &app.extensions
                     {
                         host.set_popped_out(&panel.id, false);
@@ -405,6 +414,10 @@ pub fn panel_menu_popup(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     panel_menu_area(app, ui);
 }
 
+/// Mod: the panel "≡" menu's widest and narrowest width (a narrower window takes its own width).
+const PANEL_MENU_W: f32 = 300.0;
+const PANEL_MENU_MIN_W: f32 = 220.0;
+
 /// The panel "≡" menu, drawn in the viewport that owns the click that opened it: a panel in its
 /// own OS window opens its menu in that window, at that window's coordinates (#3633).
 pub fn panel_menu_area(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
@@ -427,46 +440,54 @@ pub fn panel_menu_area(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 egui::ScrollArea::vertical().id_salt("panel-menu-scroll").max_height((ui.ctx().content_rect().height() - 16.0).max(0.0)).show(ui, |ui| {
                     // a small window (a floated panel can be narrower than the menu) takes the menu at its width
                     let width = ui.ctx().content_rect().width() - 16.0;
-                    ui.set_min_width(190.0_f32.min(width.max(0.0)));
-                    ui.set_max_width(width.max(0.0));
-                    // the Timeline's tabs are its open sequences: Close Panel closes the active one and
-                    // keeps the panel (Premiere's wording and behaviour)
-                    if p == PanelKind::Timeline && app.session.state.active_sequence.is_some() {
-                        let r = ui.button(tl!("Close Panel"));
-                        app.auto.add("panel.menu.Timeline.close", r.rect, "Close Panel");
-                        if r.clicked() {
-                            let _ = app.session.execute("sequence.close", serde_json::json!({}));
+                    // Mod: a menu, not a row of buttons: at most PANEL_MENU_W wide (separators
+                    // take the whole width they are given), items frameless and full width
+                    ui.set_min_width(PANEL_MENU_MIN_W.min(width.max(0.0)));
+                    ui.set_max_width(PANEL_MENU_W.min(width.max(0.0)));
+                    ui.style_mut().visuals.button_frame = false;
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                    ui.style_mut().spacing.button_padding.y = 3.0;
+                    ui.style_mut().spacing.item_spacing.y = 1.0;
+                    ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                        // the Timeline's tabs are its open sequences: Close Panel closes the active one and
+                        // keeps the panel (Premiere's wording and behaviour)
+                        if p == PanelKind::Timeline && app.session.state.active_sequence.is_some() {
+                            let r = ui.button(tl!("Close Panel"));
+                            app.auto.add("panel.menu.Timeline.close", r.rect, "Close Panel");
+                            if r.clicked() {
+                                let _ = app.session.execute("sequence.close", serde_json::json!({}));
+                                close = true;
+                            }
+                            let r = ui.add_enabled(app.session.state.open_sequences.len() > 1, egui::Button::new(tl!("Close Other Timeline Panels")));
+                            app.auto.add("panel.menu.Timeline.closeOthers", r.rect, "Close Other Timeline Panels");
+                            if r.clicked() {
+                                let _ = app.session.execute("sequence.closeOthers", serde_json::json!({}));
+                                close = true;
+                            }
+                        } else if ui.button(tl!("Close Panel")).clicked() {
+                            let _ = crate::menus::invoke(app, ui.ctx(), "window.closePanel", serde_json::json!({"panel": p.id()}));
                             close = true;
                         }
-                        let r = ui.add_enabled(app.session.state.open_sequences.len() > 1, egui::Button::new(tl!("Close Other Timeline Panels")));
-                        app.auto.add("panel.menu.Timeline.closeOthers", r.rect, "Close Other Timeline Panels");
-                        if r.clicked() {
-                            let _ = app.session.execute("sequence.closeOthers", serde_json::json!({}));
+                        let undock = ui.button(tl!("Undock Panel"));
+                        app.auto.add_response(&format!("panel.menu.{}.undock", p.id()), &undock, "Undock Panel");
+                        if undock.clicked() {
+                            let _ = crate::menus::invoke(app, ui.ctx(), "window.floatPanel", serde_json::json!({"panel": p.id()}));
                             close = true;
                         }
-                    } else if ui.button(tl!("Close Panel")).clicked() {
-                        let _ = crate::menus::invoke(app, ui.ctx(), "window.closePanel", serde_json::json!({"panel": p.id()}));
-                        close = true;
-                    }
-                    let undock = ui.button(tl!("Undock Panel"));
-                    app.auto.add_response(&format!("panel.menu.{}.undock", p.id()), &undock, "Undock Panel");
-                    if undock.clicked() {
-                        let _ = crate::menus::invoke(app, ui.ctx(), "window.floatPanel", serde_json::json!({"panel": p.id()}));
-                        close = true;
-                    }
-                    let maximized = app.ui.keys.maximized.is_some_and(|q| crate::dock::LayoutExt::is_docked(&app.ui.dock, q));
-                    let r = ui.button(if maximized { tl!("Restore Frame") } else { tl!("Maximize Frame") });
-                    app.auto.add(&format!("panel.menu.{}.maximize", p.id()), r.rect, if maximized { "Restore Frame" } else { "Maximize Frame" });
-                    if r.clicked() {
-                        keyboard::toggle_maximize(app, p);
-                        close = true;
-                    }
-                    if ui.button(tl!("Restore Workspace")).clicked() {
-                        let w = app.ui.workspace.clone();
-                        app.set_workspace(&w);
-                        close = true;
-                    }
-                    close |= panel_items(app, ui, p);
+                        let maximized = app.ui.keys.maximized.is_some_and(|q| crate::dock::LayoutExt::is_docked(&app.ui.dock, q));
+                        let r = ui.button(if maximized { tl!("Restore Frame") } else { tl!("Maximize Frame") });
+                        app.auto.add(&format!("panel.menu.{}.maximize", p.id()), r.rect, if maximized { "Restore Frame" } else { "Maximize Frame" });
+                        if r.clicked() {
+                            keyboard::toggle_maximize(app, p);
+                            close = true;
+                        }
+                        if ui.button(tl!("Restore Workspace")).clicked() {
+                            let w = app.ui.workspace.clone();
+                            app.set_workspace(&w);
+                            close = true;
+                        }
+                        close |= panel_items(app, ui, p);
+                    });
                 });
             app.auto.add("panel.menu.scroll", scroll.inner_rect, "Panel menu");
         });
@@ -510,6 +531,31 @@ pub(crate) fn panel_items(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKin
             app.ui.status = e.to_string();
         }
     }
+    // Mod: Pin to Clip (the keyframe lane shows only the clip, or the sequence around it too) and
+    // the lane's zoom
+    if p == PanelKind::EffectControls {
+        ui.separator();
+        let r = ui.checkbox(&mut app.ui.ec_view.pinned, tl!("Pin to Clip"));
+        app.auto.add("panel.menu.EffectControls.pinToClip", r.rect, "Pin to Clip");
+        if r.changed() {
+            app.ui.ec_view.zoom = 1.0;
+            app.ui.ec_view.clip = 0;
+        }
+        for (id, label, cmd) in
+            [("zoomIn", tl!("Zoom In"), "view.zoomIn"), ("zoomOut", tl!("Zoom Out"), "view.zoomOut"), ("zoomFit", tl!("Zoom to Clip"), "view.zoomToSequence")]
+        {
+            let r = ui.add(egui::Button::new(label).shortcut_text(match id {
+                "zoomIn" => "=",
+                "zoomOut" => "-",
+                _ => "\\",
+            }));
+            app.auto.add(&format!("panel.menu.EffectControls.{id}"), r.rect, label);
+            if r.clicked() {
+                effect_controls::zoom_keys(app, cmd);
+                close = true;
+            }
+        }
+    }
     if p == PanelKind::Project {
         ui.separator();
         close |= project::panel_menu(app, ui);
@@ -536,7 +582,7 @@ pub(crate) fn panel_items(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKin
     {
         ui.separator();
         let popped = host.is_popped_out(&ext.id);
-        if ui.button(if popped { tl!("Dock Inside FilmCraft") } else { tl!("Pop Out Window") }).clicked() {
+        if ui.button(if popped { tl!("Dock Inside Maku Editor") } else { tl!("Pop Out Window") }).clicked() {
             host.set_popped_out(&ext.id, !popped);
             close = true;
         }

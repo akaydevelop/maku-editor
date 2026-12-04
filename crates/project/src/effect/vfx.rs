@@ -1019,7 +1019,206 @@ pub(super) fn defs() -> Vec<EffectDef> {
         ),
     ];
     v.extend(immersive());
+    v.extend(filmcraft_motion());
     v
+}
+
+/// FilmCraft's own folder (not part of Premiere's list).
+pub(super) const FILMCRAFT_MOTION: &[&str] = &["FilmCraft Effects", "Motion"];
+pub(super) const FILMCRAFT_LOOK: &[&str] = &["FilmCraft Effects", "Look"];
+pub(super) const FILMCRAFT_DISTORT: &[&str] = &["FilmCraft Effects", "Distort"];
+
+/// Bounce+ curve shapes.
+pub const BOUNCE_TYPES: &[&str] = &["Spring", "Bounce Back", "Ball Drop"];
+/// Shake+ presets: each sets the X/Y/Zoom/Tilt shake mix (Custom uses the sliders).
+pub const SHAKE_PRESETS: &[&str] =
+    &["Custom", "Handheld", "Gentle Sway", "Drift", "Earthquake", "Concert Bass", "Close Up Punch", "Impact", "Drunk", "Seasick", "Jumpy", "Twitch"];
+/// How a warp fills pixels it pulls from outside the frame.
+pub const EDGE_MODES: &[&str] = &["Transparent", "Repeat Edge", "Wrap Pixels Around", "Mirror"];
+/// Glow+ looks: each sets the glow's character (Custom uses the sliders).
+pub const GLOW_PRESETS: &[&str] = &["Custom", "Soft Bloom", "Neon Sign", "Energy Aura", "Glowing Eyes", "Dream", "Hot Core", "Star Streaks"];
+pub const MAP_CHANNELS: &[&str] = &["Red", "Green", "Blue", "Alpha", "Luminance"];
+/// Displace+ sources: a map layer, or a built-in animated map.
+pub const DISPLACE_MODES: &[&str] = &["Map Layer", "Heat Haze", "Water Ripple", "Frosted Glass", "Glitch Shift", "Liquid Self"];
+/// Turbulence+ presets (Custom uses the sliders).
+pub const TURBULENCE_PRESETS: &[&str] =
+    &["Custom", "Line Boil", "Sketchy Jitter", "Hand Drawn Loop", "Jelly Wobble", "Heat Haze", "Water Ripple", "Cartoon Wiggle"];
+
+/// Mod: native counterparts of the user's third-party "Prime" motion and look plugins, with the
+/// same kind of controls (modes, presets, per-axis shake, RGB split, streaks, outline, map
+/// layers, stepped timing), named in our own words and drawn by our own code.
+fn filmcraft_motion() -> Vec<EffectDef> {
+    let axis = |pre: &'static str, ids: [&'static str; 5], labels: [&'static str; 5], amp: f64, max: f64, unit: &'static str| {
+        vec![
+            grp(fs(ids[0], labels[0], amp, (0.0, max), (0.0, max / 4.0), unit, 1), pre),
+            grp(fs(ids[1], labels[1], 0.5, (0.0, 30.0), (0.0, 5.0), "Hz", 2), pre),
+            grp(fs(ids[2], labels[2], amp, (0.0, max), (0.0, max / 4.0), unit, 1), pre),
+            grp(fs(ids[3], labels[3], 3.0, (0.0, 60.0), (0.0, 15.0), "Hz", 2), pre),
+            grp(ang(ids[4], labels[4], 0.0), pre),
+        ]
+    };
+    let mut shake = vec![
+        ch("preset", "Preset", SHAKE_PRESETS, 1),
+        fs("amplitude", "Amplitude", 100.0, (0.0, 1000.0), (0.0, 300.0), "%", 1),
+        fs("frequency", "Frequency", 100.0, (1.0, 1000.0), (10.0, 400.0), "%", 1),
+    ];
+    shake.extend(axis(
+        "X Shake",
+        ["x_wave_amp", "x_wave_freq", "x_rand_amp", "x_rand_freq", "x_phase"],
+        ["X Wave Amp", "X Wave Freq", "X Rand Amp", "X Rand Freq", "X Phase"],
+        8.0,
+        2000.0,
+        "",
+    ));
+    shake.extend(axis(
+        "Y Shake",
+        ["y_wave_amp", "y_wave_freq", "y_rand_amp", "y_rand_freq", "y_phase"],
+        ["Y Wave Amp", "Y Wave Freq", "Y Rand Amp", "Y Rand Freq", "Y Phase"],
+        8.0,
+        2000.0,
+        "",
+    ));
+    shake.extend(axis(
+        "Zoom Shake",
+        ["z_wave_amp", "z_wave_freq", "z_rand_amp", "z_rand_freq", "z_phase"],
+        ["Zoom Wave Amp", "Zoom Wave Freq", "Zoom Rand Amp", "Zoom Rand Freq", "Zoom Phase"],
+        1.0,
+        100.0,
+        "%",
+    ));
+    shake.extend(axis(
+        "Tilt Shake",
+        ["t_wave_amp", "t_wave_freq", "t_rand_amp", "t_rand_freq", "t_phase"],
+        ["Tilt Wave Amp", "Tilt Wave Freq", "Tilt Rand Amp", "Tilt Rand Freq", "Tilt Phase"],
+        0.5,
+        45.0,
+        "°",
+    ));
+    shake.extend([
+        grp(b("glitch", "Glitch Channels", false), "RGB"),
+        grp(fs("red_amp", "Red Amplitude", 6.0, (0.0, 500.0), (0.0, 60.0), "", 1), "RGB"),
+        grp(fs("green_amp", "Green Amplitude", 0.0, (0.0, 500.0), (0.0, 60.0), "", 1), "RGB"),
+        grp(fs("blue_amp", "Blue Amplitude", 6.0, (0.0, 500.0), (0.0, 60.0), "", 1), "RGB"),
+        grp(fs("rgb_freq", "RGB Frequency", 8.0, (0.0, 60.0), (0.0, 20.0), "Hz", 2), "RGB"),
+        grp(pct("rgb_random", "RGB Randomness", 50.0), "RGB"),
+        fs("zoom_cover", "Overscan", 0.0, (0.0, 50.0), (0.0, 20.0), "%", 1),
+        ch("edges", "Edges", EDGE_MODES, 0),
+        b("motion_blur", "Motion Blur", false),
+        fs("blur_length", "Motion Blur Length", 50.0, (0.0, 200.0), (0.0, 100.0), "%", 0),
+        seed(),
+    ]);
+    vec![
+        video(
+            "fc_bounce",
+            "Bounce+",
+            FILMCRAFT_MOTION,
+            vec![
+                ch("bounce_type", "Bounce Type", BOUNCE_TYPES, 0),
+                ch("timing", "Timing", &["In", "Out", "In and Out"], 0),
+                fs("duration", "Duration", 1.2, (0.05, 10.0), (0.1, 4.0), "s", 2),
+                fs("frequency", "Frequency", 2.5, (0.1, 20.0), (0.5, 8.0), "Hz", 2),
+                fs("decay", "Decay", 4.0, (0.0, 30.0), (0.0, 15.0), "", 2),
+                grp(fs("pos_x", "Bounce Position X", 0.0, (-5000.0, 5000.0), (-500.0, 500.0), "", 1), "Bounce Position"),
+                grp(fs("pos_y", "Bounce Position Y", -120.0, (-5000.0, 5000.0), (-500.0, 500.0), "", 1), "Bounce Position"),
+                grp(b("uniform", "Uniform Scale", true), "Bounce Scale"),
+                grp(fs("scale", "Bounce Scale", 20.0, (-100.0, 400.0), (-100.0, 100.0), "%", 1), "Bounce Scale"),
+                grp(fs("scale_w", "Scale Width", 20.0, (-100.0, 400.0), (-100.0, 100.0), "%", 1), "Bounce Scale"),
+                grp(fs("scale_h", "Scale Height", -10.0, (-100.0, 400.0), (-100.0, 100.0), "%", 1), "Bounce Scale"),
+                fs("rotation", "Bounce Rotation", 0.0, (-360.0, 360.0), (-45.0, 45.0), "°", 1),
+                grp(fs("skew", "Bounce Skew", 0.0, (-70.0, 70.0), (-30.0, 30.0), "°", 1), "Bounce Skew"),
+                grp(ang("skew_axis", "Skew Axis", 0.0), "Bounce Skew"),
+                pt("anchor", "Anchor Point", f64::NAN, f64::NAN),
+                b("fade", "Fade Opacity", false),
+                fs("shutter", "Shutter Angle", 0.0, (0.0, 720.0), (0.0, 360.0), "°", 0),
+            ],
+        ),
+        video("fc_shake", "Shake+", FILMCRAFT_MOTION, shake),
+        video(
+            "fc_glow",
+            "Glow+",
+            FILMCRAFT_LOOK,
+            vec![
+                ch("preset", "Preset", GLOW_PRESETS, 1),
+                ch("source", "Glow Source", &["Luminance", "Alpha", "Color Key"], 0),
+                pct("threshold", "Threshold", 60.0),
+                pct("softness", "Softness", 30.0),
+                col("key_color", "Color Key", [1.0, 1.0, 1.0, 1.0]),
+                pct("tolerance", "Tolerance", 25.0),
+                b("invert", "Invert Selection", false),
+                px("radius", "Radius", 40.0, 1000.0, 200.0),
+                fs("intensity", "Intensity", 100.0, (0.0, 1000.0), (0.0, 300.0), "%", 1),
+                ch("color_source", "Color Source", &["Original", "Custom Color", "Gradient"], 0),
+                col("color", "Glow Color", [1.0, 0.55, 0.15, 1.0]),
+                col("grad_inner", "Gradient Inner", [1.0, 0.95, 0.6, 1.0]),
+                col("grad_outer", "Gradient Outer", [1.0, 0.2, 0.05, 1.0]),
+                fs("saturation", "Saturation", 100.0, (0.0, 300.0), (0.0, 200.0), "%", 0),
+                pct("hot_core", "Hot Core", 0.0),
+                px("chroma", "Chromatic Aberration", 0.0, 200.0, 30.0),
+                fs("pulse", "Pulse Speed", 0.0, (0.0, 20.0), (0.0, 5.0), "Hz", 2),
+                pct("pulse_depth", "Pulse Depth", 30.0),
+                grp(ch("streaks", "Streaks", &["Off", "2", "4", "6", "8"], 0), "Streaks"),
+                grp(px("streak_len", "Streak Length", 150.0, 3000.0, 600.0), "Streaks"),
+                grp(ang("streak_angle", "Streak Angle", 0.0), "Streaks"),
+                grp(pct("streak_int", "Streak Intensity", 60.0), "Streaks"),
+                grp(b("inner", "Inner Glow", false), "Inner Glow"),
+                grp(col("inner_color", "Inner Color", [1.0, 1.0, 1.0, 1.0]), "Inner Glow"),
+                grp(px("inner_depth", "Inner Depth", 12.0, 500.0, 80.0), "Inner Glow"),
+                grp(pct("inner_int", "Inner Intensity", 60.0), "Inner Glow"),
+                grp(b("outline", "Enable Outline", false), "Outline"),
+                grp(px("outline_w", "Outline Width", 4.0, 200.0, 30.0), "Outline"),
+                grp(px("outline_d", "Outline Distance", 0.0, 500.0, 60.0), "Outline"),
+                grp(px("outline_soft", "Outline Softness", 2.0, 100.0, 20.0), "Outline"),
+                grp(pct("outline_op", "Outline Opacity", 100.0), "Outline"),
+                b("behind", "Glow Behind", false),
+                b("protect", "Protect Highlights", true),
+                ch("blend", "Blend Mode", &["Add", "Screen", "Lighten"], 1),
+            ],
+        ),
+        video(
+            "fc_displace",
+            "Displace+",
+            FILMCRAFT_DISTORT,
+            vec![
+                ch("mode", "Mode", DISPLACE_MODES, 1),
+                ch("map", "Displacement Map Layer", TRACK_CHOICES, 0),
+                ch("map_h", "Use For Horizontal Displacement", MAP_CHANNELS, 0),
+                ch("map_v", "Use For Vertical Displacement", MAP_CHANNELS, 1),
+                ch("map_fit", "Displacement Map Behavior", &["Stretch Map to Fit", "Center Map", "Tile Map"], 0),
+                fs("map_off_x", "Map Offset X", 0.0, (-10000.0, 10000.0), (-1000.0, 1000.0), "", 1),
+                fs("map_off_y", "Map Offset Y", 0.0, (-10000.0, 10000.0), (-1000.0, 1000.0), "", 1),
+                fs("map_scroll_x", "Map Scroll X", 0.0, (-5000.0, 5000.0), (-500.0, 500.0), "/s", 1),
+                fs("map_scroll_y", "Map Scroll Y", 0.0, (-5000.0, 5000.0), (-500.0, 500.0), "/s", 1),
+                px("map_smooth", "Map Smoothness", 0.0, 200.0, 30.0),
+                fs("max_h", "Max Horizontal Displacement", 12.0, (-2000.0, 2000.0), (-200.0, 200.0), "", 1),
+                fs("max_v", "Max Vertical Displacement", 12.0, (-2000.0, 2000.0), (-200.0, 200.0), "", 1),
+                px("size", "Size", 60.0, 2000.0, 400.0),
+                fs("speed", "Speed", 1.0, (0.0, 20.0), (0.0, 5.0), "", 2),
+                ch("edges", "Edge Behavior", EDGE_MODES, 1),
+                seed(),
+            ],
+        ),
+        video(
+            "fc_turbulence",
+            "Turbulence+",
+            FILMCRAFT_DISTORT,
+            vec![
+                ch("preset", "Preset", TURBULENCE_PRESETS, 1),
+                px("amount", "Amount", 6.0, 1000.0, 100.0),
+                px("size", "Size", 40.0, 2000.0, 300.0),
+                fs("complexity", "Complexity", 2.0, (1.0, 8.0), (1.0, 6.0), "", 1),
+                fs("speed", "Speed", 1.0, (0.0, 20.0), (0.0, 5.0), "", 2),
+                ang("evolution", "Evolution", 0.0),
+                pt("offset", "Offset", f64::NAN, f64::NAN),
+                ch("direction", "Displacement", &["Both", "Horizontal", "Vertical"], 0),
+                ch("timing", "Timing", &["Smooth", "On 2s", "On 4s", "Loop Poses"], 0),
+                fs("poses", "Loop Poses", 3.0, (2.0, 12.0), (2.0, 8.0), "", 0),
+                fs("frame_rate", "Animation Frame Rate", 12.0, (1.0, 60.0), (4.0, 30.0), "fps", 0),
+                ch("pinning", "Pinning", &["None", "Pin All Edges", "Pin Vertical Edges", "Pin Horizontal Edges"], 0),
+                ch("edges", "Edges", EDGE_MODES, 1),
+                seed(),
+            ],
+        ),
+    ]
 }
 
 /// Parameter values written when Ultra Key's Setting is Default, Relaxed or Aggressive.

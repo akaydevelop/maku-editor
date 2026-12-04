@@ -102,12 +102,17 @@ impl FilmcraftApp {
                     .into_iter()
                     .find(|k| self.ui.dock.contains(k))
                     .unwrap_or(PanelKind::Program),
-                PanelKind::AnchorPoint | PanelKind::Cutflow | PanelKind::DownFlow | PanelKind::CurveEditor => {
-                    [PanelKind::EffectControls, PanelKind::Effects, PanelKind::Project]
-                        .into_iter()
-                        .find(|k| self.ui.dock.contains(k))
-                        .unwrap_or(PanelKind::Program)
-                }
+                PanelKind::AnchorPoint
+                | PanelKind::Cutflow
+                | PanelKind::DownFlow
+                | PanelKind::CurveEditor
+                | PanelKind::QuickTools
+                | PanelKind::DialogueLeveler
+                | PanelKind::FrameClipboard
+                | PanelKind::Notebook => [PanelKind::EffectControls, PanelKind::Effects, PanelKind::Project]
+                    .into_iter()
+                    .find(|k| self.ui.dock.contains(k))
+                    .unwrap_or(PanelKind::Program),
                 // CEP extension panels dock cleanly beside Properties / Effects / Project (never covering Program/Timeline)
                 PanelKind::Extension(_) => {
                     [PanelKind::Properties, PanelKind::Effects, PanelKind::Project].into_iter().find(|k| self.ui.dock.contains(k)).unwrap_or(PanelKind::Program)

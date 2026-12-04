@@ -71,11 +71,14 @@ mod windows {
     pub fn embed_resources(nightly: bool, version: &str) {
         let mut res = winresource::WindowsResource::new();
         res.set_icon(super::build_channel::windows_icon_path(nightly))
-            .set("ProductName", if nightly { "FilmCraft Nightly" } else { "FilmCraft" })
-            .set("FileDescription", if nightly { "FilmCraft Nightly video editor" } else { "FilmCraft video editor" })
-            .set("LegalCopyright", "Copyright (c) the FilmCraft contributors. MIT OR Apache-2.0.")
-            .set("OriginalFilename", "filmcraft.exe")
-            .set("InternalName", "filmcraft");
+            .set("ProductName", if nightly { "Maku Editor Nightly" } else { "Maku Editor" })
+            .set(
+                "FileDescription",
+                if nightly { "Maku Editor Nightly — a FilmCraft Fork by AkayEditora" } else { "Maku Editor — a FilmCraft Fork by AkayEditora" },
+            )
+            .set("LegalCopyright", "Maku Editor by AkayEditora — a FilmCraft fork (MIT OR Apache-2.0).")
+            .set("OriginalFilename", "maku-editor.exe")
+            .set("InternalName", "maku-editor");
         if nightly {
             // The Launcher verifies the PE ProductVersion against the exact feed identity, not FileVersion.
             res.set("ProductVersion", version);

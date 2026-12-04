@@ -6,6 +6,8 @@ const { ipcRenderer } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const childProcess = require('child_process');
+/** invokeSync names already reported as unsupported. */
+const unknownSync = new Set();
 
 const arg = process.argv.find((a) => a.startsWith('--cep-extension='));
 const info = arg ? JSON.parse(Buffer.from(arg.slice('--cep-extension='.length), 'base64').toString('utf8')) : { id: 'unknown', path: '' };
@@ -104,6 +106,21 @@ const adobeCep = {
       case 'setContextMenuByJSON':
       case 'updateContextMenuItem':
         return '';
+      // Mod: Vulcan (messages between Creative Cloud apps). There is no other CC app to reach from
+      // FilmCraft, so it answers "none" in the JSON shape callers parse; an empty string made
+      // panels such as Libraries throw in a tight loop.
+      case 'vulcanGetTargetSpecifiers':
+        return '[]';
+      case 'vulcanIsAppInstalled':
+      case 'vulcanIsAppRunning':
+      case 'vulcanLaunchApp':
+        return '{"result":false}';
+      case 'vulcanGetAppPath':
+        return '{"result":""}';
+      case 'vulcanAddMessageListener':
+      case 'vulcanRemoveMessageListener':
+      case 'vulcanDispatchMessage':
+        return '{"result":true}';
       case 'getMonitorScaleFactor':
         return String(window.devicePixelRatio || 1);
       case 'isWindowVisible':
@@ -113,7 +130,11 @@ const adobeCep = {
         return String(sync('resizeContent', a.width, a.height));
       }
       default:
-        console.warn('[cep] invokeSync', name, args);
+        // Mod: once per call name; some panels poll these in a tight loop
+        if (!unknownSync.has(name)) {
+          unknownSync.add(name);
+          console.warn('[cep] invokeSync (not supported)', name, args);
+        }
         return '';
     }
   },
@@ -189,6 +210,18 @@ const cep = {
 
 window.__adobe_cep__ = adobeCep;
 window.cep = cep;
+// Mod: CSInterface's SystemPath names as a global too; some panels use the bare name and only
+// worked where another script had defined it.
+if (typeof window.SystemPath === 'undefined') {
+  window.SystemPath = {
+    USER_DATA: 'userData',
+    COMMON_FILES: 'commonFiles',
+    MY_DOCUMENTS: 'myDocuments',
+    APPLICATION: 'application',
+    EXTENSION: 'extension',
+    HOST_APPLICATION: 'hostApplication',
+  };
+}
 // CEP resolves a panel's relative `require` paths and its node_modules from the extension root.
 const Module = require('module');
 if (info.path) {

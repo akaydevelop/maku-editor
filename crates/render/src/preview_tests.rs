@@ -191,7 +191,9 @@ fn need_classification_none_yellow_red() {
     let b = place(&mut p, seq, 0, matte, 24, 24);
     let c = place(&mut p, seq, 0, matte, 48, 24);
     add_fx(&mut p, seq, b, "tint");
-    for fx in ["gaussian_blur", "sharpen", "lumetri", "noise"] {
+    // (one CPU-only effect keeps the clip off the GPU path; Noise, Turbulent Displace and
+    // Volumetric Rays run on the GPU in this fork)
+    for fx in ["gaussian_blur", "sharpen", "lumetri", "compound_blur"] {
         add_fx(&mut p, seq, c, fx);
     }
     let s = video_segments(&p, seq);

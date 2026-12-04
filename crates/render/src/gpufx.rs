@@ -239,6 +239,196 @@ pub enum FxOp {
         aspect: f32,
         gpu_capable: bool,
     },
+    /// Mod: RGB Split (`vfx::rgb_split_px`): red and blue sampled `amt` working pixels either side
+    /// along `ang` (or away from `center`, radial), mixed back with the original by `blend`.
+    RgbSplit {
+        amt: f32,
+        radial: bool,
+        ang: f32,
+        center: [f32; 2],
+        blend: f32,
+    },
+    /// Mod: Mosaic (`vfx::mosaic_px`): `bx`×`by` blocks, `soft` 0..1.
+    Mosaic {
+        bx: u32,
+        by: u32,
+        soft: f32,
+    },
+    /// Mod: Noise (`vfx::noise_px`): `amt` 0..1, grain size in working pixels, hash seed `frame`.
+    Noise {
+        amt: f32,
+        colored: bool,
+        clip: bool,
+        grain: f32,
+        frame: u64,
+    },
+    /// Mod: Channel Blur: Gaussian box radii (x, y) per R, G, B, A (`vfx::blur::channel_blur`).
+    ChannelBlur {
+        radii: [(Vec<u32>, Vec<u32>); 4],
+        repeat: bool,
+    },
+    /// Mod: a coordinate warp sampled bilinearly, transparent outside (Twirl, Wave Warp, Lens
+    /// Distortion, Spherize).
+    Warp(WarpMap),
+    /// Mod: Alpha Glow: the alpha blurred by the Gaussian boxes `boxes` (both axes), glowing
+    /// behind the layer; `None` when it is too small to show.
+    AlphaGlow {
+        glow: Option<crate::vfx::AlphaGlow>,
+        boxes: Vec<u32>,
+    },
+    /// Mod: Lens Flare, light added per pixel.
+    LensFlare(crate::vfx::LensFlare),
+    /// Mod: the Gradient generator (on the GPU without Scatter).
+    Gradient(crate::vfx::Gradient),
+    /// Mod: the Checkerboard generator (on the GPU in its Normal and Over modes).
+    Checkerboard(crate::vfx::Checkerboard),
+    /// Mod: the Ellipse generator.
+    Ellipse(crate::vfx::Ellipse),
+    /// Mod: a highlight glow (Echo Glow, Wonder Glow), with each part's Gaussian boxes (x, y).
+    Glow {
+        glow: crate::vfx::Glow,
+        boxes: Vec<(Vec<u32>, Vec<u32>)>,
+    },
+    /// Mod: Edge Glow, with the Gaussian boxes of its width and its halo.
+    EdgeGlow {
+        glow: crate::vfx::EdgeGlow,
+        width_boxes: (Vec<u32>, Vec<u32>),
+        halo_boxes: (Vec<u32>, Vec<u32>),
+    },
+    /// Mod: Glint, streaks of the highlights along each ray.
+    Glint(crate::vfx::Glint),
+    /// Mod: Magnify (and Magnify (Legacy)).
+    Magnify(crate::vfx::Magnify),
+    /// Mod: Turbulent Displace (`None`: no displacement).
+    Turbulent(Option<crate::vfx::Turbulent>),
+    /// Mod: the Cell Pattern generator.
+    CellPattern(crate::vfx::CellPattern),
+    /// Mod: Light Leaks.
+    LightLeaks(crate::vfx::LightLeaks),
+    /// Mod: Volumetric Rays.
+    VolumetricRays(crate::vfx::VolumetricRays),
+    /// Mod: Color Emboss.
+    ColorEmboss(crate::vfx::ColorEmboss),
+    /// Mod: Long Shadow (`None`: no shadow), with the boxes softening its edge.
+    LongShadow {
+        shadow: Option<crate::vfx::LongShadow>,
+        soften: (Vec<u32>, Vec<u32>),
+    },
+    /// Mod: Block Dissolve.
+    BlockDissolve(crate::vfx::BlockDissolve),
+    /// Mod: Linear Wipe (Legacy).
+    LinearWipe(crate::vfx::LinearWipe),
+    /// Mod: Roughen Edges (`None`: no border), with the boxes blurring the alpha into its depth.
+    RoughenEdges {
+        edges: Option<crate::vfx::RoughenEdges>,
+        boxes: (Vec<u32>, Vec<u32>),
+    },
+    /// Mod: Brush Strokes (`None`: no strokes).
+    BrushStrokes(Option<crate::vfx::BrushStrokes>),
+    /// Mod: Gradient Wipe (Legacy) by the layer's own luminance (another layer's stays on the CPU).
+    GradientWipe {
+        completion: f32,
+        soft: f32,
+        invert: bool,
+    },
+}
+
+/// Mod: where each output pixel of a warp effect samples its source, in working pixels; the CPU
+/// path (`effects::warp`) and the GPU op both go by it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WarpMap {
+    /// Twirl: `ang` radians at the centre, easing to 0 at `rad`.
+    Twirl { c: [f64; 2], ang: f64, rad: f64 },
+    /// Wave Warp: a sine of height `hgt` and wavelength `wid` along `(ux, uy)`.
+    Wave { hgt: f64, wid: f64, phase: f64, u: [f64; 2] },
+    /// Lens Distortion: radial `1 − k·r²` about `c`, `r` in units of `norm`.
+    Lens { k: f64, c: [f64; 2], norm: f64 },
+    /// Spherize: a sphere of radius `r` about `c`.
+    Spherize { c: [f64; 2], r: f64 },
+}
+
+impl WarpMap {
+    /// The map for effect `e` on a `w`×`h` image (`None` for other effects).
+    pub fn from_effect(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Option<WarpMap> {
+        Some(match e.effect.as_str() {
+            "twirl" => {
+                let c = crate::effects::point_wh(e, "center", cx, w, h);
+                let ang = (f(e, "angle", cx) as f64).to_radians();
+                let rad = f(e, "radius", cx) as f64 / 100.0 * (w.min(h) as f64);
+                WarpMap::Twirl { c: [c.x, c.y], ang, rad }
+            }
+            "wave_warp" => {
+                let hgt = f(e, "height", cx) as f64 * cx.px_scale as f64;
+                let wid = (f(e, "width", cx) as f64 * cx.px_scale as f64).max(1.0);
+                let dir = (f(e, "direction", cx) as f64).to_radians();
+                let phase = cx.seconds * f(e, "speed", cx) as f64 * std::f64::consts::TAU;
+                WarpMap::Wave { hgt, wid, phase, u: [dir.sin(), -dir.cos()] }
+            }
+            "lens_distortion" => {
+                let k = f(e, "curvature", cx) as f64 / 100.0;
+                let c = [
+                    w as f64 / 2.0 + f(e, "h_decentering", cx) as f64 / 100.0 * w as f64 / 2.0,
+                    h as f64 / 2.0 + f(e, "v_decentering", cx) as f64 / 100.0 * h as f64 / 2.0,
+                ];
+                WarpMap::Lens { k, c, norm: (w as f64 / 2.0).hypot(h as f64 / 2.0) }
+            }
+            "spherize" => {
+                let r = (crate::vfx::fv(e, "radius", cx) * cx.px_scale) as f64;
+                // under half a pixel it leaves the image as it is: radius 0 maps every point to itself
+                let r = if r < 0.5 { 0.0 } else { r };
+                let c = crate::vfx::pv_wh(e, "center", cx, w, h);
+                WarpMap::Spherize { c: [c.x, c.y], r }
+            }
+            _ => return None,
+        })
+    }
+
+    /// The source point output pixel centre `(x, y)` samples.
+    #[inline]
+    pub fn map(&self, x: f64, y: f64) -> (f64, f64) {
+        match *self {
+            WarpMap::Twirl { c, ang, rad } => {
+                let (dx, dy) = (x - c[0], y - c[1]);
+                let d = (dx * dx + dy * dy).sqrt();
+                if d >= rad {
+                    return (x, y);
+                }
+                let k = 1.0 - d / rad;
+                let (s, co) = (ang * k * k).sin_cos();
+                (c[0] + dx * co - dy * s, c[1] + dx * s + dy * co)
+            }
+            WarpMap::Wave { hgt, wid, phase, u } => {
+                let along = x * u[0] + y * u[1];
+                let off = hgt * (along / wid * std::f64::consts::TAU - phase).sin();
+                (x - u[1] * off, y + u[0] * off)
+            }
+            WarpMap::Lens { k, c, norm } => {
+                let (dx, dy) = ((x - c[0]) / norm, (y - c[1]) / norm);
+                let s = 1.0 - k * (dx * dx + dy * dy);
+                (c[0] + dx * s * norm, c[1] + dy * s * norm)
+            }
+            WarpMap::Spherize { c, r } => {
+                let (dx, dy) = (x - c[0], y - c[1]);
+                let d = dx.hypot(dy);
+                if d >= r || d < 1e-9 {
+                    return (x, y);
+                }
+                let n = d / r;
+                let k = 1.0 - 0.5 * (1.0 - n * n).sqrt();
+                (c[0] + dx * k, c[1] + dy * k)
+            }
+        }
+    }
+
+    fn finite(&self) -> bool {
+        let v: &[f64] = match self {
+            WarpMap::Twirl { c, ang, rad } => &[c[0], c[1], *ang, *rad],
+            WarpMap::Wave { hgt, wid, phase, u } => &[*hgt, *wid, *phase, u[0], u[1]],
+            WarpMap::Lens { k, c, norm } => &[*k, c[0], c[1], *norm],
+            WarpMap::Spherize { c, r } => &[c[0], c[1], *r],
+        };
+        v.iter().all(|x| x.is_finite())
+    }
 }
 
 /// Effect ids [`FxOp::eval`] understands (the GPU-capable standard effects).
@@ -279,6 +469,39 @@ pub const GPU_EFFECTS: &[&str] = &[
     "vignette",
     "video_limiter",
     "lumetri",
+    // Mod: CPU-only before; same CPU result, now also in the GPU effect stage
+    "rgb_split",
+    "mosaic",
+    "mosaic_legacy",
+    "noise",
+    "noise_legacy",
+    "channel_blur",
+    "twirl",
+    "wave_warp",
+    "lens_distortion",
+    "spherize",
+    "alpha_glow",
+    "lens_flare",
+    "gradient",
+    "checkerboard",
+    "ellipse",
+    "echo_glow",
+    "wonder_glow",
+    "edge_glow",
+    "glint",
+    "magnify",
+    "magnify_legacy",
+    "turbulent_displace",
+    "cell_pattern",
+    "light_leaks",
+    "volumetric_rays",
+    "color_emboss",
+    "long_shadow",
+    "block_dissolve",
+    "linear_wipe_legacy",
+    "roughen_edges",
+    "brush_strokes",
+    "gradient_wipe_legacy",
 ];
 
 fn affine_finite(m: &Affine) -> bool {
@@ -756,6 +979,79 @@ impl FxOp {
                     gpu_capable,
                 }
             }
+            "rgb_split" => FxOp::RgbSplit {
+                amt: crate::vfx::fv(e, "amount", cx) * cx.px_scale,
+                radial: crate::vfx::chv(e, "mode") == 1,
+                ang: crate::vfx::fv(e, "angle", cx).to_radians(),
+                center: {
+                    let c = crate::vfx::pv_wh(e, "center", cx, w, h);
+                    [c.x as f32, c.y as f32]
+                },
+                blend: crate::vfx::fv(e, "blend", cx) / 100.0,
+            },
+            "mosaic" | "mosaic_legacy" => FxOp::Mosaic {
+                bx: crate::vfx::fv(e, "horizontal", cx).max(1.0) as u32,
+                by: crate::vfx::fv(e, "vertical", cx).max(1.0) as u32,
+                soft: (crate::vfx::fv(e, "softness", cx) / 100.0).clamp(0.0, 1.0),
+            },
+            "noise" | "noise_legacy" => FxOp::Noise {
+                amt: crate::vfx::fv(e, "amount", cx) / 100.0,
+                colored: crate::vfx::bv(e, "color"),
+                clip: crate::vfx::bv(e, "clip"),
+                grain: (crate::vfx::fv(e, "grain_size", cx).max(1.0) * cx.px_scale).max(1.0),
+                frame: crate::effects::noise_frame_seed(cx),
+            },
+            "channel_blur" => {
+                let dims = crate::vfx::chv(e, "dimensions");
+                let radii = ["red", "green", "blue", "alpha"].map(|id| {
+                    let s = crate::vfx::fv(e, id, cx) * cx.px_scale * 0.5;
+                    crate::effects::gaussian_boxes(w, h, if dims == 2 { 0.0 } else { s }, if dims == 1 { 0.0 } else { s })
+                });
+                FxOp::ChannelBlur { radii, repeat: crate::vfx::bv(e, "repeat_edge") }
+            }
+            "twirl" | "wave_warp" | "lens_distortion" | "spherize" => FxOp::Warp(WarpMap::from_effect(e, cx, w, h)?),
+            "alpha_glow" => {
+                let glow = crate::vfx::AlphaGlow::from_effect(e, cx);
+                FxOp::AlphaGlow { glow, boxes: glow.map(|g| gaussian_boxes(w, h, g.r, g.r).0).unwrap_or_default() }
+            }
+            "lens_flare" => FxOp::LensFlare(crate::vfx::LensFlare::from_effect(e, cx, w, h)),
+            "gradient" => FxOp::Gradient(crate::vfx::Gradient::from_effect(e, cx, w, h)),
+            "checkerboard" => FxOp::Checkerboard(crate::vfx::Checkerboard::from_effect(e, cx, w, h)),
+            "ellipse" => FxOp::Ellipse(crate::vfx::Ellipse::from_effect(e, cx, w, h)),
+            "echo_glow" | "wonder_glow" => {
+                let glow = if e.effect == "echo_glow" { crate::vfx::Glow::echo(e, cx) } else { crate::vfx::Glow::wonder(e, cx) };
+                let boxes = glow.parts.iter().map(|&(r, _)| gaussian_boxes(w, h, r, r)).collect();
+                FxOp::Glow { glow, boxes }
+            }
+            "turbulent_displace" => FxOp::Turbulent(crate::vfx::Turbulent::from_effect(e, cx, w, h)),
+            "cell_pattern" => FxOp::CellPattern(crate::vfx::CellPattern::from_effect(e, cx)),
+            "light_leaks" => FxOp::LightLeaks(crate::vfx::LightLeaks::from_effect(e, cx, w, h)),
+            "volumetric_rays" => FxOp::VolumetricRays(crate::vfx::VolumetricRays::from_effect(e, cx, w, h)),
+            // by another layer it needs that track, which only the CPU path sees: None keeps it there
+            "gradient_wipe_legacy" if crate::vfx::chv(e, "layer") == 0 => FxOp::GradientWipe {
+                completion: crate::vfx::fv(e, "completion", cx) / 100.0,
+                soft: crate::vfx::fv(e, "softness", cx) / 100.0,
+                invert: crate::vfx::bv(e, "invert"),
+            },
+            "brush_strokes" => FxOp::BrushStrokes(crate::vfx::BrushStrokes::from_effect(e, cx)),
+            "block_dissolve" => FxOp::BlockDissolve(crate::vfx::BlockDissolve::from_effect(e, cx)),
+            "linear_wipe_legacy" => FxOp::LinearWipe(crate::vfx::LinearWipe::from_effect(e, cx, w, h)),
+            "roughen_edges" => {
+                let edges = crate::vfx::RoughenEdges::from_effect(e, cx);
+                FxOp::RoughenEdges { edges, boxes: edges.map(|r| gaussian_boxes(w, h, r.border * 0.5, r.border * 0.5)).unwrap_or_default() }
+            }
+            "color_emboss" => FxOp::ColorEmboss(crate::vfx::ColorEmboss::from_effect(e, cx)),
+            "long_shadow" => FxOp::LongShadow {
+                shadow: crate::vfx::LongShadow::from_effect(e, cx, w, h),
+                soften: gaussian_boxes(w, h, crate::vfx::LONG_SHADOW_SOFTEN, crate::vfx::LONG_SHADOW_SOFTEN),
+            },
+            "magnify" | "magnify_legacy" => FxOp::Magnify(crate::vfx::Magnify::from_effect(e, cx, w, h)),
+            "glint" => FxOp::Glint(crate::vfx::Glint::from_effect(e, cx, w, h)),
+            "edge_glow" => {
+                let glow = crate::vfx::EdgeGlow::from_effect(e, cx);
+                let width_boxes = if glow.width > 1.0 { gaussian_boxes(w, h, glow.width * 0.5, glow.width * 0.5) } else { Default::default() };
+                FxOp::EdgeGlow { glow, width_boxes, halo_boxes: gaussian_boxes(w, h, glow.r, glow.r) }
+            }
             _ => return None,
         })
     }
@@ -808,6 +1104,56 @@ impl FxOp {
                     && fin(ht)
                     && fin(&[*va, *vmid, *vround, *vfeather, *aspect])
             }
+            FxOp::RgbSplit { amt, ang, center, blend, .. } => fin(&[*amt, *ang, *blend]) && fin(center),
+            // the shader keeps a tile's index in u32 and a block size in f32
+            FxOp::Mosaic { bx, by, soft } => *bx <= 1 << 20 && *by <= 1 << 20 && soft.is_finite(),
+            FxOp::Noise { amt, grain, .. } => amt.is_finite() && grain.is_finite(),
+            FxOp::ChannelBlur { .. } => true,
+            FxOp::Warp(m) => m.finite(),
+            FxOp::AlphaGlow { glow, .. } => glow.is_none_or(|g| [g.r, g.bright].iter().chain(&g.start).chain(&g.end).all(|v| v.is_finite())),
+            FxOp::Gradient(g) => {
+                g.scatter.is_finite()
+                    && [g.start, g.v].iter().flatten().chain(&g.start_color).chain(&g.end_color).chain(&[g.gamma, g.blend]).all(|v| v.is_finite())
+            }
+            FxOp::Checkerboard(c) => c.anchor.iter().chain(&c.cell).chain(&c.color).chain(&[c.feather, c.opacity]).all(|v| v.is_finite()),
+            FxOp::Ellipse(el) => el.center.iter().chain(&el.radii).chain(&el.inside).chain(&el.outside).chain(&[el.thickness, el.soft]).all(|v| v.is_finite()),
+            FxOp::Glow { glow: g, .. } => {
+                [g.threshold, g.soft, g.sat, g.tint_k, g.gain].iter().chain(&g.tint).chain(g.retint.iter().flatten()).all(|v| v.is_finite())
+                    && g.parts.iter().all(|(r, wgt)| r.is_finite() && wgt.is_finite())
+            }
+            // the shader's noise lattice and pixel hash work in i32 cells
+            FxOp::Turbulent(t) => t.is_none_or(|t| {
+                [t.amount, t.size, t.cplx, t.wh[0], t.wh[1]].iter().chain(&t.o).chain(&t.ev).all(|v| v.is_finite())
+                    && (t.wh[0] / t.size + t.o[0].abs() + t.ev[0].abs()).abs() < 1e8
+                    && (t.wh[1] / t.size + t.o[1].abs() + t.ev[1].abs()).abs() < 1e8
+            }),
+            FxOp::CellPattern(c) => {
+                [c.contrast, c.disperse, c.size, c.evo].iter().chain(&c.off).all(|v| v.is_finite()) && c.off.iter().all(|o| (o / c.size).abs() < 1e8)
+            }
+            FxOp::GradientWipe { completion, soft, .. } => completion.is_finite() && soft.is_finite(),
+            FxOp::BrushStrokes(b) => b.is_none_or(|b| [b.angle, b.size, b.len, b.rnd, b.blend, b.cell].iter().all(|v| v.is_finite())),
+            FxOp::BlockDissolve(b) => [b.completion, b.feather, b.block[0], b.block[1]].iter().all(|v| v.is_finite()) && b.block.iter().all(|v| *v < 1e8),
+            FxOp::LinearWipe(l) => [l.completion, l.d[0], l.d[1], l.lo, l.ext, l.soft].iter().all(|v| v.is_finite()),
+            FxOp::RoughenEdges { edges, .. } => edges.is_none_or(|r| {
+                [r.border, r.sharp, r.infl, r.scale, r.stretch, r.cplx, r.evo].iter().chain(&r.off).chain(&r.edge_color).all(|v| v.is_finite())
+                    && r.off.iter().all(|o| o.abs() < 1e7)
+            }),
+            FxOp::ColorEmboss(c) => [c.d[0], c.d[1], c.contrast, c.blend].iter().all(|v| v.is_finite()),
+            FxOp::LongShadow { shadow, .. } => shadow.is_none_or(|l| [l.d[0], l.d[1], l.len, l.reach, l.opacity].iter().chain(&l.color).all(|v| v.is_finite())),
+            FxOp::VolumetricRays(v) => v.c.iter().all(|x| x.is_finite()) && [v.len, v.intensity, v.threshold].iter().chain(&v.color).all(|x| x.is_finite()),
+            FxOp::LightLeaks(l) => [l.intensity, l.scale, l.t].iter().chain(&l.c1).chain(&l.c2).chain(&l.dir).all(|v| v.is_finite()) && l.t.abs() < 1e7,
+            FxOp::Magnify(m) => [m.c[0], m.c[1], m.m].iter().all(|v| v.is_finite()) && [m.r, m.feather, m.opacity].iter().all(|v| v.is_finite()),
+            FxOp::Glint(g) => {
+                [g.threshold, g.len, g.reach, g.intensity, g.colorize].iter().chain(&g.color).all(|v| v.is_finite())
+                    && g.dirs.iter().all(|d| d.0.is_finite() && d.1.is_finite())
+            }
+            FxOp::EdgeGlow { glow: g, .. } => [g.threshold, g.width, g.r, g.intensity].iter().chain(&g.color).all(|v| v.is_finite()),
+            FxOp::LensFlare(l) => {
+                l.k.is_finite()
+                    && l.tint.iter().all(|v| v.is_finite())
+                    && [l.c[0], l.c[1], l.scale].iter().all(|v| v.is_finite())
+                    && l.ghosts.iter().all(|(c, r, _)| c[0].is_finite() && c[1].is_finite() && r.is_finite())
+            }
         }
     }
 
@@ -817,6 +1163,74 @@ impl FxOp {
             return;
         }
         match self {
+            FxOp::RgbSplit { amt, radial, ang, center, blend } => crate::vfx::rgb_split_px(img, *amt, *radial, *ang, *center, *blend),
+            FxOp::Mosaic { bx, by, soft } => crate::vfx::mosaic_px(img, *bx as usize, *by as usize, *soft),
+            FxOp::Noise { amt, colored, clip, grain, frame } => crate::vfx::noise_px(img, *amt, *colored, *clip, *grain, *frame),
+            FxOp::Warp(m) => crate::effects::warp(img, |x, y| m.map(x, y)),
+            FxOp::AlphaGlow { glow, .. } => {
+                if let Some(g) = glow {
+                    g.apply(img);
+                }
+            }
+            FxOp::LensFlare(l) => l.apply(img),
+            FxOp::Gradient(g) => g.apply(img),
+            FxOp::Checkerboard(c) => c.apply(img),
+            FxOp::Ellipse(el) => el.apply(img),
+            FxOp::Glow { glow, .. } => glow.apply(img),
+            FxOp::EdgeGlow { glow, .. } => glow.apply(img),
+            FxOp::Glint(g) => g.apply(img),
+            FxOp::Magnify(m) => m.apply(img),
+            FxOp::Turbulent(t) => {
+                if let Some(t) = t {
+                    crate::effects::warp(img, |x, y| t.map(x, y));
+                }
+            }
+            FxOp::CellPattern(c) => c.apply(img),
+            FxOp::LightLeaks(l) => l.apply(img),
+            FxOp::VolumetricRays(v) => v.apply(img),
+            FxOp::ColorEmboss(c) => c.apply(img),
+            FxOp::GradientWipe { completion: c, soft, invert } => {
+                if *c > 0.0 {
+                    img.px.par_chunks_mut(4).for_each(|p| {
+                        let mut g = linear_to_srgb(luma709(p[0], p[1], p[2]).clamp(0.0, 1.0));
+                        if *invert {
+                            g = 1.0 - g;
+                        }
+                        let a = crate::vfx::wipe_alpha(g, *c, *soft);
+                        for v in p.iter_mut() {
+                            *v *= a;
+                        }
+                    });
+                }
+            }
+            FxOp::BrushStrokes(b) => {
+                if let Some(b) = b {
+                    b.apply(img);
+                }
+            }
+            FxOp::BlockDissolve(b) => b.apply(img),
+            FxOp::LinearWipe(l) => l.apply(img),
+            FxOp::RoughenEdges { edges, .. } => {
+                if let Some(r) = edges {
+                    r.apply(img);
+                }
+            }
+            FxOp::LongShadow { shadow, .. } => {
+                if let Some(l) = shadow {
+                    l.apply(img);
+                }
+            }
+            FxOp::ChannelBlur { radii, repeat } => {
+                for (ch, (rx, ry)) in radii.iter().enumerate() {
+                    if rx.is_empty() && ry.is_empty() {
+                        continue;
+                    }
+                    // `vfx::blur::blur_channel`: the channel alone as an image, blurred, put back
+                    let mut plane = Image { w: img.w, h: img.h, px: img.px.as_chunks::<4>().0.iter().flat_map(|p| [p[ch], 0.0, 0.0, 0.0]).collect() };
+                    crate::effects::box_blur(&mut plane, rx, ry, *repeat);
+                    img.px.par_chunks_mut(4).zip(plane.px.par_chunks(4)).for_each(|(p, q)| p[ch] = q[0]);
+                }
+            }
             FxOp::BrightnessContrast { br, co } => {
                 let (br, co) = (*br, *co);
                 img.map_rgb(|c, _, _| {

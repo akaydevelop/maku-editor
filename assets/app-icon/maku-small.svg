@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bgSmall" x1="100" y1="60" x2="924" y2="964" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2c2233"/>
+      <stop offset="100%" stop-color="#111018"/>
+    </linearGradient>
+    <linearGradient id="kanjiSmall" x1="196" y1="132" x2="828" y2="886" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffafc7"/>
+      <stop offset="55%" stop-color="#f7648f"/>
+      <stop offset="100%" stop-color="#dc3568"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed high-contrast obsidian squircle for 16-32px legibility -->
+  <rect x="24" y="24" width="976" height="976" rx="228" fill="url(#bgSmall)" stroke="#55405f" stroke-width="32"/>
+
+  <!-- Bold, high-legibility 幕 silhouette tuned for taskbar / titlebar -->
+  <rect x="210" y="188" width="604" height="72" rx="34" fill="url(#kanjiSmall)"/>
+  <rect x="346" y="132" width="68" height="148" rx="30" fill="url(#kanjiSmall)"/>
+  <rect x="610" y="132" width="68" height="148" rx="30" fill="url(#kanjiSmall)"/>
+
+  <!-- Clean open 日 aperture (no blurry center line at 16px) -->
+  <rect x="282" y="328" width="460" height="176" rx="36" fill="none" stroke="url(#kanjiSmall)" stroke-width="64"/>
+
+  <!-- 大 crossbar -->
+  <rect x="196" y="566" width="632" height="68" rx="32" fill="url(#kanjiSmall)"/>
+
+  <!-- 巾 curtain -->
+  <path d="M 334 834 V 698 Q 334 670 362 670 H 662 Q 690 670 690 698 V 834"
+        fill="none" stroke="url(#kanjiSmall)" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="476" y="610" width="72" height="278" rx="34" fill="url(#kanjiSmall)"/>
+</svg>

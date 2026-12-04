@@ -59,6 +59,10 @@ struct CachedSource {
 pub struct MediaPool {
     sources: RwLock<HashMap<ItemId, CachedSource>>,
     proxies: RwLock<HashMap<ItemId, (String, SharedSource)>>,
+    /// Per-(item, cache key) locks so concurrent threads asking for the same uncached file (such
+    /// as a multi-GB MKV requested by frame workers and waveform threads at once) open and index
+    /// it once instead of duplicating disk I/O and memory.
+    in_flight: Mutex<HashMap<(ItemId, String), Arc<Mutex<()>>>>,
     offline: Arc<RwLock<HashMap<ItemId, OfflineStatus>>>,
     use_proxies: AtomicBool,
     /// Per item: video frames that failed in a row in the monitors (see [`Self::monitor_source`]).
@@ -76,6 +80,7 @@ impl Default for MediaPool {
         Self {
             sources: RwLock::new(HashMap::new()),
             proxies: RwLock::new(HashMap::new()),
+            in_flight: Mutex::new(HashMap::new()),
             offline: Arc::new(RwLock::new(HashMap::new())),
             use_proxies: AtomicBool::new(false),
             failures: Arc::default(),
@@ -362,6 +367,36 @@ impl MediaPool {
         }
     }
 
+    /// Serialise concurrent opens of the same `(item, key)` without holding any pool-wide lock
+    /// across file I/O. Other items open in parallel; other threads wanting this same item wait
+    /// here and then pick up the cached result.
+    fn with_in_flight<T>(&self, item: ItemId, key: &str, f: impl FnOnce() -> T) -> T {
+        struct Cleanup<'a> {
+            pool: &'a MediaPool,
+            map_key: (ItemId, String),
+            gate: Arc<Mutex<()>>,
+        }
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                let mut map = self.pool.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
+                if map.get(&self.map_key).is_some_and(|e| Arc::ptr_eq(e, &self.gate) && Arc::strong_count(e) == 2) {
+                    map.remove(&self.map_key);
+                }
+            }
+        }
+        let map_key = (item, key.to_string());
+        let gate = {
+            let mut map = self.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
+            map.entry(map_key.clone()).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
+        };
+        let cleanup = Cleanup { pool: self, map_key, gate };
+        let _guard = cleanup.gate.lock().unwrap_or_else(PoisonError::into_inner);
+        let out = f();
+        drop(_guard);
+        drop(cleanup);
+        out
+    }
+
     fn resolve(&self, p: &Project, item: ItemId, services: &dyn Services, proxies: bool) -> Option<SharedSource> {
         let (item, m, _) = p.resolve_media(item)?;
         let it = p.item(item)?;
@@ -375,67 +410,81 @@ impl MediaPool {
             return Some(s);
         }
         let key = media_key(m);
-        let reopened_file = {
+        let lookup = || -> Result<SharedSource, Option<SharedSource>> {
             let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
             match sources.get(&item) {
-                Some(cached) if cached.key.is_empty() || cached.key == key => return Some(cached.source.clone()),
+                Some(cached) if cached.key.is_empty() || cached.key == key => Ok(cached.source.clone()),
                 Some(cached)
                     if cached.reopened_for.is_some()
                         && cached.reopened_for == m.interpret.raw
                         && let MediaRef::File { path } = &m.media
                         && cached.key.strip_prefix("file:") == Some(path.as_str()) =>
                 {
-                    Some(cached.source.clone())
+                    Err(Some(cached.source.clone()))
                 }
-                _ => None,
+                _ => Err(None),
             }
         };
-        let src: SharedSource = match &m.media {
-            MediaRef::Generator(g) => {
-                let v = m.info.video.as_ref();
-                let (w, h, r) = v.map(|v| (v.width, v.height, v.frame_rate)).unwrap_or((1920, 1080, Default::default()));
-                Arc::new(GeneratorSource::new(g.clone(), w, h, r, m.info.duration).with_name(&it.name))
-            }
-            MediaRef::File { path } if m.offline => {
-                self.set_offline(item, OfflineReason::MadeOffline, path, "made offline");
-                Arc::new(SlateSource::new(m.info.clone(), &file_name(path), OfflineReason::MadeOffline))
-            }
-            // Develop the refreshed or relinked file on first use. A numbered sequence still
-            // needs its own opener.
-            MediaRef::File { .. }
-                if m.info.kind != filmcraft_media::MediaKind::ImageSequence
-                    && let Some(opened) = reopened_file
-                    && let Some(raw) = &m.interpret.raw
-                    && let Some(developed) = opened.with_raw_settings(raw) =>
-            {
-                self.offline.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
-                developed
-            }
-            MediaRef::File { path } => match self.follow_media(path).and_then(|file| {
-                if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
-                    open_image_sequence(&file, services, m.info.frame_rate(), &it.name)
-                } else {
-                    self.open_file(&file, services)
+        if let Ok(hit) = lookup() {
+            return Some(hit);
+        }
+        self.with_in_flight(item, &key, || {
+            let reopened_file = match lookup() {
+                Ok(hit) => return Some(hit),
+                Err(reopened) => reopened,
+            };
+            let src: SharedSource = match &m.media {
+                MediaRef::Generator(g) => {
+                    let v = m.info.video.as_ref();
+                    let (w, h, r) = v.map(|v| (v.width, v.height, v.frame_rate)).unwrap_or((1920, 1080, Default::default()));
+                    Arc::new(GeneratorSource::new(g.clone(), w, h, r, m.info.duration).with_name(&it.name))
                 }
-            }) {
-                Ok(s) => {
+                MediaRef::File { path } if m.offline => {
+                    self.set_offline(item, OfflineReason::MadeOffline, path, "made offline");
+                    Arc::new(SlateSource::new(m.info.clone(), &file_name(path), OfflineReason::MadeOffline))
+                }
+                // Develop the refreshed or relinked file on first use. A numbered sequence still
+                // needs its own opener.
+                MediaRef::File { .. }
+                    if m.info.kind != filmcraft_media::MediaKind::ImageSequence
+                        && let Some(opened) = reopened_file
+                        && let Some(raw) = &m.interpret.raw
+                        && let Some(developed) = opened.with_raw_settings(raw) =>
+                {
                     self.offline.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
-                    self.unsupported_as_slate(item, path, with_item_raw_settings(s, m, path))
+                    developed
                 }
-                Err(_) if filmcraft_media::pending::is_set() => {
-                    // the host is still fetching the file's bytes: show the slate for now, retry later
-                    return Some(Arc::new(SlateSource::new(m.info.clone(), &file_name(path), OfflineReason::Missing)));
-                }
-                Err(e) => {
-                    log::warn!("media offline: {path}: {e}");
-                    let reason = if matches!(e, MediaError::Offline(_)) { OfflineReason::Missing } else { OfflineReason::Unreadable };
-                    self.set_offline(item, reason, path, &e.to_string());
-                    Arc::new(SlateSource::new(m.info.clone(), &file_name(path), reason))
-                }
-            },
-        };
-        self.insert_keyed(item, key, src.clone());
-        Some(src)
+                MediaRef::File { path } => match self.follow_media(path).and_then(|file| {
+                    if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
+                        open_image_sequence(&file, services, m.info.frame_rate(), &it.name)
+                    } else {
+                        self.open_file(&file, services)
+                    }
+                }) {
+                    Ok(s) => {
+                        self.offline.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
+                        self.unsupported_as_slate(item, path, with_item_raw_settings(s, m, path))
+                    }
+                    Err(MediaError::Cancelled) => {
+                        // A cancelled pre-index must not cache an offline slate: a later open
+                        // tries the file again cleanly.
+                        return None;
+                    }
+                    Err(_) if filmcraft_media::pending::is_set() => {
+                        // the host is still fetching the file's bytes: show the slate for now, retry later
+                        return Some(Arc::new(SlateSource::new(m.info.clone(), &file_name(path), OfflineReason::Missing)));
+                    }
+                    Err(e) => {
+                        log::warn!("media offline: {path}: {e}");
+                        let reason = if matches!(e, MediaError::Offline(_)) { OfflineReason::Missing } else { OfflineReason::Unreadable };
+                        self.set_offline(item, reason, path, &e.to_string());
+                        Arc::new(SlateSource::new(m.info.clone(), &file_name(path), reason))
+                    }
+                },
+            };
+            self.insert_keyed(item, key.clone(), src.clone());
+            Some(src)
+        })
     }
 
     /// A copy of `item`'s file for a background job: the file opened again through the host's
@@ -468,30 +517,38 @@ impl MediaPool {
         {
             return Some(s.clone());
         }
-        match self.follow_media(path).and_then(|file| self.open_file(&file, services)) {
-            Ok(s) => {
-                // a proxy with fewer audio streams than the original (say one track of an OBS
-                // recording's seven) still stands in for the picture; the audio comes from the
-                // original, so every clip keeps the stream it plays
-                let audio_from = if s.info().audio_streams.len() < m.info.audio_streams.len() {
-                    log::warn!("proxy has fewer audio streams than the original: {path}; audio from full-resolution media");
-                    match &m.media {
-                        MediaRef::File { path: original } if !m.offline => self.follow_media(original).and_then(|file| self.open_file(&file, services)).ok(),
-                        _ => None,
-                    }
-                } else {
+        self.with_in_flight(item, &key, || {
+            if let Some((k, s)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&item)
+                && *k == key
+            {
+                return Some(s.clone());
+            }
+            match self.follow_media(path).and_then(|file| self.open_file(&file, services)) {
+                Ok(s) => {
+                    // a proxy with fewer audio streams than the original (say one track of an OBS
+                    // recording's seven) still stands in for the picture; the audio comes from the
+                    // original, so every clip keeps the stream it plays
+                    let audio_from = if s.info().audio_streams.len() < m.info.audio_streams.len() {
+                        log::warn!("proxy has fewer audio streams than the original: {path}; audio from full-resolution media");
+                        match &m.media {
+                            MediaRef::File { path: original } if !m.offline => self.follow_media(original).and_then(|file| self.open_file(&file, services)).ok(),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    let src: SharedSource = Arc::new(ProxySource { proxy: s, info: m.info.clone(), audio_from });
+                    self.proxies.write().unwrap_or_else(PoisonError::into_inner).insert(item, (key.clone(), src.clone()));
+                    Some(src)
+                }
+                Err(MediaError::Cancelled) => None,
+                Err(e) => {
+                    // a missing proxy falls back to the full-resolution media
+                    log::warn!("proxy offline: {path}: {e}");
                     None
-                };
-                let src: SharedSource = Arc::new(ProxySource { proxy: s, info: m.info.clone(), audio_from });
-                self.proxies.write().unwrap_or_else(PoisonError::into_inner).insert(item, (key, src.clone()));
-                Some(src)
+                }
             }
-            Err(e) => {
-                // a missing proxy falls back to the full-resolution media
-                log::warn!("proxy offline: {path}: {e}");
-                None
-            }
-        }
+        })
     }
 
     /// A render-side provider bound to a project snapshot (proxies when enabled).
@@ -1165,5 +1222,99 @@ mod tests {
         let st = s.media.offline_status(item).unwrap();
         assert_eq!(st.reason, OfflineReason::Unreadable);
         assert!(st.error.contains("H.264") && st.error.contains("chroma_format_idc 3"), "{}", st.error);
+    }
+
+    #[test]
+    fn concurrent_source_for_opens_each_file_once() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct CountingReader {
+            data: Arc<[u8]>,
+            opens: Arc<AtomicUsize>,
+        }
+        impl Services for CountingReader {
+            fn read_file(&self, _path: &str) -> std::io::Result<Vec<u8>> {
+                Ok(self.data.to_vec())
+            }
+            fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn reader(&self, _path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+                self.opens.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                Some(Ok(Arc::new(filmcraft_media::reader::MemReader(self.data.clone()))))
+            }
+        }
+
+        let movie = crate::media_test_util::tmp_dir("dedup-open").join("a.mp4");
+        crate::media_test_util::make_movie(&movie, filmcraft_media::DemoScene::Aurora, 64, 36, 12);
+        let (s, items, _) = crate::media_test_util::session_with(&[&movie]);
+        let item = items[0];
+        let pool = Arc::new(MediaPool::default());
+        let opens = Arc::new(AtomicUsize::new(0));
+        let services: Arc<dyn Services> = Arc::new(CountingReader { data: std::fs::read(&movie).unwrap().into(), opens: opens.clone() });
+        let project = s.project.clone();
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let (pool, project, services, barrier) = (pool.clone(), project.clone(), services.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    pool.source_for(&project, item, &*services).unwrap()
+                })
+            })
+            .collect();
+        let srcs: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(opens.load(Ordering::SeqCst), 1, "concurrent callers must open the file once");
+        for src in &srcs[1..] {
+            assert!(Arc::ptr_eq(&srcs[0], src), "all callers must share the same cached source");
+        }
+        assert!(pool.in_flight.lock().unwrap().is_empty(), "in-flight table must clean up after opening");
+    }
+
+    #[test]
+    fn cancelled_open_does_not_cache_an_offline_slate() {
+        static CANCEL_FIRST: AtomicBool = AtomicBool::new(true);
+        fn cancel_once_opener(name: &str, _bytes: Arc<[u8]>) -> Option<filmcraft_media::Result<SharedSource>> {
+            if name != "clip.canceltest" {
+                return None;
+            }
+            if CANCEL_FIRST.swap(false, Ordering::SeqCst) {
+                Some(Err(MediaError::Cancelled))
+            } else {
+                Some(Ok(Arc::new(GeneratorSource::new(
+                    filmcraft_media::Generator::ColorMatte { color: [0.0; 4] },
+                    16,
+                    16,
+                    filmcraft_time::FrameRate::FPS_24,
+                    filmcraft_time::Tick::from_seconds_f64(1.0),
+                ))))
+            }
+        }
+        struct DummyServices;
+        impl Services for DummyServices {
+            fn read_file(&self, _path: &str) -> std::io::Result<Vec<u8>> {
+                Ok(vec![0u8; 4])
+            }
+            fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        CANCEL_FIRST.store(true, Ordering::SeqCst);
+        let movie = crate::media_test_util::tmp_dir("cancel-open").join("a.mp4");
+        crate::media_test_util::make_movie(&movie, filmcraft_media::DemoScene::Aurora, 64, 36, 12);
+        let (mut s, items, _) = crate::media_test_util::session_with(&[&movie]);
+        let item = items[0];
+        let mut proj = (*s.project).clone();
+        if let Some(m) = proj.item_mut(item).and_then(|i| i.as_media_mut()) {
+            m.media = MediaRef::File { path: "clip.canceltest".into() };
+        }
+        s.project = Arc::new(proj);
+        let pool = MediaPool::default();
+        pool.register_opener(cancel_once_opener);
+        assert!(pool.source_for(&s.project, item, &DummyServices).is_none(), "cancelled open returns None");
+        assert!(pool.offline_status(item).is_none(), "cancelled open must not mark media offline");
+        assert!(pool.source_for(&s.project, item, &DummyServices).is_some(), "subsequent open succeeds");
     }
 }

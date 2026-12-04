@@ -13,197 +13,325 @@ use super::{
 
 /// Brush Strokes: a painterly look from short directional strokes (angle jittered per cell).
 pub fn brush_strokes(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let base_ang = fv(e, "angle", cx).to_radians();
-    let size = (fv(e, "size", cx) * cx.px_scale).max(0.0);
-    let len = fv(e, "length", cx) * cx.px_scale;
-    if len < 0.5 && size < 0.5 {
-        return;
+    // Mod: parameters shared with the GPU effect op (`gpufx::FxOp::BrushStrokes`)
+    if let Some(b) = BrushStrokes::from_effect(e, cx) {
+        b.apply(img);
     }
-    let density = fv(e, "density", cx).max(0.05);
-    let rnd = fv(e, "randomness", cx);
-    let surface = chv(e, "surface");
-    let blend = fv(e, "blend", cx) / 100.0;
-    let cell = (len.max(2.0) / density).max(2.0);
-    let steps = (len.ceil() as usize).clamp(2, 24);
-    let src = img.clone();
-    let w = img.w;
-    img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
-        for x in 0..w {
-            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-            let (cxi, cyi) = ((px / cell).floor() as i64, (py / cell).floor() as i64);
-            let jit = (hash01(cxi, cyi, 1, 77) - 0.5) * rnd * std::f32::consts::FRAC_PI_2;
-            let a = base_ang + jit;
-            let (dx, dy) = (a.cos(), -a.sin());
-            let (nx, ny) = (-dy, dx);
-            let mut acc = [0.0f32; 4];
-            let mut n = 0.0;
-            for i in 0..steps {
-                let t = (i as f32 / (steps - 1) as f32 - 0.5) * len;
-                for s in [-0.5f32, 0.0, 0.5] {
-                    let q = src.sample_bilinear_clamped(px + dx * t + nx * s * size, py + dy * t + ny * s * size);
-                    for k in 0..4 {
-                        acc[k] += q[k];
-                    }
-                    n += 1.0;
-                }
-            }
-            // bristle texture across the stroke
-            let perp = px * nx + py * ny;
-            let bristle = 1.0 + 0.1 * noise3(perp / size.max(1.0), (px * dx + py * dy) / len.max(1.0), cxi as f32 * 0.37, 5);
-            let mut o = acc.map(|v| v / n);
-            for v in &mut o[..3] {
-                *v *= bristle;
-            }
-            let cov = (0.75 + 0.25 * hash01(cxi, cyi, 3, 77)).min(1.0);
-            let o = match surface {
-                1 => o.map(|v| v * cov),
-                2 | 3 => {
-                    let bg = if surface == 2 { 1.0 } else { 0.0 };
-                    let mut b = [bg, bg, bg, 1.0];
-                    over(&mut b, o.map(|v| v * cov));
-                    b
-                }
-                _ => o,
-            };
-            let orig = src.get(x, y);
-            for k in 0..4 {
-                row[x * 4 + k] = o[k] + (orig[k] - o[k]) * blend;
-            }
+}
+
+/// Mod: Brush Strokes' parameters (`size`, `len` and `cell` in working pixels).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BrushStrokes {
+    pub angle: f32,
+    pub size: f32,
+    pub len: f32,
+    pub rnd: f32,
+    pub surface: u32,
+    pub blend: f32,
+    pub cell: f32,
+    pub steps: usize,
+}
+
+impl BrushStrokes {
+    /// None when the strokes are under half a pixel both ways.
+    pub(crate) fn from_effect(e: &EffectInstance, cx: &FxCtx) -> Option<BrushStrokes> {
+        let size = (fv(e, "size", cx) * cx.px_scale).max(0.0);
+        let len = fv(e, "length", cx) * cx.px_scale;
+        if len < 0.5 && size < 0.5 {
+            return None;
         }
-    });
+        let density = fv(e, "density", cx).max(0.05);
+        Some(BrushStrokes {
+            angle: fv(e, "angle", cx).to_radians(),
+            size,
+            len,
+            rnd: fv(e, "randomness", cx),
+            surface: chv(e, "surface"),
+            blend: fv(e, "blend", cx) / 100.0,
+            cell: (len.max(2.0) / density).max(2.0),
+            steps: (len.ceil() as usize).clamp(2, 24),
+        })
+    }
+
+    pub(crate) fn apply(&self, img: &mut Image) {
+        let BrushStrokes { angle: base_ang, size, len, rnd, surface, blend, cell, steps } = *self;
+        let src = img.clone();
+        let w = img.w;
+        img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+            for x in 0..w {
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let (cxi, cyi) = ((px / cell).floor() as i64, (py / cell).floor() as i64);
+                let jit = (hash01(cxi, cyi, 1, 77) - 0.5) * rnd * std::f32::consts::FRAC_PI_2;
+                let a = base_ang + jit;
+                let (dx, dy) = (a.cos(), -a.sin());
+                let (nx, ny) = (-dy, dx);
+                let mut acc = [0.0f32; 4];
+                let mut n = 0.0;
+                for i in 0..steps {
+                    let t = (i as f32 / (steps - 1) as f32 - 0.5) * len;
+                    for s in [-0.5f32, 0.0, 0.5] {
+                        let q = src.sample_bilinear_clamped(px + dx * t + nx * s * size, py + dy * t + ny * s * size);
+                        for k in 0..4 {
+                            acc[k] += q[k];
+                        }
+                        n += 1.0;
+                    }
+                }
+                // bristle texture across the stroke
+                let perp = px * nx + py * ny;
+                let bristle = 1.0 + 0.1 * noise3(perp / size.max(1.0), (px * dx + py * dy) / len.max(1.0), cxi as f32 * 0.37, 5);
+                let mut o = acc.map(|v| v / n);
+                for v in &mut o[..3] {
+                    *v *= bristle;
+                }
+                let cov = (0.75 + 0.25 * hash01(cxi, cyi, 3, 77)).min(1.0);
+                let o = match surface {
+                    1 => o.map(|v| v * cov),
+                    2 | 3 => {
+                        let bg = if surface == 2 { 1.0 } else { 0.0 };
+                        let mut b = [bg, bg, bg, 1.0];
+                        over(&mut b, o.map(|v| v * cov));
+                        b
+                    }
+                    _ => o,
+                };
+                let orig = src.get(x, y);
+                for k in 0..4 {
+                    row[x * 4 + k] = o[k] + (orig[k] - o[k]) * blend;
+                }
+            }
+        });
+    }
 }
 
 /// Color Emboss: emboss relief that keeps the picture's colours.
 pub fn color_emboss(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let dir = (fv(e, "direction", cx) as f64).to_radians();
-    let relief = fv(e, "relief", cx) * cx.px_scale.max(0.25);
-    let contrast = fv(e, "contrast", cx) / 100.0;
-    let blend = fv(e, "blend", cx) / 100.0;
-    let (dx, dy) = ((dir.cos() as f32) * relief, (-dir.sin() as f32) * relief);
-    let src = img.clone();
-    img.map_rgb(|c, x, y| {
-        let a = src.sample_bilinear_clamped(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
-        let b = src.sample_bilinear_clamped(x as f32 + 0.5 - dx, y as f32 + 0.5 - dy);
-        let d = luma(Image::unpremul(a)) - luma(Image::unpremul(b));
-        let v = enc(c);
-        let o = v.map(|q| (q + d * contrast * 2.0).clamp(0.0, 1.0));
-        dec(lerp3(o, v, blend))
-    });
+    // Mod: parameters shared with the GPU effect op (`gpufx::FxOp::ColorEmboss`)
+    ColorEmboss::from_effect(e, cx).apply(img);
+}
+
+/// Mod: Color Emboss's parameters (`d`: the relief offset in working pixels).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColorEmboss {
+    pub d: [f32; 2],
+    pub contrast: f32,
+    pub blend: f32,
+}
+
+impl ColorEmboss {
+    pub(crate) fn from_effect(e: &EffectInstance, cx: &FxCtx) -> ColorEmboss {
+        let dir = (fv(e, "direction", cx) as f64).to_radians();
+        let relief = fv(e, "relief", cx) * cx.px_scale.max(0.25);
+        ColorEmboss {
+            d: [(dir.cos() as f32) * relief, (-dir.sin() as f32) * relief],
+            contrast: fv(e, "contrast", cx) / 100.0,
+            blend: fv(e, "blend", cx) / 100.0,
+        }
+    }
+
+    pub(crate) fn apply(&self, img: &mut Image) {
+        let ColorEmboss { d: [dx, dy], contrast, blend } = *self;
+        let src = img.clone();
+        img.map_rgb(|c, x, y| {
+            let a = src.sample_bilinear_clamped(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
+            let b = src.sample_bilinear_clamped(x as f32 + 0.5 - dx, y as f32 + 0.5 - dy);
+            let d = luma(Image::unpremul(a)) - luma(Image::unpremul(b));
+            let v = enc(c);
+            let o = v.map(|q| (q + d * contrast * 2.0).clamp(0.0, 1.0));
+            dec(lerp3(o, v, blend))
+        });
+    }
 }
 
 /// Roughen Edges: fractal-eroded alpha edges (Roughen, Cut, Spiky, Rusty, Photocopy…).
 pub fn roughen_edges(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let kind = chv(e, "edge_type");
-    let border = fv(e, "border", cx) * cx.px_scale;
-    if border < 0.5 {
-        return;
+    // Mod: parameters shared with the GPU effect op (`gpufx::FxOp::RoughenEdges`)
+    if let Some(r) = RoughenEdges::from_effect(e, cx) {
+        r.apply(img);
     }
-    let sharp = fv(e, "sharpness", cx).max(0.0);
-    let infl = fv(e, "influence", cx).clamp(0.0, 1.0);
-    let scale = (fv(e, "scale", cx) / 100.0 * 30.0 * cx.px_scale).max(0.5);
-    let stretch = 2f32.powf(fv(e, "stretch", cx));
-    let off = offv(e, "offset", cx);
-    let cplx = fv(e, "complexity", cx).clamp(1.0, 10.0);
-    let evo = fv(e, "evolution", cx) / 360.0;
-    let seed = fv(e, "seed", cx).max(0.0) as u64;
-    let ec = lin(cv(e, "edge_color", cx));
-    let colored = matches!(kind, 1 | 5 | 7);
-    let a = alpha_of(img);
-    let depth = blur_plane(&a, img.w, img.h, border * 0.5);
-    let w = img.w;
-    img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
-        for x in 0..w {
-            let i = y * w + x;
-            let p = &mut row[x * 4..x * 4 + 4];
-            if p[3] <= 1e-6 {
-                continue;
-            }
-            let (u, v) = ((x as f32 + off.x as f32) / (scale * stretch), (y as f32 + off.y as f32) * stretch / scale);
-            let mut n = fbm(u, v, evo, cplx, seed);
-            if kind == 3 {
-                n = 1.0 - 2.0 * n.abs();
-            }
-            let d = depth[i];
-            let mut k = ((d - 0.5 + n * infl * 0.5) * (1.0 + sharp * 4.0) + 0.5).clamp(0.0, 1.0);
-            if kind == 2 {
-                k = if k > 0.5 { 1.0 } else { 0.0 };
-            }
-            if matches!(kind, 4..=7) {
-                // rust / photocopy: holes eaten into the border region
-                let hole = fbm(u * 2.3 + 11.0, v * 2.3, evo, cplx, seed + 1);
-                if d < 0.97 && hole > 0.25 {
-                    k *= 1.0 - smoothstep(0.25, 0.4, hole) * (1.0 - d);
+}
+
+/// Mod: Roughen Edges' parameters (`border` in working pixels; `scale` already × the stretch
+/// where it divides x).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoughenEdges {
+    pub kind: u32,
+    pub border: f32,
+    pub sharp: f32,
+    pub infl: f32,
+    pub scale: f32,
+    pub stretch: f32,
+    pub off: [f32; 2],
+    pub cplx: f32,
+    pub evo: f32,
+    pub seed: u64,
+    pub edge_color: [f32; 3],
+}
+
+impl RoughenEdges {
+    /// None when the border is under half a pixel.
+    pub(crate) fn from_effect(e: &EffectInstance, cx: &FxCtx) -> Option<RoughenEdges> {
+        let border = fv(e, "border", cx) * cx.px_scale;
+        if border < 0.5 {
+            return None;
+        }
+        let off = offv(e, "offset", cx);
+        Some(RoughenEdges {
+            kind: chv(e, "edge_type"),
+            border,
+            sharp: fv(e, "sharpness", cx).max(0.0),
+            infl: fv(e, "influence", cx).clamp(0.0, 1.0),
+            scale: (fv(e, "scale", cx) / 100.0 * 30.0 * cx.px_scale).max(0.5),
+            stretch: 2f32.powf(fv(e, "stretch", cx)),
+            off: [off.x as f32, off.y as f32],
+            cplx: fv(e, "complexity", cx).clamp(1.0, 10.0),
+            evo: fv(e, "evolution", cx) / 360.0,
+            seed: fv(e, "seed", cx).max(0.0) as u64,
+            edge_color: lin(cv(e, "edge_color", cx)),
+        })
+    }
+
+    pub(crate) fn apply(&self, img: &mut Image) {
+        let RoughenEdges { kind, border, sharp, infl, scale, stretch, off, cplx, evo, seed, edge_color: ec } = *self;
+        let colored = matches!(kind, 1 | 5 | 7);
+        let a = alpha_of(img);
+        let depth = blur_plane(&a, img.w, img.h, border * 0.5);
+        let w = img.w;
+        img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+            for x in 0..w {
+                let i = y * w + x;
+                let p = &mut row[x * 4..x * 4 + 4];
+                if p[3] <= 1e-6 {
+                    continue;
                 }
-            }
-            if colored && d < 0.97 {
-                let t = (1.0 - d) * 1.5;
-                let c = Image::unpremul([p[0], p[1], p[2], p[3]]);
-                let col = lerp3(c, ec, t.min(1.0));
-                for c in 0..3 {
-                    p[c] = col[c] * p[3];
+                let (u, v) = ((x as f32 + off[0]) / (scale * stretch), (y as f32 + off[1]) * stretch / scale);
+                let mut n = fbm(u, v, evo, cplx, seed);
+                if kind == 3 {
+                    n = 1.0 - 2.0 * n.abs();
                 }
-            }
-            if matches!(kind, 6 | 7) {
-                let c = Image::unpremul([p[0], p[1], p[2], p[3]]);
-                let l = if luma(enc(c)) > 0.5 { 1.0 } else { 0.0 };
-                if kind == 6 {
-                    for c in 0..3 {
-                        p[c] = l * p[3];
+                let d = depth[i];
+                let mut k = ((d - 0.5 + n * infl * 0.5) * (1.0 + sharp * 4.0) + 0.5).clamp(0.0, 1.0);
+                if kind == 2 {
+                    k = if k > 0.5 { 1.0 } else { 0.0 };
+                }
+                if matches!(kind, 4..=7) {
+                    // rust / photocopy: holes eaten into the border region
+                    let hole = fbm(u * 2.3 + 11.0, v * 2.3, evo, cplx, seed + 1);
+                    if d < 0.97 && hole > 0.25 {
+                        k *= 1.0 - smoothstep(0.25, 0.4, hole) * (1.0 - d);
                     }
                 }
+                if colored && d < 0.97 {
+                    let t = (1.0 - d) * 1.5;
+                    let c = Image::unpremul([p[0], p[1], p[2], p[3]]);
+                    let col = lerp3(c, ec, t.min(1.0));
+                    for c in 0..3 {
+                        p[c] = col[c] * p[3];
+                    }
+                }
+                if matches!(kind, 6 | 7) {
+                    let c = Image::unpremul([p[0], p[1], p[2], p[3]]);
+                    let l = if luma(enc(c)) > 0.5 { 1.0 } else { 0.0 };
+                    if kind == 6 {
+                        for c in 0..3 {
+                            p[c] = l * p[3];
+                        }
+                    }
+                }
+                for v in p.iter_mut() {
+                    *v *= k;
+                }
             }
-            for v in p.iter_mut() {
-                *v *= k;
-            }
-        }
-    });
+        });
+    }
 }
 
 /// Long Shadow: an extruded, optionally fading shadow behind the layer's alpha. The per-pixel
 /// step distance to the shape along the shadow direction is found by doubling (min-plus).
 pub fn long_shadow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let ang = (fv(e, "angle", cx) as f64).to_radians();
-    // A shadow longer than the picture's diagonal looks the same as one that long, and an
-    // infinite length kept the doubling loop below from ever ending.
-    let len = fv(e, "length", cx) * cx.px_scale;
-    if len.is_nan() || len < 0.5 {
-        return;
+    // Mod: parameters shared with the GPU effect op (`gpufx::FxOp::LongShadow`)
+    if let Some(ls) = LongShadow::from_effect(e, cx, img.w, img.h) {
+        ls.apply(img);
     }
-    // the fade still runs over the requested `len`; only the passes and the cutoff stop at the extent
-    let reach = len.min((img.w + img.h) as f32);
-    let col = lin(cv(e, "color", cx));
-    let op = fv(e, "opacity", cx) / 100.0;
-    let fade = bv(e, "fade");
-    let only = bv(e, "only");
-    let (dx, dy) = (ang.sin() as f32, -ang.cos() as f32);
-    let (w, h) = (img.w, img.h);
-    let inf = f32::INFINITY;
-    let mut d: Vec<f32> = img.px.par_chunks(4).map(|p| if p[3] > 0.5 { 0.0 } else { inf }).collect();
-    let mut s = 1.0f32;
-    while s <= reach * 2.0 {
-        let prev = d.clone();
-        d.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-            for (x, v) in row.iter_mut().enumerate() {
-                let (sx, sy) = ((x as f32 - dx * s).round(), (y as f32 - dy * s).round());
-                if sx >= 0.0 && sy >= 0.0 && (sx as usize) < w && (sy as usize) < h {
-                    let q = prev[sy as usize * w + sx as usize] + s;
-                    if q < *v {
-                        *v = q;
+}
+
+/// Mod: Long Shadow's parameters (`len` and `reach` in working pixels, `d` the unit step).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LongShadow {
+    pub d: [f32; 2],
+    pub len: f32,
+    pub reach: f32,
+    pub color: [f32; 3],
+    pub opacity: f32,
+    pub fade: bool,
+    pub only: bool,
+}
+
+/// Mod: the Gaussian sigma that softens Long Shadow's edge.
+pub const LONG_SHADOW_SOFTEN: f32 = 0.6;
+
+impl LongShadow {
+    /// None when the shadow is under half a pixel long.
+    pub(crate) fn from_effect(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Option<LongShadow> {
+        let ang = (fv(e, "angle", cx) as f64).to_radians();
+        // A shadow longer than the picture's diagonal looks the same as one that long, and an
+        // infinite length kept the doubling loop below from ever ending.
+        let len = fv(e, "length", cx) * cx.px_scale;
+        if len.is_nan() || len < 0.5 {
+            return None;
+        }
+        Some(LongShadow {
+            d: [ang.sin() as f32, -ang.cos() as f32],
+            len,
+            // the fade still runs over the requested `len`; only the passes and the cutoff stop at the extent
+            reach: len.min((w + h) as f32),
+            color: lin(cv(e, "color", cx)),
+            opacity: fv(e, "opacity", cx) / 100.0,
+            fade: bv(e, "fade"),
+            only: bv(e, "only"),
+        })
+    }
+
+    /// The doubling passes' step lengths.
+    pub fn steps(&self) -> Vec<f32> {
+        let mut out = Vec::new();
+        let mut s = 1.0f32;
+        while s <= self.reach * 2.0 {
+            out.push(s);
+            s *= 2.0;
+        }
+        out
+    }
+
+    pub(crate) fn apply(&self, img: &mut Image) {
+        let LongShadow { d: [dx, dy], len, reach, color: col, opacity: op, fade, only } = *self;
+        let (w, h) = (img.w, img.h);
+        let inf = f32::INFINITY;
+        let mut d: Vec<f32> = img.px.par_chunks(4).map(|p| if p[3] > 0.5 { 0.0 } else { inf }).collect();
+        for s in self.steps() {
+            let prev = d.clone();
+            d.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+                for (x, v) in row.iter_mut().enumerate() {
+                    let (sx, sy) = ((x as f32 - dx * s).round(), (y as f32 - dy * s).round());
+                    if sx >= 0.0 && sy >= 0.0 && (sx as usize) < w && (sy as usize) < h {
+                        let q = prev[sy as usize * w + sx as usize] + s;
+                        if q < *v {
+                            *v = q;
+                        }
                     }
                 }
-            }
-        });
-        s *= 2.0;
-    }
-    let mut sh: Vec<f32> = d.par_iter().map(|&v| if v <= reach { (if fade { 1.0 - v / len } else { 1.0 }) * op } else { 0.0 }).collect();
-    sh = blur_plane(&sh, w, h, 0.6);
-    img.px.par_chunks_mut(4).zip(sh.par_iter()).for_each(|(p, &a)| {
-        let mut o = [col[0] * a, col[1] * a, col[2] * a, a];
-        if !only {
-            over(&mut o, [p[0], p[1], p[2], p[3]]);
+            });
         }
-        p.copy_from_slice(&o);
-    });
+        let mut sh: Vec<f32> = d.par_iter().map(|&v| if v <= reach { (if fade { 1.0 - v / len } else { 1.0 }) * op } else { 0.0 }).collect();
+        sh = blur_plane(&sh, w, h, LONG_SHADOW_SOFTEN);
+        img.px.par_chunks_mut(4).zip(sh.par_iter()).for_each(|(p, &a)| {
+            let mut o = [col[0] * a, col[1] * a, col[2] * a, a];
+            if !only {
+                over(&mut o, [p[0], p[1], p[2], p[3]]);
+            }
+            p.copy_from_slice(&o);
+        });
+    }
 }
 
 /// 1-D squared Euclidean distance transform: lower envelope of parabolas (Felzenszwalb &
@@ -311,73 +439,122 @@ pub fn stroke(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 
 /// Gradient (26.2): linear / radial / reflected / diamond ramp with midpoint and scatter.
 pub fn gradient(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let s = pv(e, "start", cx, img);
-    let en = pv(e, "end", cx, img);
-    let sc = cv(e, "start_color", cx);
-    let ec = cv(e, "end_color", cx);
-    let shape = chv(e, "shape");
-    let scatter = fv(e, "scatter", cx) / 100.0;
-    let mid = (fv(e, "midpoint", cx) / 100.0).clamp(0.01, 0.99);
-    let gamma = (0.5f32).ln() / mid.ln();
-    let blend = fv(e, "blend", cx) / 100.0;
-    let (vx, vy) = ((en.x - s.x) as f32, (en.y - s.y) as f32);
-    let l2 = (vx * vx + vy * vy).max(1e-6);
-    let l = l2.sqrt();
-    generate(img, |x, y, p| {
-        let (dx, dy) = (x - s.x as f32, y - s.y as f32);
-        let along = (dx * vx + dy * vy) / l2;
-        let across = (-dx * vy + dy * vx) / l2;
-        let mut t = match shape {
-            1 => (dx * dx + dy * dy).sqrt() / l,
-            2 => along.abs(),
-            3 => along.abs() + across.abs(),
-            _ => along,
-        };
-        if scatter > 0.0 {
-            t += (hash01(x as i64, y as i64, 0, 13) - 0.5) * scatter * 0.1;
+    // Mod: parameters shared with the GPU effect op (`gpufx::FxOp::Gradient`)
+    Gradient::from_effect(e, cx, img.w, img.h).apply(img);
+}
+
+/// Mod: Gradient's parameters, in working pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gradient {
+    pub start: [f32; 2],
+    /// Start → end.
+    pub v: [f32; 2],
+    pub shape: u32,
+    pub scatter: f32,
+    pub gamma: f32,
+    pub blend: f32,
+    pub start_color: [f32; 4],
+    pub end_color: [f32; 4],
+}
+
+impl Gradient {
+    pub(crate) fn from_effect(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Gradient {
+        let s = super::pv_wh(e, "start", cx, w, h);
+        let en = super::pv_wh(e, "end", cx, w, h);
+        let mid = (fv(e, "midpoint", cx) / 100.0).clamp(0.01, 0.99);
+        Gradient {
+            start: [s.x as f32, s.y as f32],
+            v: [(en.x - s.x) as f32, (en.y - s.y) as f32],
+            shape: chv(e, "shape"),
+            scatter: fv(e, "scatter", cx) / 100.0,
+            gamma: (0.5f32).ln() / mid.ln(),
+            blend: fv(e, "blend", cx) / 100.0,
+            start_color: cv(e, "start_color", cx),
+            end_color: cv(e, "end_color", cx),
         }
-        let t = t.clamp(0.0, 1.0).powf(gamma);
-        let c = dec(lerp3([sc[0], sc[1], sc[2]], [ec[0], ec[1], ec[2]], t));
-        let a = sc[3] + (ec[3] - sc[3]) * t;
-        let g = [c[0] * a, c[1] * a, c[2] * a, a];
-        [0, 1, 2, 3].map(|k| g[k] + (p[k] - g[k]) * blend)
-    });
+    }
+
+    pub(crate) fn apply(&self, img: &mut Image) {
+        let Gradient { start: s, v: [vx, vy], shape, scatter, gamma, blend, start_color: sc, end_color: ec } = *self;
+        let l2 = (vx * vx + vy * vy).max(1e-6);
+        let l = l2.sqrt();
+        generate(img, |x, y, p| {
+            let (dx, dy) = (x - s[0], y - s[1]);
+            let along = (dx * vx + dy * vy) / l2;
+            let across = (-dx * vy + dy * vx) / l2;
+            let mut t = match shape {
+                1 => (dx * dx + dy * dy).sqrt() / l,
+                2 => along.abs(),
+                3 => along.abs() + across.abs(),
+                _ => along,
+            };
+            if scatter > 0.0 {
+                t += (hash01(x as i64, y as i64, 0, 13) - 0.5) * scatter * 0.1;
+            }
+            let t = t.clamp(0.0, 1.0).powf(gamma);
+            let c = dec(lerp3([sc[0], sc[1], sc[2]], [ec[0], ec[1], ec[2]], t));
+            let a = sc[3] + (ec[3] - sc[3]) * t;
+            let g = [c[0] * a, c[1] * a, c[2] * a, a];
+            [0, 1, 2, 3].map(|k| g[k] + (p[k] - g[k]) * blend)
+        });
+    }
 }
 
 /// Block Dissolve (Legacy): random blocks disappear as Transition Completion rises.
 pub fn block_dissolve(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let c = fv(e, "completion", cx) / 100.0;
-    if c <= 0.0 {
-        return;
+    // Mod: parameters shared with the GPU effect op (`gpufx::FxOp::BlockDissolve`)
+    BlockDissolve::from_effect(e, cx).apply(img);
+}
+
+/// Mod: Block Dissolve's parameters (block size in working pixels).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlockDissolve {
+    pub completion: f32,
+    pub block: [f32; 2],
+    pub feather: f32,
+    pub soft: bool,
+}
+
+impl BlockDissolve {
+    pub(crate) fn from_effect(e: &EffectInstance, cx: &FxCtx) -> BlockDissolve {
+        BlockDissolve {
+            completion: fv(e, "completion", cx) / 100.0,
+            block: [(fv(e, "block_w", cx) * cx.px_scale).max(1.0), (fv(e, "block_h", cx) * cx.px_scale).max(1.0)],
+            feather: fv(e, "feather", cx) / 100.0 * 0.5,
+            soft: bv(e, "soft"),
+        }
     }
-    let bw = (fv(e, "block_w", cx) * cx.px_scale).max(1.0);
-    let bh = (fv(e, "block_h", cx) * cx.px_scale).max(1.0);
-    let fe = fv(e, "feather", cx) / 100.0 * 0.5;
-    let soft = bv(e, "soft");
-    let w = img.w;
-    img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
-        for x in 0..w {
-            let r = hash01((x as f32 / bw) as i64, (y as f32 / bh) as i64, 0, 41);
-            let a = if soft && fe > 0.0 {
-                smoothstep(c - fe, c + fe, r)
-            } else if r >= c {
-                1.0
-            } else {
-                0.0
-            };
-            if c >= 1.0 || a < 1.0 {
-                let a = if c >= 1.0 { 0.0 } else { a };
-                for v in &mut row[x * 4..x * 4 + 4] {
-                    *v *= a;
+
+    pub(crate) fn apply(&self, img: &mut Image) {
+        let BlockDissolve { completion: c, block: [bw, bh], feather: fe, soft } = *self;
+        if c <= 0.0 {
+            return;
+        }
+        let w = img.w;
+        img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+            for x in 0..w {
+                let r = hash01((x as f32 / bw) as i64, (y as f32 / bh) as i64, 0, 41);
+                let a = if soft && fe > 0.0 {
+                    smoothstep(c - fe, c + fe, r)
+                } else if r >= c {
+                    1.0
+                } else {
+                    0.0
+                };
+                if c >= 1.0 || a < 1.0 {
+                    let a = if c >= 1.0 { 0.0 } else { a };
+                    for v in &mut row[x * 4..x * 4 + 4] {
+                        *v *= a;
+                    }
                 }
             }
-        }
-    });
+        });
+    }
 }
 
 /// Alpha from a wipe source g (0..1): pixels whose g is below the completion vanish first.
 #[inline]
-fn wipe_alpha(g: f32, c: f32, soft: f32) -> f32 {
+pub(crate) fn wipe_alpha(g: f32, c: f32, soft: f32) -> f32 {
     if soft <= 1e-4 {
         return if c <= 0.0 || g >= c { 1.0 } else { 0.0 };
     }
@@ -428,28 +605,49 @@ pub fn gradient_wipe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 
 /// Linear Wipe (Legacy): a straight edge sweeps across at Wipe Angle.
 pub fn linear_wipe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let c = fv(e, "completion", cx) / 100.0;
-    if c <= 0.0 {
-        return;
+    // Mod: parameters shared with the GPU effect op (`gpufx::FxOp::LinearWipe`)
+    LinearWipe::from_effect(e, cx, img.w, img.h).apply(img);
+}
+
+/// Mod: Linear Wipe (Legacy)'s parameters: the wipe direction, the frame's extent along it
+/// (`lo`, `ext`) and the feather as a share of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinearWipe {
+    pub completion: f32,
+    pub d: [f32; 2],
+    pub lo: f32,
+    pub ext: f32,
+    pub soft: f32,
+}
+
+impl LinearWipe {
+    pub(crate) fn from_effect(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> LinearWipe {
+        let ang = fv(e, "angle", cx).to_radians();
+        let (dx, dy) = (ang.sin(), -ang.cos());
+        let (w, h) = (w as f32, h as f32);
+        // extent of the frame along the wipe direction
+        let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].map(|(x, y)| x * dx + y * dy);
+        let (lo, hi) = (corners.iter().copied().fold(f32::INFINITY, f32::min), corners.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+        let ext = (hi - lo).max(1.0);
+        LinearWipe { completion: fv(e, "completion", cx) / 100.0, d: [dx, dy], lo, ext, soft: fv(e, "feather", cx) * cx.px_scale / ext }
     }
-    let ang = fv(e, "angle", cx).to_radians();
-    let (dx, dy) = (ang.sin(), -ang.cos());
-    let (w, h) = (img.w as f32, img.h as f32);
-    // extent of the frame along the wipe direction
-    let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].map(|(x, y)| x * dx + y * dy);
-    let (lo, hi) = (corners.iter().copied().fold(f32::INFINITY, f32::min), corners.iter().copied().fold(f32::NEG_INFINITY, f32::max));
-    let ext = (hi - lo).max(1.0);
-    let soft = fv(e, "feather", cx) * cx.px_scale / ext;
-    let wi = img.w;
-    img.px.par_chunks_mut(wi * 4).enumerate().for_each(|(y, row)| {
-        for x in 0..wi {
-            let g = ((x as f32 + 0.5) * dx + (y as f32 + 0.5) * dy - lo) / ext;
-            let a = wipe_alpha(g, c, soft);
-            for v in &mut row[x * 4..x * 4 + 4] {
-                *v *= a;
-            }
+
+    pub(crate) fn apply(&self, img: &mut Image) {
+        let LinearWipe { completion: c, d: [dx, dy], lo, ext, soft } = *self;
+        if c <= 0.0 {
+            return;
         }
-    });
+        let wi = img.w;
+        img.px.par_chunks_mut(wi * 4).enumerate().for_each(|(y, row)| {
+            for x in 0..wi {
+                let g = ((x as f32 + 0.5) * dx + (y as f32 + 0.5) * dy - lo) / ext;
+                let a = wipe_alpha(g, c, soft);
+                for v in &mut row[x * 4..x * 4 + 4] {
+                    *v *= a;
+                }
+            }
+        });
+    }
 }
 
 struct Rng(u64);
@@ -587,122 +785,203 @@ pub fn lightning(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 
 /// Cell Pattern (obsolete): Worley (cellular) noise patterns.
 pub fn cell_pattern(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let pat = chv(e, "pattern");
-    let invert = bv(e, "invert");
-    let contrast = fv(e, "contrast", cx) / 100.0;
-    let overflow = chv(e, "overflow");
-    let disperse = fv(e, "disperse", cx).clamp(0.0, 1.5);
-    let size = (fv(e, "size", cx) * cx.px_scale).max(1.0);
-    let off = offv(e, "offset", cx);
-    let evo = if pat == 3 { 0.0 } else { fv(e, "evolution", cx).to_radians() };
-    let seed = fv(e, "seed", cx).max(0.0) as u64;
-    generate(img, |x, y, _| {
-        let (u, v) = ((x + off.x as f32) / size, (y + off.y as f32) / size);
-        let (ci, cj) = (u.floor() as i64, v.floor() as i64);
-        let (mut f1, mut f2, mut id) = (f32::INFINITY, f32::INFINITY, 0.0f32);
-        for dj in -1..=1 {
-            for di in -1..=1 {
-                let (gi, gj) = (ci + di, cj + dj);
-                let ph = hash01(gi, gj, 9, seed) * std::f32::consts::TAU;
-                let jx = 0.5 + (hash01(gi, gj, 0, seed) - 0.5) * disperse + (evo + ph).cos() * 0.15 * disperse;
-                let jy = 0.5 + (hash01(gi, gj, 1, seed) - 0.5) * disperse + (evo + ph).sin() * 0.15 * disperse;
-                let d = ((gi as f32 + jx - u).powi(2) + (gj as f32 + jy - v).powi(2)).sqrt();
-                if d < f1 {
-                    f2 = f1;
-                    f1 = d;
-                    id = hash01(gi, gj, 2, seed);
-                } else if d < f2 {
-                    f2 = d;
+    // Mod: parameters shared with the GPU effect op (`gpufx::FxOp::CellPattern`)
+    CellPattern::from_effect(e, cx).apply(img);
+}
+
+/// Mod: Cell Pattern's parameters, in working pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CellPattern {
+    pub pat: u32,
+    pub invert: bool,
+    pub contrast: f32,
+    pub overflow: u32,
+    pub disperse: f32,
+    pub size: f32,
+    pub off: [f32; 2],
+    pub evo: f32,
+    pub seed: u64,
+}
+
+impl CellPattern {
+    pub(crate) fn from_effect(e: &EffectInstance, cx: &FxCtx) -> CellPattern {
+        let pat = chv(e, "pattern");
+        let off = offv(e, "offset", cx);
+        CellPattern {
+            pat,
+            invert: bv(e, "invert"),
+            contrast: fv(e, "contrast", cx) / 100.0,
+            overflow: chv(e, "overflow"),
+            disperse: fv(e, "disperse", cx).clamp(0.0, 1.5),
+            size: (fv(e, "size", cx) * cx.px_scale).max(1.0),
+            off: [off.x as f32, off.y as f32],
+            evo: if pat == 3 { 0.0 } else { fv(e, "evolution", cx).to_radians() },
+            seed: fv(e, "seed", cx).max(0.0) as u64,
+        }
+    }
+
+    pub(crate) fn apply(&self, img: &mut Image) {
+        let CellPattern { pat, invert, contrast, overflow, disperse, size, off, evo, seed } = *self;
+        generate(img, |x, y, _| {
+            let (u, v) = ((x + off[0]) / size, (y + off[1]) / size);
+            let (ci, cj) = (u.floor() as i64, v.floor() as i64);
+            let (mut f1, mut f2, mut id) = (f32::INFINITY, f32::INFINITY, 0.0f32);
+            for dj in -1..=1 {
+                for di in -1..=1 {
+                    let (gi, gj) = (ci + di, cj + dj);
+                    let ph = hash01(gi, gj, 9, seed) * std::f32::consts::TAU;
+                    let jx = 0.5 + (hash01(gi, gj, 0, seed) - 0.5) * disperse + (evo + ph).cos() * 0.15 * disperse;
+                    let jy = 0.5 + (hash01(gi, gj, 1, seed) - 0.5) * disperse + (evo + ph).sin() * 0.15 * disperse;
+                    let d = ((gi as f32 + jx - u).powi(2) + (gj as f32 + jy - v).powi(2)).sqrt();
+                    if d < f1 {
+                        f2 = f1;
+                        f1 = d;
+                        id = hash01(gi, gj, 2, seed);
+                    } else if d < f2 {
+                        f2 = d;
+                    }
                 }
             }
-        }
-        let mut val = match pat {
-            0 => (1.0 - f1 * 1.4).max(0.0),
-            1 => (f2 - f1) * 2.0,
-            2 | 3 => id,
-            4 => id * smoothstep(0.0, 0.12, f2 - f1),
-            5 => (f2 - f1) / (f2 + f1).max(1e-4) * 2.0,
-            6 => ((f2 - f1) * 2.0 + id) * 0.5,
-            _ => 1.0 - smoothstep(0.0, 0.12, (f1 - 0.35).abs()),
-        };
-        val = (val - 0.5) * contrast + 0.5;
-        val = match overflow {
-            1 => 1.0 / (1.0 + (-(val - 0.5) * 4.0).exp()),
-            2 => {
-                let m = val.rem_euclid(2.0);
-                if m > 1.0 { 2.0 - m } else { m }
+            let mut val = match pat {
+                0 => (1.0 - f1 * 1.4).max(0.0),
+                1 => (f2 - f1) * 2.0,
+                2 | 3 => id,
+                4 => id * smoothstep(0.0, 0.12, f2 - f1),
+                5 => (f2 - f1) / (f2 + f1).max(1e-4) * 2.0,
+                6 => ((f2 - f1) * 2.0 + id) * 0.5,
+                _ => 1.0 - smoothstep(0.0, 0.12, (f1 - 0.35).abs()),
+            };
+            val = (val - 0.5) * contrast + 0.5;
+            val = match overflow {
+                1 => 1.0 / (1.0 + (-(val - 0.5) * 4.0).exp()),
+                2 => {
+                    let m = val.rem_euclid(2.0);
+                    if m > 1.0 { 2.0 - m } else { m }
+                }
+                _ => val.clamp(0.0, 1.0),
+            };
+            if invert {
+                val = 1.0 - val;
             }
-            _ => val.clamp(0.0, 1.0),
-        };
-        if invert {
-            val = 1.0 - val;
-        }
-        let g = filmcraft_color::srgb_to_linear(val);
-        [g, g, g, 1.0]
-    });
+            let g = filmcraft_color::srgb_to_linear(val);
+            [g, g, g, 1.0]
+        });
+    }
 }
 
 /// Checkerboard (obsolete): a checkerboard of Color and transparency.
 pub fn checkerboard(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let a = pv(e, "anchor", cx, img);
-    let cw = (fv(e, "width", cx) * cx.px_scale).max(1.0);
-    let ch = if bv(e, "square") { cw } else { (fv(e, "height", cx) * cx.px_scale).max(1.0) };
-    let fe = fv(e, "feather", cx) * cx.px_scale;
-    let col = lin(cv(e, "color", cx));
-    let op = fv(e, "opacity", cx) / 100.0;
-    let mode = chv(e, "mode");
-    generate(img, |x, y, p| {
-        let (u, v) = ((x - a.x as f32) / cw, (y - a.y as f32) / ch);
-        let par = ((u.floor() as i64 + v.floor() as i64).rem_euclid(2)) as f32;
-        let edge = {
-            let du = (u - u.round()).abs() * cw;
-            let dv = (v - v.round()).abs() * ch;
-            if fe > 0.0 { smoothstep(0.0, fe, du.min(dv)) } else { 1.0 }
-        };
-        let k = par * edge * op;
-        match mode {
-            0 => [col[0] * k, col[1] * k, col[2] * k, k],
-            1 => {
-                let mut q = p;
-                over(&mut q, [col[0] * k, col[1] * k, col[2] * k, k]);
-                q
-            }
-            m => {
-                let base = Image::unpremul(p);
-                let bm = [0u32, 0, 1, 3, 2, 4][m.min(5) as usize];
-                let o = lerp3(base, blend_simple(bm, base, col), k);
-                [o[0] * p[3], o[1] * p[3], o[2] * p[3], p[3]]
-            }
+    // Mod: parameters shared with the GPU effect op (`gpufx::FxOp::Checkerboard`)
+    Checkerboard::from_effect(e, cx, img.w, img.h).apply(img);
+}
+
+/// Mod: Checkerboard's parameters, in working pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Checkerboard {
+    pub anchor: [f32; 2],
+    pub cell: [f32; 2],
+    pub feather: f32,
+    pub color: [f32; 3],
+    pub opacity: f32,
+    pub mode: u32,
+}
+
+impl Checkerboard {
+    pub(crate) fn from_effect(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Checkerboard {
+        let a = super::pv_wh(e, "anchor", cx, w, h);
+        let cw = (fv(e, "width", cx) * cx.px_scale).max(1.0);
+        let ch = if bv(e, "square") { cw } else { (fv(e, "height", cx) * cx.px_scale).max(1.0) };
+        Checkerboard {
+            anchor: [a.x as f32, a.y as f32],
+            cell: [cw, ch],
+            feather: fv(e, "feather", cx) * cx.px_scale,
+            color: lin(cv(e, "color", cx)),
+            opacity: fv(e, "opacity", cx) / 100.0,
+            mode: chv(e, "mode"),
         }
-    });
+    }
+
+    pub(crate) fn apply(&self, img: &mut Image) {
+        let Checkerboard { anchor: a, cell: [cw, ch], feather: fe, color: col, opacity: op, mode } = *self;
+        generate(img, |x, y, p| {
+            let (u, v) = ((x - a[0]) / cw, (y - a[1]) / ch);
+            let par = ((u.floor() as i64 + v.floor() as i64).rem_euclid(2)) as f32;
+            let edge = {
+                let du = (u - u.round()).abs() * cw;
+                let dv = (v - v.round()).abs() * ch;
+                if fe > 0.0 { smoothstep(0.0, fe, du.min(dv)) } else { 1.0 }
+            };
+            let k = par * edge * op;
+            match mode {
+                0 => [col[0] * k, col[1] * k, col[2] * k, k],
+                1 => {
+                    let mut q = p;
+                    over(&mut q, [col[0] * k, col[1] * k, col[2] * k, k]);
+                    q
+                }
+                m => {
+                    let base = Image::unpremul(p);
+                    let bm = [0u32, 0, 1, 3, 2, 4][m.min(5) as usize];
+                    let o = lerp3(base, blend_simple(bm, base, col), k);
+                    [o[0] * p[3], o[1] * p[3], o[2] * p[3], p[3]]
+                }
+            }
+        });
+    }
 }
 
 /// Ellipse (obsolete): an anti-aliased elliptical ring, Inside Color at its core.
 pub fn ellipse(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let c = pv(e, "center", cx, img);
-    let (rx, ry) = ((fv(e, "width", cx) * cx.px_scale / 2.0).max(0.5), (fv(e, "height", cx) * cx.px_scale / 2.0).max(0.5));
-    let th = (fv(e, "thickness", cx) * cx.px_scale).max(0.5);
-    let soft = fv(e, "softness", cx) / 100.0;
-    let inc = lin(cv(e, "inside", cx));
-    let outc = lin(cv(e, "outside", cx));
-    let comp = bv(e, "composite");
-    let rmin = rx.min(ry);
-    generate(img, |x, y, p| {
-        let (dx, dy) = ((x - c.x as f32) / rx, (y - c.y as f32) / ry);
-        let d = ((dx * dx + dy * dy).sqrt() - 1.0).abs() * rmin;
-        let half = th / 2.0;
-        let a = 1.0 - smoothstep(half * (1.0 - soft) - 0.5, half + 0.5, d);
-        let inner = 1.0 - smoothstep(0.0, half, d);
-        let col = lerp3(outc, inc, inner);
-        let s = [col[0] * a, col[1] * a, col[2] * a, a];
-        if comp {
-            let mut q = p;
-            over(&mut q, s);
-            q
-        } else {
-            s
+    // Mod: parameters shared with the GPU effect op (`gpufx::FxOp::Ellipse`)
+    Ellipse::from_effect(e, cx, img.w, img.h).apply(img);
+}
+
+/// Mod: Ellipse's parameters, in working pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ellipse {
+    pub center: [f32; 2],
+    pub radii: [f32; 2],
+    pub thickness: f32,
+    pub soft: f32,
+    pub inside: [f32; 3],
+    pub outside: [f32; 3],
+    pub composite: bool,
+}
+
+impl Ellipse {
+    pub(crate) fn from_effect(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Ellipse {
+        let c = super::pv_wh(e, "center", cx, w, h);
+        Ellipse {
+            center: [c.x as f32, c.y as f32],
+            radii: [(fv(e, "width", cx) * cx.px_scale / 2.0).max(0.5), (fv(e, "height", cx) * cx.px_scale / 2.0).max(0.5)],
+            thickness: (fv(e, "thickness", cx) * cx.px_scale).max(0.5),
+            soft: fv(e, "softness", cx) / 100.0,
+            inside: lin(cv(e, "inside", cx)),
+            outside: lin(cv(e, "outside", cx)),
+            composite: bv(e, "composite"),
         }
-    });
+    }
+
+    pub(crate) fn apply(&self, img: &mut Image) {
+        let Ellipse { center: c, radii: [rx, ry], thickness: th, soft, inside: inc, outside: outc, composite: comp } = *self;
+        let rmin = rx.min(ry);
+        generate(img, |x, y, p| {
+            let (dx, dy) = ((x - c[0]) / rx, (y - c[1]) / ry);
+            let d = ((dx * dx + dy * dy).sqrt() - 1.0).abs() * rmin;
+            let half = th / 2.0;
+            let a = 1.0 - smoothstep(half * (1.0 - soft) - 0.5, half + 0.5, d);
+            let inner = 1.0 - smoothstep(0.0, half, d);
+            let col = lerp3(outc, inc, inner);
+            let s = [col[0] * a, col[1] * a, col[2] * a, a];
+            if comp {
+                let mut q = p;
+                over(&mut q, s);
+                q
+            } else {
+                s
+            }
+        });
+    }
 }
 
 /// Paint Bucket (obsolete): flood fill from Fill Point within Tolerance.

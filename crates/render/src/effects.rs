@@ -66,11 +66,13 @@ pub(crate) fn color(e: &EffectInstance, id: &str, cx: &FxCtx) -> [f32; 4] {
 }
 /// A point param in working-image pixels; NaN components default to the image centre.
 pub(crate) fn point(e: &EffectInstance, id: &str, cx: &FxCtx, img: &Image) -> Vec2 {
+    point_wh(e, id, cx, img.w, img.h)
+}
+
+/// [`point`] for a `w`×`h` image (Mod: the GPU effect ops have the size, not the image).
+pub(crate) fn point_wh(e: &EffectInstance, id: &str, cx: &FxCtx, w: usize, h: usize) -> Vec2 {
     let v = e.param(id).map(|p| p.vec2_at(cx.t)).unwrap_or(Vec2::new(f64::NAN, f64::NAN));
-    Vec2::new(
-        if v.x.is_nan() { img.w as f64 / 2.0 } else { v.x * cx.px_scale as f64 },
-        if v.y.is_nan() { img.h as f64 / 2.0 } else { v.y * cx.px_scale as f64 },
-    )
+    Vec2::new(if v.x.is_nan() { w as f64 / 2.0 } else { v.x * cx.px_scale as f64 }, if v.y.is_nan() { h as f64 / 2.0 } else { v.y * cx.px_scale as f64 })
 }
 
 #[inline]
@@ -235,47 +237,11 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                 img.map_rgb(|o, _, _| [lc[0] + (o[0] - lc[0]) * blend, lc[1] + (o[1] - lc[1]) * blend, lc[2] + (o[2] - lc[2]) * blend]);
             }
         }
-        "twirl" => {
-            let c = point(e, "center", cx, img);
-            let ang = (f(e, "angle", cx) as f64).to_radians();
-            let rad = f(e, "radius", cx) as f64 / 100.0 * (img.w.min(img.h) as f64);
-            warp(img, |x, y| {
-                let (dx, dy) = (x - c.x, y - c.y);
-                let d = (dx * dx + dy * dy).sqrt();
-                if d >= rad {
-                    return (x, y);
-                }
-                let k = 1.0 - d / rad;
-                let a = ang * k * k;
-                let (s, co) = a.sin_cos();
-                (c.x + dx * co - dy * s, c.y + dx * s + dy * co)
-            });
-        }
-        "wave_warp" => {
-            let hgt = f(e, "height", cx) as f64 * cx.px_scale as f64;
-            let wid = (f(e, "width", cx) as f64 * cx.px_scale as f64).max(1.0);
-            let dir = (f(e, "direction", cx) as f64).to_radians();
-            let phase = cx.seconds * f(e, "speed", cx) as f64 * std::f64::consts::TAU;
-            let (ux, uy) = (dir.sin(), -dir.cos());
-            warp(img, |x, y| {
-                let along = x * ux + y * uy;
-                let off = hgt * (along / wid * std::f64::consts::TAU - phase).sin();
-                (x - uy * off, y + ux * off)
-            });
-        }
-        "lens_distortion" => {
-            let k = f(e, "curvature", cx) as f64 / 100.0;
-            let (cxp, cyp) = (
-                img.w as f64 / 2.0 + f(e, "h_decentering", cx) as f64 / 100.0 * img.w as f64 / 2.0,
-                img.h as f64 / 2.0 + f(e, "v_decentering", cx) as f64 / 100.0 * img.h as f64 / 2.0,
-            );
-            let norm = (img.w as f64 / 2.0).hypot(img.h as f64 / 2.0);
-            warp(img, |x, y| {
-                let (dx, dy) = ((x - cxp) / norm, (y - cyp) / norm);
-                let r2 = dx * dx + dy * dy;
-                let s = 1.0 - k * r2;
-                (cxp + dx * s * norm, cyp + dy * s * norm)
-            });
+        // Mod: the mapping is shared with the GPU effect op (`gpufx::WarpMap`)
+        "twirl" | "wave_warp" | "lens_distortion" => {
+            if let Some(m) = crate::gpufx::WarpMap::from_effect(e, cx, img.w, img.h) {
+                warp(img, |x, y| m.map(x, y));
+            }
         }
         "basic_3d" => {
             let sw = (f(e, "swivel", cx) as f64).to_radians();

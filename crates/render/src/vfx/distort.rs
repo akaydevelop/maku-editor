@@ -61,84 +61,125 @@ pub fn corner_pin(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 
 /// Magnify (and Magnify (Legacy)): a circular or square loupe.
 pub fn magnify(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let c = pv(e, "center", cx, img);
-    let m = (fv(e, "magnification", cx) / 100.0).max(0.01) as f64;
-    let r = fv(e, "size", cx) * cx.px_scale;
-    let fe = fv(e, "feather", cx) * cx.px_scale;
-    let op = fv(e, "opacity", cx) / 100.0;
-    let square = chv(e, "shape") == 1;
-    let mode = chv(e, "mode");
-    let src = img.clone();
-    let w = img.w;
-    img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
-        for x in 0..w {
-            let (dx, dy) = (x as f64 + 0.5 - c.x, y as f64 + 0.5 - c.y);
-            let d = if square { dx.abs().max(dy.abs()) } else { dx.hypot(dy) } as f32;
-            let k = if fe > 0.0 { ((r - d) / fe).clamp(0.0, 1.0) } else { (r - d + 0.5).clamp(0.0, 1.0) } * op;
-            if k <= 0.0 {
-                continue;
-            }
-            let s = src.sample_bilinear((c.x + dx / m) as f32, (c.y + dy / m) as f32);
-            let p = &mut row[x * 4..x * 4 + 4];
-            let base = Image::unpremul([p[0], p[1], p[2], p[3]]);
-            let sc = Image::unpremul(s);
-            let mixed = blend_simple(mode, base, sc);
-            let a = s[3];
-            let out = [mixed[0] * a, mixed[1] * a, mixed[2] * a, a];
-            for i in 0..4 {
-                p[i] += (out[i] - p[i]) * k;
-            }
+    // Mod: parameters shared with the GPU effect op (`gpufx::FxOp::Magnify`)
+    Magnify::from_effect(e, cx, img.w, img.h).apply(img);
+}
+
+/// Mod: Magnify's parameters, in working pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Magnify {
+    pub c: [f64; 2],
+    pub m: f64,
+    pub r: f32,
+    pub feather: f32,
+    pub opacity: f32,
+    pub square: bool,
+    pub mode: u32,
+}
+
+impl Magnify {
+    pub(crate) fn from_effect(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Magnify {
+        let c = super::pv_wh(e, "center", cx, w, h);
+        Magnify {
+            c: [c.x, c.y],
+            m: (fv(e, "magnification", cx) / 100.0).max(0.01) as f64,
+            r: fv(e, "size", cx) * cx.px_scale,
+            feather: fv(e, "feather", cx) * cx.px_scale,
+            opacity: fv(e, "opacity", cx) / 100.0,
+            square: chv(e, "shape") == 1,
+            mode: chv(e, "mode"),
         }
-    });
+    }
+
+    pub(crate) fn apply(&self, img: &mut Image) {
+        let Magnify { c, m, r, feather: fe, opacity: op, square, mode } = *self;
+        let src = img.clone();
+        let w = img.w;
+        img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+            for x in 0..w {
+                let (dx, dy) = (x as f64 + 0.5 - c[0], y as f64 + 0.5 - c[1]);
+                let d = if square { dx.abs().max(dy.abs()) } else { dx.hypot(dy) } as f32;
+                let k = if fe > 0.0 { ((r - d) / fe).clamp(0.0, 1.0) } else { (r - d + 0.5).clamp(0.0, 1.0) } * op;
+                if k <= 0.0 {
+                    continue;
+                }
+                let s = src.sample_bilinear((c[0] + dx / m) as f32, (c[1] + dy / m) as f32);
+                let p = &mut row[x * 4..x * 4 + 4];
+                let base = Image::unpremul([p[0], p[1], p[2], p[3]]);
+                let sc = Image::unpremul(s);
+                let mixed = blend_simple(mode, base, sc);
+                let a = s[3];
+                let out = [mixed[0] * a, mixed[1] * a, mixed[2] * a, a];
+                for i in 0..4 {
+                    p[i] += (out[i] - p[i]) * k;
+                }
+            }
+        });
+    }
 }
 
 /// Spherize: wraps the layer around a sphere of the given radius (centre magnified 2×).
 pub fn spherize(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let r = (fv(e, "radius", cx) * cx.px_scale) as f64;
-    if r < 0.5 {
-        return;
+    // Mod: the mapping is shared with the GPU effect op (`gpufx::WarpMap`)
+    if let Some(m) = crate::gpufx::WarpMap::from_effect(e, cx, img.w, img.h) {
+        crate::effects::warp(img, |x, y| m.map(x, y));
     }
-    let c = pv(e, "center", cx, img);
-    warp(img, |x, y| {
-        let (dx, dy) = (x - c.x, y - c.y);
-        let d = dx.hypot(dy);
-        if d >= r || d < 1e-9 {
-            return (x, y);
-        }
-        let n = d / r;
-        let k = 1.0 - 0.5 * (1.0 - n * n).sqrt();
-        (c.x + dx * k, c.y + dy * k)
-    });
 }
 
 /// Turbulent Displace: fractal-noise displacement (turbulent, bulge, twist, directional), with
 /// evolution, cycling and edge pinning.
 pub fn turbulent_displace(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let kind = chv(e, "displacement");
-    let amount = fv(e, "amount", cx) * cx.px_scale;
-    if amount.abs() < 1e-4 {
-        return;
+    // Mod: parameters shared with the GPU effect op (`gpufx::FxOp::Turbulent`)
+    if let Some(t) = Turbulent::from_effect(e, cx, img.w, img.h) {
+        warp(img, |x, y| t.map(x, y));
     }
-    let size = (fv(e, "size", cx) * cx.px_scale).max(0.5);
-    let off = pv(e, "offset", cx, img);
-    let (ox, oy) = (((off.x - img.w as f64 / 2.0) / size as f64) as f32, ((off.y - img.h as f64 / 2.0) / size as f64) as f32);
-    let mut cplx = fv(e, "complexity", cx).clamp(1.0, 10.0);
-    if (3..=5).contains(&kind) {
-        cplx = (cplx * 0.5).max(1.0);
+}
+
+/// Mod: Turbulent Displace's parameters, in working pixels (`o`: the offset in noise units,
+/// `ev`: the evolution's noise-space shift).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Turbulent {
+    pub kind: u32,
+    pub amount: f32,
+    pub size: f32,
+    pub o: [f32; 2],
+    pub cplx: f32,
+    pub seed: u64,
+    pub ev: [f32; 3],
+    pub pin: u32,
+    pub wh: [f32; 2],
+}
+
+impl Turbulent {
+    /// None when the amount leaves the image as it is.
+    pub(crate) fn from_effect(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Option<Turbulent> {
+        let kind = chv(e, "displacement");
+        let amount = fv(e, "amount", cx) * cx.px_scale;
+        if amount.abs() < 1e-4 {
+            return None;
+        }
+        let size = (fv(e, "size", cx) * cx.px_scale).max(0.5);
+        let off = super::pv_wh(e, "offset", cx, w, h);
+        let o = [((off.x - w as f64 / 2.0) / size as f64) as f32, ((off.y - h as f64 / 2.0) / size as f64) as f32];
+        let mut cplx = fv(e, "complexity", cx).clamp(1.0, 10.0);
+        if (3..=5).contains(&kind) {
+            cplx = (cplx * 0.5).max(1.0);
+        }
+        let evo = fv(e, "evolution", cx) / 360.0;
+        let ev = if bv(e, "cycle") {
+            let revs = fv(e, "cycle_revs", cx).max(1.0);
+            let th = (evo.rem_euclid(revs) / revs) * std::f32::consts::TAU;
+            [th.cos() * 0.8, th.sin() * 0.8, 0.0]
+        } else {
+            [0.0, 0.0, evo]
+        };
+        Some(Turbulent { kind, amount, size, o, cplx, seed: fv(e, "seed", cx).max(0.0) as u64, ev, pin: chv(e, "pinning"), wh: [w as f32, h as f32] })
     }
-    let seed = fv(e, "seed", cx).max(0.0) as u64;
-    let evo = fv(e, "evolution", cx) / 360.0;
-    let (ex, ey, ez) = if bv(e, "cycle") {
-        let revs = fv(e, "cycle_revs", cx).max(1.0);
-        let th = (evo.rem_euclid(revs) / revs) * std::f32::consts::TAU;
-        (th.cos() * 0.8, th.sin() * 0.8, 0.0)
-    } else {
-        (0.0, 0.0, evo)
-    };
-    let pin = chv(e, "pinning");
-    let (w, h) = (img.w as f32, img.h as f32);
-    let n = |x: f32, y: f32, ch: f32| fbm(x + ex + ch * 31.7, y + ey, ez + ch * 3.1, cplx, seed);
-    warp(img, |x, y| {
+
+    /// The source point output pixel centre `(x, y)` samples.
+    pub(crate) fn map(&self, x: f64, y: f64) -> (f64, f64) {
+        let Turbulent { kind, amount, size, o: [ox, oy], cplx, seed, ev: [ex, ey, ez], pin, wh: [w, h] } = *self;
+        let n = |x: f32, y: f32, ch: f32| fbm(x + ex + ch * 31.7, y + ey, ez + ch * 3.1, cplx, seed);
         let (u, v) = (x as f32 / size + ox, y as f32 / size + oy);
         let (dx, dy) = match kind {
             0 | 3 => (n(u, v, 0.0), n(u, v, 1.0)),
@@ -173,7 +214,7 @@ pub fn turbulent_displace(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             _ => (1.0, 1.0),
         };
         (x - (dx * amount * kx) as f64, y - (dy * amount * ky) as f64)
-    });
+    }
 }
 
 /// 3D Rotate: rotates the layer about its centre in 3-D (X, then Y, then Z) with perspective.
@@ -492,6 +533,12 @@ pub fn mosaic(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let bx = fv(e, "horizontal", cx).max(1.0) as usize;
     let by = fv(e, "vertical", cx).max(1.0) as usize;
     let soft = (fv(e, "softness", cx) / 100.0).clamp(0.0, 1.0);
+    mosaic_px(img, bx, by, soft);
+}
+
+/// Mosaic's pass with evaluated block counts and softness (0..1); also the CPU reference of the
+/// GPU op.
+pub(crate) fn mosaic_px(img: &mut Image, bx: usize, by: usize, soft: f32) {
     let (w, h) = (img.w, img.h);
     let bw = (w as f32 / bx as f32).max(1.0);
     let bh = (h as f32 / by as f32).max(1.0);

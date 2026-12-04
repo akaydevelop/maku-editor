@@ -41,6 +41,8 @@ function safeWrite(text) {
     onOutputGone(e);
   }
 }
+/** How often each panel console line was seen (see the console-message handler). */
+const repeats = new Map();
 const log = (...a) => {
   if (outputClosed) return;
   try {
@@ -342,16 +344,28 @@ function createPanelWindow(ext, { docked, hidden, slot }) {
       updateOriginTracker();
     }
   });
-  win.loadFile(ext.mainPath).catch((e) => log('load failed', ext.id, e.message));
+  const where = {};
+  if (ext.mainSearch) where.search = ext.mainSearch;
+  if (ext.mainHash) where.hash = ext.mainHash;
+  win.loadFile(ext.mainPath, where).catch((e) => log('load failed', ext.id, e.message));
   win.webContents.on('did-finish-load', () => log(`loaded page of ${ext.id}`));
   win.webContents.on('dom-ready', () => log(`dom ready: ${ext.id}`));
   win.webContents.on('did-fail-load', (_e, code, desc, url) => log(`failed to load ${ext.id}: ${desc} ${url}`));
   if (process.env.CEP_DEVTOOLS) win.webContents.openDevTools({ mode: 'detach' });
   win.webContents.on('console-message', (e) => {
     const level = e.level !== undefined ? e.level : 'info';
-    if (level === 'warning' || level === 'error' || level >= 2) log(`[${ext.id}] ${e.message} (${path.basename(String(e.sourceId || ''))}:${e.lineNumber})`);
+    if (level === 'warning' || level === 'error' || level >= 2) {
+      const line = `[${ext.id}] ${e.message} (${path.basename(String(e.sourceId || ''))}:${e.lineNumber})`;
+      // Mod: a panel repeating one message in a loop filled the whole log in seconds; log a message
+      // 3 times, then once per 1000 repeats with its count
+      const n = (repeats.get(line) || 0) + 1;
+      repeats.set(line, n);
+      if (n <= 3) log(line);
+      else if (n % 1000 === 0) log(`${line} [repeated ${n} times]`);
+    }
   });
-  if (process.env.CEP_CAPTURE && !hidden) {
+  // docked panels start hidden until the dock shows them, so they are captured too
+  if (process.env.CEP_CAPTURE && (!hidden || docked)) {
     win.webContents.once('dom-ready', () =>
       setTimeout(async () => {
         if (win.isDestroyed()) return;
@@ -682,6 +696,13 @@ app.whenReady().then(async () => {
   for (const ext of extensions) {
     if (ext.scriptPath && !loaded.has(ext.scriptPath)) {
       loaded.add(ext.scriptPath);
+      // Mod: say a host script is missing instead of a bare "EvalScript error."
+      const rel = path.relative(ext.bundlePath, ext.scriptPath);
+      const fs = require('fs');
+      if (!fs.existsSync(ext.scriptPath)) {
+        log(`host script ${rel} of ${path.basename(ext.bundlePath)} is missing from its install folder; its panels run without it`);
+        continue;
+      }
       const r = await engine.loadFile(ext.scriptPath, ext.bundlePath);
       log(`loaded ${path.relative(ext.bundlePath, ext.scriptPath)} of ${path.basename(ext.bundlePath)}: ${String(r).slice(0, 120)}`);
     }

@@ -44,7 +44,7 @@ pub fn targets(s: &Session, p: &Value) -> Vec<ClipId> {
     seq.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|i| all.contains(&i.id)).map(|i| i.id).collect()
 }
 
-fn mt_of(it: &TrackItem, t: Tick) -> Tick {
+pub(crate) fn mt_of(it: &TrackItem, t: Tick) -> Tick {
     it.source_time_at(t.clamp(it.start, (it.end() - Tick(1)).max(it.start)))
 }
 
@@ -341,7 +341,7 @@ const DUCK_BRIDGE_S: f32 = 0.25;
 
 /// Level envelope (dBFS, 10 ms hops, 50 ms centred window) of the summed trigger clips over
 /// timeline samples `[a0, a1)`.
-fn trigger_envelope(triggers: &[&TrackItem], a0: i64, a1: i64, sr: u32, sources: &dyn SourceProvider) -> Vec<f32> {
+pub(crate) fn trigger_envelope(triggers: &[&TrackItem], a0: i64, a1: i64, sr: u32, sources: &dyn SourceProvider) -> Vec<f32> {
     let hop = ((sr as f64 * DUCK_HOP_S).round() as usize).max(1);
     let hops = ((a1 - a0).max(0) as usize).div_ceil(hop);
     let mut power = vec![0.0f64; hops];

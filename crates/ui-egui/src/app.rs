@@ -335,14 +335,17 @@ impl FilmcraftApp {
         // Remember the pass's clock before anything reads `now()`. A hidden logic-only tick keeps
         // the last UI time (which is stale there), so `now()` never runs behind the host clock.
         self.ui_clock = self.ui_clock.max(ctx.input(|i| i.time));
+        // Mod: theme and fonts first (they don't touch the session): a project opened at launch
+        // goes to the worker before the first pass, and without fonts the UI pass draws nothing,
+        // not even the loading screen, until the open is done
+        self.logic_theme(ctx);
         // a project opening on the worker holds the session: wait for it (the UI pass shows a
         // loading screen meanwhile)
-        if self.poll_heavy() {
+        if self.poll_heavy(ctx) {
             return;
         }
         // a native file dialog's answer first, so the panels draw what it chose (#260)
         self.poll_native_dialog(ctx);
-        self.logic_theme(ctx);
         let now = self.logic_clock(ctx);
         self.logic_control(ctx);
         self.logic_background(ctx, now);

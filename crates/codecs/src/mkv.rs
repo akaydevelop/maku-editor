@@ -57,6 +57,11 @@ pub struct MkvSource {
     bytes: crate::Src,
     file: MkvFile,
     vtrack: Option<usize>,
+    /// Keyframe sample indices of `vtrack` in file order (built from `samples`, so both fresh
+    /// scans and `.fcidx` disk-cache loads support O(log n) `sync_before`).
+    vsync: Vec<u32>,
+    /// `(pts, sample_index)` of `vtrack` sorted by `(pts, sample_index)` for O(log n) seeks.
+    vpts: Vec<(i64, u32)>,
     /// Video codec as an ISO-BMFF sample entry (for the decoder factories).
     ventry: Option<SampleEntry>,
     video: GopCache,
@@ -356,6 +361,258 @@ fn audio_decodable(c: &Codec) -> bool {
     }
 }
 
+/// Files larger than this report byte-level progress in chunks while indexing their clusters.
+const MKV_PROGRESS_THRESHOLD: u64 = 16 * 1024 * 1024;
+const MKV_PROGRESS_MIN_STEP: u64 = 32 * 1024 * 1024;
+const MKV_PROGRESS_MAX_STEP: u64 = 256 * 1024 * 1024;
+/// Files larger than this persist their parsed cluster sample table in Media Cache (`Indexes/`).
+const MKV_DISK_CACHE_MIN_BYTES: u64 = 4 * 1024 * 1024;
+/// Sequential read-ahead window used while scanning Matroska clusters.
+const MKV_SCAN_READAHEAD: usize = 4 * 1024 * 1024;
+/// Smaller refill used after a non-sequential jump (e.g. `SeekHead` → `Cues` at EOF).
+const MKV_JUMP_READAHEAD: usize = 256 * 1024;
+/// Maximum forward gap from the previous read-ahead window that still counts as sequential.
+const MKV_SEQ_GAP: u64 = 256 * 1024;
+const MKV_IDX_MAGIC: &[u8; 8] = b"FCIDX001";
+
+struct ReadAheadBuf {
+    start: u64,
+    data: Vec<u8>,
+}
+
+/// Large sequential read-ahead wrapper used only while indexing a Matroska file's clusters.
+/// Collapses tens of thousands of 64 KiB `FileReader` reads into large sequential reads, then
+/// drops its temporary buffer once indexing finishes.
+struct ReadAheadSrc {
+    inner: filmcraft_media::SharedReader,
+    len: u64,
+    buf: Mutex<ReadAheadBuf>,
+}
+
+impl ReadAheadSrc {
+    fn new(inner: filmcraft_media::SharedReader) -> Self {
+        let len = inner.len();
+        Self { inner, len, buf: Mutex::new(ReadAheadBuf { start: 0, data: Vec::new() }) }
+    }
+}
+
+impl filmcraft_isobmff::ByteSource for ReadAheadSrc {
+    fn len(&self) -> u64 {
+        self.len
+    }
+
+    fn read_at(&self, offset: u64, out: &mut [u8]) -> std::io::Result<()> {
+        if out.is_empty() {
+            return Ok(());
+        }
+        let end = offset.checked_add(out.len() as u64).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "offset overflow"))?;
+        if end > self.len {
+            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "read past end of file"));
+        }
+        if out.len() >= MKV_SCAN_READAHEAD {
+            return self.inner.read_at(offset, out);
+        }
+        let mut st = self.buf.lock().unwrap_or_else(|e| e.into_inner());
+        let buf_end = st.start.saturating_add(st.data.len() as u64);
+        if offset >= st.start && end <= buf_end {
+            let lo = (offset - st.start) as usize;
+            out.copy_from_slice(&st.data[lo..lo + out.len()]);
+            return Ok(());
+        }
+        let sequential = !st.data.is_empty() && offset >= st.start && offset <= buf_end.saturating_add(MKV_SEQ_GAP);
+        let want = if sequential || offset < MKV_SCAN_READAHEAD as u64 { MKV_SCAN_READAHEAD } else { MKV_JUMP_READAHEAD };
+        let fill = (self.len - offset).min(want.max(out.len()) as u64) as usize;
+        st.data.resize(fill, 0);
+        if let Err(e) = self.inner.read_at(offset, &mut st.data) {
+            st.data.clear();
+            st.start = 0;
+            return Err(e);
+        }
+        st.start = offset;
+        out.copy_from_slice(&st.data[..out.len()]);
+        Ok(())
+    }
+}
+
+fn mkv_cache_key(len: u64, fp: u64) -> String {
+    format!("mkv-{len:016x}-{fp:016x}.fcidx")
+}
+
+fn encode_mkv_index(file: &MkvFile, len: u64, fp: u64) -> Vec<u8> {
+    let total_samples: usize = file.tracks.iter().map(|t| t.samples.len()).sum();
+    let mut out = Vec::with_capacity(28 + file.tracks.len() * 12 + total_samples * 36);
+    out.extend_from_slice(MKV_IDX_MAGIC);
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&fp.to_le_bytes());
+    out.extend_from_slice(&(file.tracks.len() as u32).to_le_bytes());
+    for t in &file.tracks {
+        out.extend_from_slice(&t.number.to_le_bytes());
+        out.extend_from_slice(&(t.samples.len() as u32).to_le_bytes());
+        for s in &t.samples {
+            out.extend_from_slice(&s.offset.to_le_bytes());
+            out.extend_from_slice(&s.size.to_le_bytes());
+            out.extend_from_slice(&s.pts.to_le_bytes());
+            out.extend_from_slice(&s.duration.to_le_bytes());
+            out.extend_from_slice(&s.cluster.to_le_bytes());
+            let flags: u32 = u32::from(s.lace) | (u32::from(s.keyframe) << 16) | (u32::from(s.addition.is_some()) << 17);
+            out.extend_from_slice(&flags.to_le_bytes());
+            if let Some((aoff, asz)) = s.addition {
+                out.extend_from_slice(&aoff.to_le_bytes());
+                out.extend_from_slice(&asz.to_le_bytes());
+            }
+        }
+    }
+    out
+}
+
+fn apply_mkv_index(file: &mut MkvFile, data: &[u8], expected_len: u64, expected_fp: u64) -> bool {
+    let mut pos = 0usize;
+    let take = |pos: &mut usize, n: usize| -> Option<&[u8]> {
+        let end = pos.checked_add(n)?;
+        let slice = data.get(*pos..end)?;
+        *pos = end;
+        Some(slice)
+    };
+    let read_u32 = |pos: &mut usize| -> Option<u32> {
+        let b: [u8; 4] = take(pos, 4)?.try_into().ok()?;
+        Some(u32::from_le_bytes(b))
+    };
+    let read_u64 = |pos: &mut usize| -> Option<u64> {
+        let b: [u8; 8] = take(pos, 8)?.try_into().ok()?;
+        Some(u64::from_le_bytes(b))
+    };
+    let read_i64 = |pos: &mut usize| -> Option<i64> {
+        let b: [u8; 8] = take(pos, 8)?.try_into().ok()?;
+        Some(i64::from_le_bytes(b))
+    };
+    if take(&mut pos, 8) != Some(MKV_IDX_MAGIC.as_slice()) {
+        return false;
+    }
+    if read_u64(&mut pos) != Some(expected_len) || read_u64(&mut pos) != Some(expected_fp) {
+        return false;
+    }
+    let Some(track_count) = read_u32(&mut pos) else { return false };
+    if track_count as usize != file.tracks.len() {
+        return false;
+    }
+    let mut all_samples: Vec<Vec<filmcraft_matroska::Sample>> = Vec::with_capacity(file.tracks.len());
+    for t in &file.tracks {
+        if read_u64(&mut pos) != Some(t.number) {
+            return false;
+        }
+        let Some(sample_count) = read_u32(&mut pos) else { return false };
+        let count = sample_count as usize;
+        // Sanity check against truncated/corrupt files before reserving.
+        if count.saturating_mul(36) > data.len().saturating_sub(pos) {
+            return false;
+        }
+        let mut samples = Vec::with_capacity(count);
+        for _ in 0..count {
+            let Some(offset) = read_u64(&mut pos) else { return false };
+            let Some(size) = read_u32(&mut pos) else { return false };
+            let Some(pts) = read_i64(&mut pos) else { return false };
+            let Some(duration) = read_u64(&mut pos) else { return false };
+            let Some(cluster) = read_u32(&mut pos) else { return false };
+            let Some(flags) = read_u32(&mut pos) else { return false };
+            let lace = (flags & 0xFFFF) as u16;
+            let keyframe = (flags & (1 << 16)) != 0;
+            let addition = if (flags & (1 << 17)) != 0 {
+                let Some(aoff) = read_u64(&mut pos) else { return false };
+                let Some(asz) = read_u32(&mut pos) else { return false };
+                Some((aoff, asz))
+            } else {
+                None
+            };
+            samples.push(filmcraft_matroska::Sample { offset, size, pts, duration, keyframe, cluster, block_offset: offset, lace, addition });
+        }
+        all_samples.push(samples);
+    }
+    if pos != data.len() {
+        return false;
+    }
+    for (t, samples) in file.tracks.iter_mut().zip(all_samples) {
+        t.samples = samples;
+    }
+    file.indexed = true;
+    true
+}
+
+/// Try loading a cached `.fcidx` sample table from `cache_dir` (or global Media Cache when `None`),
+/// falling back to chunked indexing and persisting the new index on miss.
+fn open_mkv_cached(bytes: &crate::Src, cache_root: Option<&std::path::Path>, min_cache_bytes: u64, threshold: u64, min_step: u64) -> crate::Result<MkvFile> {
+    let t0 = web_time::Instant::now();
+    let len = bytes.0.len();
+    let fp = (len >= min_cache_bytes).then(|| filmcraft_media::disk_cache::reader_fingerprint(&*bytes.0)).flatten();
+    if let Some(fp) = fp {
+        let key = mkv_cache_key(len, fp);
+        let cached = match cache_root {
+            Some(root) => filmcraft_media::disk_cache::read_from(root, "Indexes", &key),
+            None => filmcraft_media::disk_cache::read_entry("Indexes", &key),
+        };
+        if let Some(raw) = cached {
+            match filmcraft_matroska::open_with(bytes, &filmcraft_matroska::OpenOptions { index: false, verify_crc: false, index_limit: None }) {
+                Ok(mut fast) => {
+                    if apply_mkv_index(&mut fast, &raw, len, fp) {
+                        let samples: usize = fast.tracks.iter().map(|t| t.samples.len()).sum();
+                        log::info!("mkv index cache hit: {key} ({} ms, {samples} samples)", t0.elapsed().as_millis());
+                        filmcraft_media::open_progress::report(len, len);
+                        return Ok(fast);
+                    }
+                    log::warn!("mkv index cache mismatch: {key}; rescanning");
+                }
+                Err(e) => log::warn!("mkv fast header open failed for {key}: {e}; rescanning"),
+            }
+        }
+    }
+    let file = open_mkv_with_progress(bytes, threshold, min_step)?;
+    let samples: usize = file.tracks.iter().map(|t| t.samples.len()).sum();
+    if let Some(fp) = fp
+        && file.indexed
+    {
+        let key = mkv_cache_key(len, fp);
+        let encoded = encode_mkv_index(&file, len, fp);
+        let saved = match cache_root {
+            Some(root) => filmcraft_media::disk_cache::write_to(root, 512 * 1024 * 1024, "Indexes", &key, &encoded),
+            None => filmcraft_media::disk_cache::write_entry("Indexes", &key, &encoded),
+        };
+        log::info!("mkv indexed from disk: {key} ({} ms, {samples} samples, cache_saved={saved})", t0.elapsed().as_millis());
+    }
+    Ok(file)
+}
+
+/// Index a Matroska file, advancing in chunks when a caller is listening for open progress so
+/// multi-gigabyte recordings move the progress bar smoothly and honour cancellation between chunks.
+fn open_mkv_with_progress(bytes: &crate::Src, threshold: u64, min_step: u64) -> crate::Result<MkvFile> {
+    let len = bytes.0.len();
+    let scan = ReadAheadSrc::new(bytes.0.clone());
+    if !filmcraft_media::open_progress::active() || len <= threshold {
+        return filmcraft_matroska::open(&scan).map_err(|e| CodecError::Container(e.to_string()));
+    }
+    if filmcraft_media::cancel::cancelled() {
+        return Err(CodecError::Cancelled);
+    }
+    let step = (len / 32).clamp(min_step.max(1), MKV_PROGRESS_MAX_STEP.max(min_step.max(1)));
+    let mut target = step.min(len);
+    let first_limit = if target >= len { None } else { Some(target) };
+    let mut file = filmcraft_matroska::open_with(&scan, &filmcraft_matroska::OpenOptions { index: true, verify_crc: false, index_limit: first_limit })
+        .map_err(|e| CodecError::Container(e.to_string()))?;
+    while let Some(pos) = file.index_end {
+        if filmcraft_media::cancel::cancelled() {
+            return Err(CodecError::Cancelled);
+        }
+        filmcraft_media::open_progress::report(pos.min(len), len);
+        target = target.max(pos).saturating_add(step);
+        let next = if target >= len { None } else { Some(target) };
+        file.extend_index(&scan, &filmcraft_matroska::OpenOptions { index: true, verify_crc: false, index_limit: next })
+            .map_err(|e| CodecError::Container(e.to_string()))?;
+        if file.index_end == Some(pos) && next.is_none() {
+            break;
+        }
+    }
+    filmcraft_media::open_progress::report(len, len);
+    Ok(file)
+}
+
 impl MkvSource {
     pub fn open(name: &str, bytes: Arc<[u8]>) -> crate::Result<Self> {
         Self::open_reader(name, Arc::new(filmcraft_media::reader::MemReader(bytes)))
@@ -364,7 +621,7 @@ impl MkvSource {
     /// Open from a random-access reader: only the index is read now, samples on demand.
     pub fn open_reader(name: &str, reader: filmcraft_media::SharedReader) -> crate::Result<Self> {
         let bytes = crate::Src(reader);
-        let mut file = filmcraft_matroska::open(&bytes).map_err(|e| CodecError::Container(e.to_string()))?;
+        let mut file = open_mkv_cached(&bytes, None, MKV_DISK_CACHE_MIN_BYTES, MKV_PROGRESS_THRESHOLD, MKV_PROGRESS_MIN_STEP)?;
         let vtrack = file.tracks.iter().position(|t| t.kind == TrackKind::Video && !t.samples.is_empty());
         // every audio track is a stream (the track count comes from the file: capped)
         let atracks: Vec<usize> = file
@@ -484,7 +741,17 @@ impl MkvSource {
             let (n, d) = tb(t);
             crate::gop::snap_coarse_units(t.samples.iter().map(|s| s.pts), n, d, v.frame_rate)
         });
-        Ok(Self { info, bytes, file, vtrack, ventry, video: GopCache::new(explicit_color).with_rotation(rotation), snap, alpha, audios })
+        let (vsync, vpts) = match vtrack {
+            Some(ti) => {
+                let samples = &file.tracks[ti].samples;
+                let sync: Vec<u32> = samples.iter().enumerate().filter_map(|(i, s)| s.keyframe.then_some(i as u32)).collect();
+                let mut pts: Vec<(i64, u32)> = samples.iter().enumerate().map(|(i, s)| (s.pts, i as u32)).collect();
+                pts.sort_unstable();
+                (sync, pts)
+            }
+            None => (Vec::new(), Vec::new()),
+        };
+        Ok(Self { info, bytes, file, vtrack, vsync, vpts, ventry, video: GopCache::new(explicit_color).with_rotation(rotation), snap, alpha, audios })
     }
 
     fn read(&self, track: usize, i: usize) -> crate::Result<Vec<u8>> {
@@ -592,11 +859,20 @@ impl VideoSamples for MkvVideo<'_> {
         self.src.file.tracks[self.track].samples[i].pts
     }
     fn sync_before(&self, i: usize) -> usize {
-        self.src.file.tracks[self.track].sync_sample_before(i)
+        let sync = &self.src.vsync;
+        match sync.binary_search(&(i as u32)) {
+            Ok(k) => sync[k] as usize,
+            Err(0) => 0,
+            Err(k) => sync[k - 1] as usize,
+        }
     }
     fn sample_at(&self, t: i64) -> Option<usize> {
         let track = &self.src.file.tracks[self.track];
-        let i = track.sample_at_pts(t)?;
+        if track.samples.is_empty() {
+            return None;
+        }
+        let pos = self.src.vpts.partition_point(|&(pts, _)| pts <= t);
+        let i = if pos == 0 { 0 } else { self.src.vpts[pos - 1].1 as usize };
         if !matches!(track.codec, Codec::Vp8) {
             return Some(i);
         }
@@ -819,5 +1095,109 @@ mod vp9_feature_compat_tests {
     fn codec_private_keeps_defaults_after_a_truncated_feature() {
         let config = super::vp9_config(&[1, 1, 2, 3, 1, 10, 4, 2, 9], None);
         assert_eq!((config.profile, config.level, config.bit_depth, config.chroma_subsampling), (2, 0, 10, 0));
+    }
+}
+
+#[cfg(test)]
+mod open_progress_tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use filmcraft_matroska::{MkvWriter, MuxOptions, TrackKind, TrackSpec};
+
+    fn multi_cluster_mkv() -> Arc<[u8]> {
+        let mut a = TrackSpec::new(TrackKind::Audio, "A_PCM/INT/LIT");
+        a.audio = Some((48_000.0, 1, Some(16)));
+        let opts = MuxOptions { cluster_duration_ns: 40_000_000, ..MuxOptions::default() };
+        let mut w = MkvWriter::new(std::io::Cursor::new(Vec::new()), vec![a], opts).unwrap();
+        let pcm = vec![0u8; 960 * 2];
+        for k in 0..40i64 {
+            w.write_frame(0, k * 20_000_000, true, &pcm, Some(20_000_000)).unwrap();
+        }
+        w.finish().unwrap().into_inner().into()
+    }
+
+    #[test]
+    fn chunked_mkv_open_reports_monotonic_progress_and_matches_full_index() {
+        let raw = multi_cluster_mkv();
+        let bytes = crate::Src(Arc::new(filmcraft_media::reader::MemReader(raw)));
+        let full = filmcraft_matroska::open(&bytes).unwrap();
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let sink = reports.clone();
+        let chunked = filmcraft_media::open_progress::with_progress(
+            Arc::new(move |done, total| sink.lock().unwrap().push((done, total))),
+            || super::open_mkv_with_progress(&bytes, 1, 4096).unwrap(),
+        );
+        assert!(chunked.indexed);
+        assert_eq!(chunked.tracks[0].samples.len(), full.tracks[0].samples.len());
+        let seen = reports.lock().unwrap();
+        assert!(seen.len() >= 3, "expected multiple chunk progress updates, got {seen:?}");
+        assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0), "progress must be monotonic: {seen:?}");
+        assert_eq!(seen.last().map(|&(d, t)| (d, t)), Some((bytes.0.len(), bytes.0.len())));
+    }
+
+    #[test]
+    fn chunked_mkv_open_honours_cancel_between_chunks() {
+        let raw = multi_cluster_mkv();
+        let bytes = crate::Src(Arc::new(filmcraft_media::reader::MemReader(raw)));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let trigger = cancel.clone();
+        let r = filmcraft_media::cancel::with_cancel(&cancel, || {
+            filmcraft_media::open_progress::with_progress(
+                Arc::new(move |_, _| trigger.store(true, Ordering::Relaxed)),
+                || super::open_mkv_with_progress(&bytes, 1, 4096),
+            )
+        });
+        assert!(matches!(r, Err(crate::CodecError::Cancelled)));
+    }
+
+    #[test]
+    fn mkv_disk_index_cache_persists_and_reloads_exact_samples() {
+        let raw = multi_cluster_mkv();
+        let bytes = crate::Src(Arc::new(filmcraft_media::reader::MemReader(raw)));
+        let dir = std::env::temp_dir().join(format!("fc-mkv-idx-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let first = super::open_mkv_cached(&bytes, Some(&dir), 1, u64::MAX, 4096).unwrap();
+        let idx_files: Vec<_> = std::fs::read_dir(dir.join("Indexes")).unwrap().flatten().collect();
+        assert_eq!(idx_files.len(), 1, "first open must write one .fcidx cache file");
+
+        // Second open must hit the cache and match every sample's offset/size/pts/keyframe.
+        let second = super::open_mkv_cached(&bytes, Some(&dir), 1, u64::MAX, 4096).unwrap();
+        assert!(second.indexed);
+        assert_eq!(first.tracks.len(), second.tracks.len());
+        for (a, b) in first.tracks.iter().zip(&second.tracks) {
+            assert_eq!(a.samples.len(), b.samples.len());
+            for (sa, sb) in a.samples.iter().zip(&b.samples) {
+                assert_eq!((sa.offset, sa.size, sa.pts, sa.duration, sa.keyframe, sa.lace, sa.addition), (sb.offset, sb.size, sb.pts, sb.duration, sb.keyframe, sb.lace, sb.addition));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_ahead_src_serves_sequential_and_jump_reads_accurately() {
+        use filmcraft_isobmff::ByteSource;
+        let payload: Arc<[u8]> = (0..600_000u32).map(|i| (i.wrapping_mul(31) & 0xFF) as u8).collect::<Vec<_>>().into();
+        let reader: filmcraft_media::SharedReader = Arc::new(filmcraft_media::reader::MemReader(payload.clone()));
+        let src = super::ReadAheadSrc::new(reader);
+        assert_eq!(src.len(), payload.len() as u64);
+
+        // Sequential reads across buffer boundaries.
+        let mut buf = vec![0u8; 70_000];
+        for off in [0u64, 65_536, 130_000, 450_000] {
+            src.read_at(off, &mut buf).unwrap();
+            assert_eq!(buf.as_slice(), &payload[off as usize..off as usize + buf.len()]);
+        }
+        // Jump back to start and to tail.
+        let mut small = [0u8; 64];
+        src.read_at(12, &mut small).unwrap();
+        assert_eq!(&small[..], &payload[12..76]);
+        let tail_off = payload.len() as u64 - 64;
+        src.read_at(tail_off, &mut small).unwrap();
+        assert_eq!(&small[..], &payload[tail_off as usize..]);
+        // Past EOF fails cleanly.
+        assert!(src.read_at(payload.len() as u64 - 10, &mut small).is_err());
     }
 }

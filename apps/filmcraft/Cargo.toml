@@ -1,11 +1,15 @@
 [package]
 name = "filmcraft"
-description = "FilmCraft desktop app"
+description = "Maku Editor — a FilmCraft Fork by AkayEditora"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-default-run = "filmcraft"
+default-run = "maku-editor"
 build = "build.rs"
+
+[[bin]]
+name = "maku-editor"
+path = "src/main.rs"
 
 [lints]
 workspace = true

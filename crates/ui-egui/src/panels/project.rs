@@ -426,6 +426,36 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View, actions
         crumb.push_str(&b);
     }
     let fs = font(app);
+    // Mod: Re-Organize, at the right of the breadcrumb: Settings ▸ Re-Organize's template, one undo step
+    let label = tl!("Re-Organize");
+    let galley = ui.painter().layout_no_wrap(label.to_string(), Tokens::ui(fs - 0.5), t.text);
+    let rw = galley.size().x + 32.0;
+    let re = Rect::from_min_size(pos2(head.max.x - rw, head.center().y - 11.0), vec2(rw, 22.0));
+    let re_resp = ui.interact(re, egui::Id::unique((&pre, "reorganize")), Sense::click()).on_hover_text(tl!(
+        "Sort the project into bins and labels with the template from Settings › Re-Organize (one undo step). Right-click to edit the template."
+    ));
+    app.auto.add(&format!("{pre}.reorganize"), re, label);
+    ui.painter().rect_filled(re, 3.0, if re_resp.hovered() { t.hover } else { t.field_bg });
+    ui.painter().rect_stroke(re, 3.0, Stroke::new(1.0, t.field_border), egui::StrokeKind::Inside);
+    icons::paint(ui.painter(), Rect::from_center_size(pos2(re.min.x + 13.0, re.center().y), vec2(14.0, 14.0)), Icon::Reorganize, t.icon);
+    ui.painter().galley(pos2(re.min.x + 24.0, re.center().y - galley.size().y / 2.0), galley, t.text);
+    if re_resp.clicked() {
+        app.ui.status = match app.session.execute("project.reorganize", json!({})) {
+            Ok(r) => {
+                let n = r["changes"].as_array().map_or(0, Vec::len);
+                if n == 0 {
+                    tl!("Re-Organize: everything already follows the template.").to_string()
+                } else {
+                    tlf!("Re-Organize: {n} item(s) moved or labelled (Ctrl+Z undoes).", n)
+                }
+            }
+            Err(e) => e.to_string(),
+        };
+    }
+    if re_resp.secondary_clicked() {
+        let _ = crate::panels::settings::open(app, "organize");
+    }
+    let head = Rect::from_min_max(head.min, pos2(re.min.x - 6.0, head.max.y));
     let cr = ui.painter().with_clip_rect(head);
     cr.text(pos2(up.max.x + 8.0, head.center().y), Align2::LEFT_CENTER, &crumb, Tokens::ui(fs - 0.5), t.text_dim);
     app.auto.add(&format!("{pre}.breadcrumb"), head, &crumb);

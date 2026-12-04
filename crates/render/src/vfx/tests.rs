@@ -114,6 +114,11 @@ const NEW_IDS: &[&str] = &[
     "spin",
     "spacer",
     "wiggle",
+    "fc_bounce",
+    "fc_shake",
+    "fc_glow",
+    "fc_displace",
+    "fc_turbulence",
     "auto_align",
     "cineon_converter",
     "clone",
@@ -1598,4 +1603,97 @@ fn lengths_past_the_picture_keep_their_fade_and_weighting() {
     assert!(shadow_320 < shadow_far, "the fade still follows the requested length: {shadow_320} vs {shadow_far}");
     let (glint_32, glint_320) = (total(&render("glint", 32.0)), total(&render("glint", 320.0)));
     assert!((glint_32 - glint_320).abs() > 0.01 * glint_32.abs(), "glint weighting follows the requested length: {glint_32} vs {glint_320}");
+}
+
+/// Mod: FilmCraft's own motion and look effects behave as their controls say.
+#[test]
+fn bounce_plus_moves_at_the_start_and_comes_to_rest() {
+    let img = picture(40, 28);
+    let e = inst("fc_bounce");
+    let early = run("fc_bounce", &e, &img, &FxCtx { seconds: 0.02, ..cx() });
+    assert!(max_diff(&early, &img) > 0.01, "nothing moved at the start");
+    let late = run("fc_bounce", &e, &img, &FxCtx { seconds: 2.0, ..cx() });
+    assert_eq!(late.px, img.px, "the layer did not come to rest after Duration");
+    // each bounce type is a different motion, and Ball Drop never passes the rest line
+    let curve = |k: u32, t: f64| crate::vfx::craft::bounce_curve(k, t, 1.2, 2.5, 4.0);
+    assert!((0..60).map(|i| i as f64 / 50.0).all(|t| curve(2, t) >= 0.0));
+    assert!((0..60).map(|i| i as f64 / 50.0).any(|t| curve(0, t) < 0.0), "Spring overshoots");
+    assert!(curve(1, 0.0).abs() < 1e-9 && curve(0, 0.0) > 0.9, "Bounce Back starts at rest, Spring at the offset");
+}
+
+#[test]
+fn shake_plus_presets_differ_and_glitch_splits_channels() {
+    let img = picture(40, 28);
+    let c = FxCtx { seconds: 0.7, ..cx() };
+    let mut outs = Vec::new();
+    for preset in [1u32, 4, 9] {
+        let mut e = inst("fc_shake");
+        set(&mut e, "preset", ParamValue::Choice(preset));
+        set(&mut e, "edges", ParamValue::Choice(1));
+        outs.push(run("fc_shake", &e, &img, &c));
+    }
+    assert!(max_diff(&outs[0], &outs[1]) > 1e-3 && max_diff(&outs[1], &outs[2]) > 1e-3, "presets look alike");
+    // Custom with every amplitude at 0 and the glitch on: green stays, red moves
+    let mut e = inst("fc_shake");
+    set(&mut e, "preset", ParamValue::Choice(0));
+    for a in ["x", "y", "z", "t"] {
+        setf(&mut e, &format!("{a}_wave_amp"), 0.0);
+        setf(&mut e, &format!("{a}_rand_amp"), 0.0);
+    }
+    set(&mut e, "glitch", ParamValue::Bool(true));
+    let o = run("fc_shake", &e, &img, &c);
+    let ch = |im: &Image, k: usize| im.px.iter().skip(k).step_by(4).copied().collect::<Vec<f32>>();
+    assert!(ch(&o, 1).iter().zip(ch(&img, 1)).all(|(a, b)| (a - b).abs() < 1e-4), "green moved");
+    assert!(ch(&o, 0).iter().zip(ch(&img, 0)).any(|(a, b)| (a - b).abs() > 1e-3), "red did not split off");
+}
+
+#[test]
+fn glow_plus_brightens_around_bright_parts_only() {
+    // a dark frame with one bright square
+    let mut img = Image::new(48, 48);
+    for (i, p) in img.px.chunks_mut(4).enumerate() {
+        let (x, y) = (i % 48, i / 48);
+        let v = if (20..28).contains(&x) && (20..28).contains(&y) { 1.0 } else { 0.02 };
+        p.copy_from_slice(&[v, v, v, 1.0]);
+    }
+    let mut e = inst("fc_glow");
+    setf(&mut e, "radius", 12.0);
+    let o = run("fc_glow", &e, &img, &cx());
+    let at = |im: &Image, x: usize, y: usize| im.px[(y * 48 + x) * 4];
+    assert!(at(&o, 17, 24) > at(&img, 17, 24) + 0.01, "no glow next to the bright square");
+    assert!((at(&o, 2, 2) - at(&img, 2, 2)).abs() < 0.01, "the far corner glowed");
+    // more radius spreads further
+    setf(&mut e, "radius", 40.0);
+    let wide = run("fc_glow", &e, &img, &cx());
+    assert!(at(&wide, 10, 24) > at(&o, 10, 24));
+}
+
+#[test]
+fn displace_and_turbulence_plus_warp_and_stand_still_at_zero() {
+    let img = picture(40, 28);
+    let c = FxCtx { seconds: 0.5, ..cx() };
+    for mode in 1..6u32 {
+        let mut e = inst("fc_displace");
+        set(&mut e, "mode", ParamValue::Choice(mode));
+        setf(&mut e, "max_h", 6.0);
+        setf(&mut e, "max_v", 6.0);
+        setf(&mut e, "size", 12.0);
+        assert!(max_diff(&run("fc_displace", &e, &img, &c), &img) > 1e-3, "mode {mode} did nothing");
+        setf(&mut e, "max_h", 0.0);
+        setf(&mut e, "max_v", 0.0);
+        assert_eq!(run("fc_displace", &e, &img, &c).px, img.px, "mode {mode} moved at zero");
+    }
+    let mut t = inst("fc_turbulence");
+    set(&mut t, "preset", ParamValue::Choice(0));
+    setf(&mut t, "amount", 4.0);
+    setf(&mut t, "size", 8.0);
+    assert!(max_diff(&run("fc_turbulence", &t, &img, &c), &img) > 1e-3);
+    // On 4s holds the drawing between steps; Smooth does not
+    set(&mut t, "timing", ParamValue::Choice(2));
+    let a = run("fc_turbulence", &t, &img, &FxCtx { seconds: 0.0, ..cx() });
+    let b = run("fc_turbulence", &t, &img, &FxCtx { seconds: 1.0 / 24.0, ..cx() });
+    assert_eq!(a.px, b.px, "On 4s changed within a step");
+    set(&mut t, "timing", ParamValue::Choice(0));
+    let b = run("fc_turbulence", &t, &img, &FxCtx { seconds: 1.0 / 24.0, ..cx() });
+    assert_ne!(a.px, b.px, "Smooth stood still");
 }

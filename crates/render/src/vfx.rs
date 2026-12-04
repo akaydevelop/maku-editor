@@ -16,6 +16,7 @@ pub(crate) use blur::bokeh;
 pub use blur::{KERNEL_REACH, bokeh_kernel};
 mod color;
 pub(crate) use color::cdl;
+mod craft;
 mod distort;
 mod immersive;
 mod lights;
@@ -229,10 +230,24 @@ pub(crate) fn tv(e: &EffectInstance, id: &str) -> String {
 /// A point parameter in working pixels. Auto (NaN) components use the effect's auto position
 /// (`filmcraft_project::effect::auto_point`) or the layer centre.
 pub(crate) fn pv(e: &EffectInstance, id: &str, cx: &FxCtx, img: &Image) -> Vec2 {
+    pv_wh(e, id, cx, img.w, img.h)
+}
+/// [`pv`] for a `w`×`h` working image (the GPU plan evaluates without the image).
+pub(crate) fn pv_wh(e: &EffectInstance, id: &str, cx: &FxCtx, w: usize, h: usize) -> Vec2 {
     let v = e.param(id).map(|p| p.vec2_at(cx.t)).or_else(|| def_value(e, id).and_then(|v| v.as_vec2())).unwrap_or(Vec2::new(f64::NAN, f64::NAN));
     let (fx, fy) = filmcraft_project::effect::auto_point(&e.effect, id).unwrap_or((0.5, 0.5));
-    Vec2::new(if v.x.is_nan() { img.w as f64 * fx } else { v.x * cx.px_scale as f64 }, if v.y.is_nan() { img.h as f64 * fy } else { v.y * cx.px_scale as f64 })
+    Vec2::new(if v.x.is_nan() { w as f64 * fx } else { v.x * cx.px_scale as f64 }, if v.y.is_nan() { h as f64 * fy } else { v.y * cx.px_scale as f64 })
 }
+// Mod: inner passes shared with the GPU effect ops (`gpufx`), so both paths run the same CPU code.
+pub(crate) use color::noise_px;
+pub(crate) use distort::mosaic_px;
+pub use distort::{Magnify, Turbulent};
+pub(crate) use lights::rgb_split_px;
+pub use lights::{AlphaGlow, EdgeGlow, Glint, Glow, LensFlare, LightLeaks, RAY_SAMPLES, VolumetricRays, streak_passes};
+pub(crate) use stylize::wipe_alpha;
+pub use stylize::{
+    BlockDissolve, BrushStrokes, CellPattern, Checkerboard, ColorEmboss, Ellipse, Gradient, LONG_SHADOW_SOFTEN, LinearWipe, LongShadow, RoughenEdges,
+};
 /// A point offset parameter (no auto position) in working pixels.
 pub(crate) fn offv(e: &EffectInstance, id: &str, cx: &FxCtx) -> Vec2 {
     let v = e.param(id).map(|p| p.vec2_at(cx.t)).or_else(|| def_value(e, id).and_then(|v| v.as_vec2())).unwrap_or_default();
@@ -508,6 +523,11 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) -> bool {
         "spin" => distort::spin(img, e, cx),
         "wiggle" => distort::wiggle(img, e, cx),
         "camera_shake" => distort::camera_shake(img, e, cx),
+        "fc_bounce" => craft::bounce(img, e, cx),
+        "fc_shake" => craft::shake(img, e, cx),
+        "fc_glow" => craft::glow(img, e, cx),
+        "fc_displace" => craft::displace(img, e, cx),
+        "fc_turbulence" => craft::turbulence(img, e, cx),
         "spacer" => distort::spacer(img, e, cx),
         "clone" => distort::clone_fx(img, e, cx),
         "auto_align" => distort::auto_align(img, e, cx),

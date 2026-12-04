@@ -3,8 +3,8 @@ use super::{Path, PathBuf, Session};
 
 // ------------------------------------------------------------------ media cache
 
-/// The folder FilmCraft makes inside a custom media cache location.
-pub const CUSTOM_CACHE_FOLDER: &str = "FilmCraft Media Cache";
+/// The folder Maku Editor makes inside a custom media cache location.
+pub const CUSTOM_CACHE_FOLDER: &str = "Maku Editor Media Cache";
 
 /// The media cache folder: a folder of its own inside the configured location (as Premiere keeps
 /// its cache in a dedicated subfolder), else `<data dir>/Media Cache`. The cache policy and
@@ -108,21 +108,28 @@ pub fn enforce_policy(dir: &Path, prefs: &MediaCachePrefs, keep: Option<&Path>, 
             remove_files(&old, keep)
         }
         "exceedsSize" => {
-            let limit = prefs.max_size_gb as u64 * 1_000_000_000;
-            let mut total: u64 = files.iter().map(|f| f.1).sum();
-            files.sort_by_key(|f| f.2);
-            let mut doomed = Vec::new();
-            for f in files {
-                if total <= limit {
-                    break;
+            let limit = (prefs.max_size_gb as u64).saturating_mul(1_000_000_000);
+            let total: u64 = files.iter().map(|f| f.1).sum();
+            let high = filmcraft_media::disk_cache::high_water_bytes(limit);
+            if limit > 0 && total < high {
+                (0, 0)
+            } else {
+                let target = if limit == 0 { 0 } else { filmcraft_media::disk_cache::low_water_bytes(limit) };
+                let mut cur = total;
+                files.sort_by_key(|f| f.2);
+                let mut doomed = Vec::new();
+                for f in files {
+                    if cur <= target {
+                        break;
+                    }
+                    if keep.is_some_and(|k| f.0.starts_with(k)) {
+                        continue;
+                    }
+                    cur = cur.saturating_sub(f.1);
+                    doomed.push(f);
                 }
-                if keep.is_some_and(|k| f.0.starts_with(k)) {
-                    continue;
-                }
-                total -= f.1;
-                doomed.push(f);
+                remove_files(&doomed, keep)
             }
-            remove_files(&doomed, keep)
         }
         _ => (0, 0),
     };
@@ -154,7 +161,12 @@ impl Session {
     /// Point unsaved projects' render previews into the media cache and apply the automatic
     /// deletion policy (on startup and when the Media Cache settings change).
     pub fn apply_media_cache(&mut self) {
-        let Some(dir) = self.media_cache_dir() else { return };
+        let Some(dir) = self.media_cache_dir() else {
+            filmcraft_media::disk_cache::configure(None, 0);
+            return;
+        };
+        let limit_bytes = (self.prefs.media_cache.max_size_gb as u64).saturating_mul(1_000_000_000);
+        filmcraft_media::disk_cache::configure(Some(dir.clone()), limit_bytes);
         let root = previews_root(&dir);
         if self.previews.temp_root() != Some(root.clone()) {
             self.previews.set_temp_root(Some(root));

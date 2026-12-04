@@ -353,7 +353,7 @@ fn sidebar(app: &mut FilmcraftApp, ui: &mut egui::Ui, sh: &SharedRef, store: &mu
 }
 
 fn root_label(path: &str) -> String {
-    if home_dir().as_deref() == Some(path) { format!("⌂ {}", mb::base_name(path)) } else { mb::base_name(path) }
+    if home_dir().as_deref() == Some(path) { format!("🏠 {}", mb::base_name(path)) } else { mb::base_name(path) }
 }
 
 /// A folder row with its expander; its sub-folders under it when expanded.
@@ -373,7 +373,8 @@ fn folder_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, sh: &SharedRef, store: 
     let x = row.left() + 4.0 + depth as f32 * 12.0;
     let arrow = Rect::from_center_size(pos2(x + 6.0, row.center().y), vec2(14.0, 18.0));
     let arrow_resp = ui.interact(arrow, egui::Id::unique(("assets-expand", path)), Sense::click());
-    ui.painter().text(arrow.center(), Align2::CENTER_CENTER, if open { "▾" } else { "▸" }, Tokens::ui(11.0), t.text_dim);
+    // Mod (icon audit): drawn chevrons; the UI fonts have no ▸ / ▾
+    icons::paint(ui.painter(), Rect::from_center_size(arrow.center(), vec2(12.0, 12.0)), if open { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_dim);
     icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 22.0, row.center().y), vec2(14.0, 14.0)), Icon::Folder, Color32::from_rgb(237, 150, 58));
     ui.painter().with_clip_rect(row).text(
         pos2(x + 34.0, row.center().y),
@@ -609,6 +610,10 @@ fn card_ui(app: &mut FilmcraftApp, ui: &mut egui::Ui, store: &mut Store, entries
             _ => Icon::Film,
         };
         icons::paint(ui.painter(), Rect::from_center_size(tr.center(), vec2(28.0, 28.0)), icon, t.text_faint);
+        // Mod: a cloud placeholder (iCloud, OneDrive) gets no preview, so it is not downloaded
+        if app.session.browser.cloud_only.contains(&e.path) {
+            ui.painter().text(tr.center() + vec2(0.0, 24.0), Align2::CENTER_CENTER, tl!("In the cloud"), Tokens::ui(10.0), t.text_dim);
+        }
     }
     // kind badge
     let badge = match e.kind {

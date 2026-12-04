@@ -362,7 +362,127 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
             ],
             false,
         ),
+        // Mod: effects moved from CPU-only to the GPU stage. Mosaic and Noise pick a tile / grain
+        // cell by a division the GPU may round differently on an exact boundary: step functions.
+        ("rgb_split", vec![("amount", fl(6.0)), ("angle", fl(30.0))], false),
+        ("rgb_split", vec![("mode", ch(1)), ("amount", fl(12.0)), ("center", pt(20.0, 15.0)), ("blend", fl(25.0))], false),
+        ("mosaic", vec![("horizontal", fl(9.0)), ("vertical", fl(7.0))], true),
+        ("mosaic", vec![("horizontal", fl(13.0)), ("vertical", fl(5.0)), ("softness", fl(60.0))], true),
+        ("noise", vec![("amount", fl(40.0))], true),
+        ("noise", vec![("amount", fl(80.0)), ("color", ParamValue::Bool(false)), ("clip", ParamValue::Bool(false)), ("grain_size", fl(3.0))], true),
+        ("channel_blur", vec![("red", fl(8.0)), ("blue", fl(30.0)), ("alpha", fl(4.0))], false),
+        ("channel_blur", vec![("green", fl(80.0)), ("dimensions", ch(1)), ("repeat_edge", ParamValue::Bool(true))], false),
+        ("twirl", vec![("angle", fl(220.0)), ("radius", fl(45.0)), ("center", pt(30.0, 18.0))], false),
+        ("wave_warp", vec![("height", fl(6.0)), ("width", fl(17.0)), ("direction", fl(60.0)), ("speed", fl(1.5))], false),
+        ("lens_distortion", vec![("curvature", fl(-40.0)), ("h_decentering", fl(20.0))], false),
+        ("lens_distortion", vec![("curvature", fl(55.0))], false),
+        ("spherize", vec![("radius", fl(18.0)), ("center", pt(35.0, 20.0))], false),
+        ("alpha_glow", vec![("glow", fl(14.0)), ("brightness", fl(200.0))], false),
+        ("alpha_glow", vec![("glow", fl(9.0)), ("use_end", ParamValue::Bool(true)), ("fade_out", ParamValue::Bool(false))], true),
+        // a ghost's disc edge is a step
+        ("lens_flare", vec![("center", pt(20.0, 12.0)), ("ghosts", fl(5.0))], true),
+        ("lens_flare", vec![("lens_type", ch(1)), ("size", fl(150.0)), ("blend", fl(30.0))], true),
+        ("lens_flare", vec![("lens_type", ch(3)), ("ghosts", fl(0.0))], false),
+        ("gradient", vec![("start", pt(5.0, 4.0)), ("end", pt(60.0, 35.0)), ("midpoint", fl(30.0))], false),
+        ("gradient", vec![("shape", ch(1)), ("start", pt(30.0, 20.0)), ("end", pt(50.0, 30.0)), ("blend", fl(40.0))], false),
+        ("gradient", vec![("shape", ch(3)), ("start", pt(30.0, 20.0)), ("end", pt(40.0, 34.0))], false),
+        // a cell's parity is a step at its edges
+        ("checkerboard", vec![("width", fl(7.0)), ("height", fl(5.0)), ("square", ParamValue::Bool(false)), ("anchor", pt(3.3, 2.1))], true),
+        ("checkerboard", vec![("width", fl(9.0)), ("feather", fl(2.0)), ("mode", ch(1)), ("opacity", fl(70.0))], true),
+        ("ellipse", vec![("center", pt(30.0, 20.0)), ("width", fl(40.0)), ("height", fl(24.0)), ("thickness", fl(4.0)), ("softness", fl(30.0))], false),
+        ("ellipse", vec![("width", fl(30.0)), ("height", fl(30.0)), ("composite", ParamValue::Bool(true))], false),
+        ("echo_glow", vec![("threshold", fl(40.0)), ("echoes", fl(4.0)), ("radius", fl(6.0)), ("spread", fl(1.6))], false),
+        ("wonder_glow", vec![("threshold", fl(30.0)), ("radius", fl(8.0)), ("saturation", fl(160.0))], false),
+        ("wonder_glow", vec![("use_color", ParamValue::Bool(true)), ("mode", ch(1)), ("radius", fl(3.0))], false),
+        ("edge_glow", vec![("threshold", fl(20.0)), ("width", fl(4.0)), ("radius", fl(10.0))], false),
+        ("edge_glow", vec![("width", fl(0.5)), ("only", ParamValue::Bool(true))], false),
+        ("glint", vec![("threshold", fl(40.0)), ("length", fl(20.0)), ("rotation", fl(15.0))], false),
+        ("glint", vec![("rays", ch(3)), ("length", fl(6.0)), ("colorize", fl(60.0))], false),
+        ("magnify", vec![("magnification", fl(250.0)), ("size", fl(15.0)), ("center", pt(30.0, 20.0))], false),
+        ("magnify", vec![("shape", ch(1)), ("magnification", fl(160.0)), ("size", fl(12.0)), ("feather", fl(4.0)), ("mode", ch(2))], false),
+        ("checkerboard", vec![("width", fl(9.0)), ("mode", ch(5)), ("opacity", fl(80.0))], true),
+        ("checkerboard", vec![("width", fl(6.0)), ("feather", fl(1.5)), ("mode", ch(3))], true),
+        ("gradient", vec![("scatter", fl(60.0)), ("start", pt(5.0, 4.0)), ("end", pt(60.0, 35.0))], false),
+        ("turbulent_displace", vec![("amount", fl(8.0)), ("size", fl(12.0)), ("evolution", fl(40.0))], false),
+        ("turbulent_displace", vec![("displacement", ch(1)), ("amount", fl(10.0)), ("size", fl(9.0)), ("pinning", ch(1)), ("seed", fl(7.0))], false),
+        ("turbulent_displace", vec![("displacement", ch(5)), ("amount", fl(6.0)), ("cycle", ParamValue::Bool(true)), ("complexity", fl(3.5))], false),
+        // a pixel's nearest cell is a step at the cells' borders
+        ("cell_pattern", vec![("size", fl(9.0)), ("seed", fl(3.0))], true),
+        ("cell_pattern", vec![("pattern", ch(1)), ("size", fl(7.0)), ("overflow", ch(2)), ("contrast", fl(180.0))], true),
+        ("cell_pattern", vec![("pattern", ch(4)), ("size", fl(11.0)), ("invert", ParamValue::Bool(true)), ("overflow", ch(1))], true),
+        ("light_leaks", vec![("intensity", fl(120.0)), ("seed", fl(5.0))], false),
+        ("light_leaks", vec![("mode", ch(2)), ("direction", fl(200.0)), ("scale", fl(40.0))], false),
+        ("volumetric_rays", vec![("threshold", fl(30.0)), ("length", fl(60.0)), ("center", pt(20.0, 10.0))], false),
+        ("volumetric_rays", vec![("only", ParamValue::Bool(true)), ("length", fl(25.0))], false),
+        ("color_emboss", vec![("relief", fl(2.5)), ("direction", fl(30.0)), ("contrast", fl(150.0))], false),
+        ("color_emboss", vec![("relief", fl(1.0)), ("blend", fl(40.0))], false),
+        // which pixel a pass reads is a rounding of its position: a step at the halves
+        ("long_shadow", vec![("length", fl(20.0)), ("angle", fl(135.0))], true),
+        ("long_shadow", vec![("length", fl(9.0)), ("fade", ParamValue::Bool(true)), ("only", ParamValue::Bool(true)), ("opacity", fl(70.0))], true),
+        // a pixel's block (and whether it is gone) is a step
+        ("block_dissolve", vec![("completion", fl(45.0)), ("block_w", fl(5.0)), ("block_h", fl(4.0))], true),
+        (
+            "block_dissolve",
+            vec![("completion", fl(60.0)), ("block_w", fl(3.0)), ("block_h", fl(3.0)), ("feather", fl(30.0)), ("soft", ParamValue::Bool(true))],
+            true,
+        ),
+        ("linear_wipe_legacy", vec![("completion", fl(40.0)), ("angle", fl(120.0)), ("feather", fl(12.0))], false),
+        ("linear_wipe_legacy", vec![("completion", fl(55.0)), ("angle", fl(10.0))], true),
+        ("roughen_edges", vec![("border", fl(6.0)), ("scale", fl(40.0)), ("complexity", fl(3.0))], false),
+        ("roughen_edges", vec![("edge_type", ch(5)), ("border", fl(8.0)), ("scale", fl(30.0)), ("sharpness", fl(2.0))], false),
+        ("roughen_edges", vec![("edge_type", ch(6)), ("border", fl(5.0)), ("scale", fl(25.0))], true),
+        ("gradient_wipe_legacy", vec![("completion", fl(45.0)), ("softness", fl(20.0))], false),
+        ("gradient_wipe_legacy", vec![("completion", fl(30.0)), ("invert", ParamValue::Bool(true))], true),
+        // a pixel's stroke cell is a step
+        ("brush_strokes", vec![("length", fl(8.0)), ("size", fl(2.0)), ("randomness", fl(1.0))], true),
+        ("brush_strokes", vec![("length", fl(5.0)), ("size", fl(3.0)), ("surface", ch(2)), ("blend", fl(30.0))], true),
     ]
+}
+
+/// Mod: Volumetric Rays on an image wider than 960 pixels, which halves it before the gather and
+/// scales the rays back up (the small pictures of `cases` never do).
+#[test]
+fn gpu_volumetric_rays_match_cpu_on_a_wide_image() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (w, h) = (2100u32, 30u32);
+    let px = picture(w, h);
+    let frame = VideoFrame::rgba_f32(w, h, px.clone());
+    let e = effect("volumetric_rays", &[("threshold", fl(30.0)), ("length", fl(50.0)), ("center", pt(700.0, 12.0))]);
+    let op = FxOp::eval(&e, &cx(Tick(0), 1.0), w as usize, h as usize).expect("rays op");
+    let mut cpu = filmcraft_render::Image { w: w as usize, h: h as usize, px: px.clone() };
+    op.apply(&mut cpu);
+    let fx = LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] };
+    let (_, _, gpu) = c.effect_image(&frame, &fx).expect("effect image");
+    let (worst, flips) = compare(&cpu.px, &gpu);
+    assert!(worst <= EXACT && flips <= FLIPS, "{worst:.2e}, flips {flips:.4}");
+}
+
+/// Mod: Noise's 64-bit hash on the GPU (pairs of u32) against the CPU's u64 one, with a seed whose
+/// high word is set (a time beyond 2^32 ticks) so the carries between the words are exercised.
+#[test]
+fn gpu_noise_hash_matches_cpu_for_large_seeds() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (w, h) = (67u32, 41u32);
+    let px = picture(w, h);
+    let frame = VideoFrame::rgba_f32(w, h, px.clone());
+    let e = effect("noise", &[("amount", fl(60.0)), ("clip", ParamValue::Bool(false))]);
+    for t in [Tick(254_016_000_000 * 37 + 12_345), Tick(i64::MAX / 3)] {
+        let op = FxOp::eval(&e, &cx(t, 1.0), w as usize, h as usize).expect("noise op");
+        let mut cpu = filmcraft_render::Image { w: w as usize, h: h as usize, px: px.clone() };
+        op.apply(&mut cpu);
+        let fx = LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] };
+        let (_, _, gpu) = c.effect_image(&frame, &fx).expect("effect image");
+        let (worst, flips) = compare(&cpu.px, &gpu);
+        assert!(worst <= EXACT && flips <= FLIPS, "{t:?}: {worst:.2e}, flips {flips:.4}");
+    }
 }
 
 /// Every effect case on the GPU against its CPU reference, on the working image read back as f32.
