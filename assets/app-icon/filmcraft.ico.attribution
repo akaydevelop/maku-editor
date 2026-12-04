@@ -1,8 +1,8 @@
 asset:        filmcraft.ico
-title:        FilmCraft app icon, Windows .ico (16-256 px)
-author:       Brandon Thomas (FilmCraft owner), for the FilmCraft project
-source:       original work (drawn by the owner in ArtCraft, then vectorised)
+title:        Maku Editor app icon (幕), Windows icon (exe and window)
+author:       AKayEditora (Maku Editor)
+source:       original work (rendered from assets/app-icon/maku.svg)
 license:      MIT OR Apache-2.0
 license-file: assets/app-icon/LICENSE.txt
-added:        2026-10-02 by Claude (agent) for Brandon Thomas
-notes:        PNG renders of filmcraft.svg (resvg) packed by cargo xtask ico in packaging/icons.sh. Embedded in filmcraft.exe by apps/filmcraft/build.rs.
+added:        2026-12-04 by Claude (agent) for AKayEditora
+notes:        Mod: replaces FilmCraft's owl icon at this path in the Maku Editor rebrand (commit f2948504); the file name is kept so upstream packaging and build scripts still find it. FilmCraft's Nightly icons (filmcraft-nightly*) still show the owl.

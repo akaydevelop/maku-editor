@@ -1,8 +1,8 @@
 asset:        ai.storyteller.filmcraft.png
-title:        FilmCraft app icon, Linux hicolor theme 256 px
-author:       Brandon Thomas (FilmCraft owner), for the FilmCraft project
-source:       original work (drawn by the owner in ArtCraft, then vectorised)
+title:        Maku Editor app icon (幕), Linux hicolor theme 256 px
+author:       AKayEditora (Maku Editor)
+source:       original work (rendered from assets/app-icon/maku.svg)
 license:      MIT OR Apache-2.0
 license-file: assets/app-icon/LICENSE.txt
-added:        2026-10-02 by Claude (agent) for Brandon Thomas
-notes:        Rendered from filmcraft.svg with resvg by packaging/icons.sh.
+added:        2026-12-04 by Claude (agent) for AKayEditora
+notes:        Mod: replaces FilmCraft's owl icon at this path in the Maku Editor rebrand (commit f2948504); the file name keeps FilmCraft's app id so upstream packaging still finds it. FilmCraft's Nightly icons (filmcraft-nightly*) still show the owl.
