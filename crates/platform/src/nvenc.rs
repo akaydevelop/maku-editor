@@ -88,6 +88,9 @@ pub struct Config {
     pub sar: Option<(u32, u32)>,
     /// Allow one B-frame between references when the encoder and the profile support it.
     pub bframes: bool,
+    /// Mod: constant quality (the export's CRF, 0 best to 51 smallest) instead of a bitrate target:
+    /// variable bitrate steered by NVENC's target quality, with no bitrate ceiling.
+    pub crf: Option<f32>,
 }
 
 /// One encoded picture in decoding order.
@@ -151,6 +154,7 @@ pub fn hevc_available() -> bool {
             level: None,
             sar: None,
             bframes: false,
+            crf: None,
         };
         let result = Nvenc::new(&probe);
         if let Err(why) = &result {
@@ -204,6 +208,7 @@ pub fn hevc_hdr_available() -> bool {
             level: None,
             sar: None,
             bframes: false,
+            crf: None,
         };
         let result = Nvenc::with_signal(&probe, &Signal::default());
         if let Err(why) = &result {
@@ -301,6 +306,7 @@ impl Nvenc {
             level,
             sar: cfg.sar,
             bframes,
+            crf: cfg.crf,
         };
         session.initialize(&params, RING)?;
         let params = session.sequence_params()?;
@@ -739,6 +745,7 @@ mod tests {
             level: None,
             sar: None,
             bframes: false,
+            crf: None,
         };
         let caps = |ten_bit| Caps { ten_bit, max_bframes: 2, min_size: (130, 128), max_size: (8192, 8192) };
         assert!(check_caps(&caps(true), &cfg(Profile::HevcMain10)).is_ok());

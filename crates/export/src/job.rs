@@ -560,7 +560,9 @@ impl Exporter {
                 let mux = self.mux.take().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
                 // Upload services and progressive players need the MP4 metadata before media.
                 // The muxer relocates data in bounded chunks and adjusts every sample offset.
-                let w = if self.brand == Brand::Mp4 { mux.finish_faststart() } else { mux.finish() }.map_err(|e| ExportError::Io(e.to_string()))?;
+                // Mod: Faststart can be asked for (QuickTime) or declined (MP4) per export
+                let faststart = self.settings.faststart.unwrap_or(self.brand == Brand::Mp4);
+                let w = if faststart { mux.finish_faststart() } else { mux.finish() }.map_err(|e| ExportError::Io(e.to_string()))?;
                 (w.finish(&self.settings)?, Vec::new())
             }
         };

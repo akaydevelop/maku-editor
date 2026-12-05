@@ -612,3 +612,50 @@ fn export_with_missing_media_fails_unless_allowed() {
     assert!(String::from_utf8_lossy(&render.stderr).contains("still.png"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `export --progress json`: stdout is JSON lines, progress first and the tagged result last, so
+/// the result stays parseable; `--quiet` leaves the one pretty result object.
+#[test]
+fn export_progress_json_keeps_the_result_on_the_last_line() {
+    let dir = std::env::temp_dir().join(format!("fc-cli-progress-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("a.wav");
+    let o = cli(&["--demo", "export", out.to_str().unwrap(), "--start", "0", "--end", "0.5", "--progress", "json"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let lines: Vec<Value> = String::from_utf8_lossy(&o.stdout).lines().map(|l| serde_json::from_str(l).expect("every stdout line is JSON")).collect();
+    let (last, progress) = lines.split_last().unwrap();
+    assert_eq!(last["event"], "result");
+    assert!(last["result"]["bytes"].as_u64().unwrap() > 0, "{last}");
+    assert!(!progress.is_empty() && progress.iter().all(|l| l["event"] == "progress"), "{lines:?}");
+    assert_eq!(progress.last().unwrap()["percent"], 100.0);
+
+    let quiet = cli(&["--demo", "export", out.to_str().unwrap(), "--start", "0", "--end", "0.5", "--quiet"]);
+    assert_eq!(json_out(&quiet)["path"], out.to_str().unwrap());
+    assert!(!String::from_utf8_lossy(&quiet.stderr).contains("export "), "no progress lines: {}", String::from_utf8_lossy(&quiet.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn export_sequence_and_rate_options_are_checked() {
+    let o = cli(&["--demo", "export", "x.mp4", "--sequence", "No Such Cut"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("no sequence `No Such Cut`"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(cli(&["--demo", "export", "x.mp4", "--bitrate", "2M", "--crf", "20"]).status.code(), Some(2));
+    assert_eq!(cli(&["--demo", "export", "x.mp4", "--bitrate", "fast"]).status.code(), Some(2));
+    assert_eq!(cli(&["--demo", "export", "x.mp4", "--height", "540", "--scale", "0.5"]).status.code(), Some(2));
+    let list = json_out(&cli(&["export", "--list-presets", "review"]));
+    assert!(list.as_array().unwrap().iter().any(|p| p["name"] == "Review proxy (540p)"), "{list}");
+
+    // `render --sequence`: unknown sequence lists available ones; valid sequence renders a PNG
+    let dir = std::env::temp_dir().join(format!("fc-cli-render-seq-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("frame.png");
+    let bad_render = cli(&["--demo", "render", "--seconds", "0", "--sequence", "No Such Cut", "--out", png.to_str().unwrap()]);
+    assert_eq!(bad_render.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bad_render.stderr).contains("no sequence `No Such Cut`"), "{}", String::from_utf8_lossy(&bad_render.stderr));
+    let demo_seq = json_out(&cli(&["--demo", "inspect", "sequence"]))["name"].as_str().unwrap().to_string();
+    let ok_render = cli(&["--demo", "render", "--seconds", "0", "--scale", "0.25", "--sequence", &demo_seq, "--out", png.to_str().unwrap()]);
+    assert!(ok_render.status.success(), "{}", String::from_utf8_lossy(&ok_render.stderr));
+    assert!(std::fs::metadata(&png).unwrap().len() > 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}

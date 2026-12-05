@@ -317,6 +317,14 @@ pub struct ExportSettings {
     pub frame_size: Option<(u32, u32)>,
     /// Output frame rate (None = Match Source).
     pub frame_rate: Option<FrameRate>,
+    /// Mod: output height in pixels with the width following the sequence's aspect ratio, both
+    /// even (None = use `scale`). `frame_size` wins when both are set.
+    #[serde(default)]
+    pub frame_height: Option<u32>,
+    /// Mod: put the MP4 / QuickTime index (`moov`) before the media so the file starts playing
+    /// while it downloads. None = the container's default: yes for MP4, no for QuickTime.
+    #[serde(default)]
+    pub faststart: Option<bool>,
     /// How the picture fills a frame of another aspect ratio.
     pub scaling: Scaling,
     /// Pixel aspect ratio (None = square pixels). Signalled in the H.264 VUI.
@@ -451,6 +459,8 @@ impl Default for ExportSettings {
             exr_compression: ExrCompression::None,
             frame_size: None,
             frame_rate: None,
+            frame_height: None,
+            faststart: None,
             scaling: Scaling::default(),
             pixel_aspect: None,
             field_order: FieldOrder::Progressive,
@@ -547,6 +557,9 @@ impl ExportSettings {
         }
         if let Some((width, height)) = self.frame_size {
             filmcraft_project::validate_frame_size(width, height).map_err(ExportError::Unsupported)?;
+        }
+        if let Some(height) = self.frame_height {
+            filmcraft_project::validate_frame_size(2, height).map_err(ExportError::Unsupported)?;
         }
         if let Some(rate) = self.frame_rate
             && (rate.num <= 0

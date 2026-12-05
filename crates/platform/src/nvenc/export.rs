@@ -166,7 +166,8 @@ fn config(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -
     if !matches!(s.h264_pass, H264Pass::Single) || (hevc && s.bitrate_mode == BitrateMode::Vbr2Pass) {
         return Err("two-pass VBR".into());
     }
-    if s.bitrate_mode == BitrateMode::Crf {
+    // Mod: H.264 takes CRF as NVENC's constant quality; H.265 has no such mode here
+    if s.bitrate_mode == BitrateMode::Crf && hevc {
         return Err("CRF (constant quality)".into());
     }
     if !hevc && s.h264_intra_only {
@@ -214,7 +215,13 @@ fn config(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -
         level: if hevc { None } else { s.h264_level },
         sar: s.pixel_aspect,
         bframes: true,
+        crf: constant_quality(s, hevc),
     })
+}
+
+/// Mod: the constant quality an H.264 export asks for (its CRF), if it does.
+fn constant_quality(s: &ExportSettings, hevc: bool) -> Option<f32> {
+    (!hevc && s.bitrate_mode == BitrateMode::Crf).then(|| if s.crf.is_finite() { s.crf } else { filmcraft_export::DEFAULT_CRF })
 }
 
 /// The Export encoder factory (see the module documentation).

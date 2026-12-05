@@ -32,6 +32,7 @@ macro_rules! out {
 
 mod args;
 mod probe;
+mod progress;
 mod project_lock;
 
 use args::{Args, parse_value};
@@ -81,22 +82,42 @@ SUBCOMMANDS
                                 reply adds clipCount, returned and markerCount
   import <file>...              import media into the project
   export <out> [--preset name] [--format f] [--range r] [--start s --end s] [--settings json]
-         [--gpu-rendering auto|off]
-         [--scale f] [--quality 0-100] [--no-audio] [--queue] [--allow-offline]
-                                export the active sequence and wait for it to finish: with an
+         [--gpu-rendering auto|off] [--sequence id|name]
+         [--scale f | --height n] [--fps n] [--bitrate 2M | --crf n | --quality 0-100]
+         [--faststart | --no-faststart] [--progress human|json|off] [--quiet]
+         [--no-audio] [--queue] [--allow-offline]
+                                export the active sequence (or --sequence, an id or a name: it is
+                                exported without being opened, the project is not touched) and wait
+                                for it to finish: with an
                                 export preset (`export --list-presets`; built-in or the user's), or
                                 a format (h264|hevc|prores|dnxhr|apv|mjpeg|mxf-op1a|mxf-opatom|png|tiff|bmp|gif|wav|aiff|aac|mp3, guessed
                                 from the extension); --range entire|inOut|workArea, or a custom
                                 range in seconds; --settings is ExportSettings JSON merged over the
                                 preset; --scale renders at a fraction of the frame size (0.5 =
                                 half); --quality 0-100 for the formats that take one; --no-audio
-                                leaves the sound out; --queue adds to the export queue and runs it
+                                leaves the sound out; --height n sets the picture height (the width
+                                follows the aspect ratio, both even); --fps n converts the frame
+                                rate; --bitrate (2M, 2500k, or bits per second), --crf 0-51 and
+                                --quality 0-100 (H.264: constant quality, 100 best) are alternatives:
+                                give one. A setting the format cannot use is reported in `warnings`
+                                and on stderr, never dropped silently. --faststart puts the index at
+                                the front of an MP4/QuickTime file (MP4 does by default,
+                                --no-faststart turns it off). The preset \"Review proxy (540p)\"
+                                (short name `review`) makes a small review copy: H.264 540 lines,
+                                30 fps, about 2 Mbps, AAC 128 kbps, faststart.
+                                Progress: a line on stderr at most once a second
+                                (`export 42%  frame 1234/2950  0:12 elapsed  ~0:17 left`); --progress
+                                json prints JSON lines on stdout instead ({\"event\":\"progress\",...},
+                                then the result as the last line with \"event\":\"result\", or
+                                {\"event\":\"error\"}); --quiet prints no progress.
+                                --queue adds to the export queue and runs it
                                 instead. Offline media (missing, made offline, unreadable) renders
                                 as placeholder frames: the export then lists it in `offlineMedia`,
                                 warns on stderr and exits 1, unless --allow-offline accepts it
   export --list-presets [query] list export presets (name, category, format) as JSON
-  render --seconds S --out f.png [--scale 0.5] [--allow-offline]
-                                render one Program frame to PNG (offline media: as for export)
+  render --seconds S --out f.png [--scale 0.5] [--sequence id|name] [--allow-offline]
+                                render one Program frame to PNG (offline media: as for export);
+                                --sequence renders that sequence without opening it
   probe <media> [--image-sequence]
                                 media info as JSON, with MXF / Ogg / BWF details; with
                                 --image-sequence <media> is the first numbered still of a sequence
@@ -520,17 +541,7 @@ async fn cli_import(a: &Args) {
     b.finish(a).await;
 }
 
-async fn cli_export(a: &Args) {
-    if a.flag("--list-presets") {
-        let mut b = Backend::open(a);
-        let q = a.pos(1).map(|q| json!({"query": q})).unwrap_or(json!({}));
-        match b.exec("export.presets.list", q).await {
-            Ok(v) => print(a, &v["presets"]),
-            Err(e) => fail(format!("export: {e}")),
-        }
-        return;
-    }
-    let out = a.pos(1).unwrap_or_else(|| usage("export <out> [--preset name | --format f]"));
+fn build_export_params(a: &Args, out: &str) -> Value {
     let mut p = json!({"path": out, "wait": true});
     match (a.opt("--preset"), a.opt("--format")) {
         (Some(preset), f) => {
@@ -544,10 +555,31 @@ async fn cli_export(a: &Args) {
             p["format"] = json!(format);
         }
     }
-    for (k, key) in [("--scale", "scale"), ("--quality", "quality")] {
+    for (k, key) in [("--scale", "scale"), ("--quality", "quality"), ("--crf", "crf"), ("--height", "height"), ("--fps", "fps")] {
         if let Some(v) = a.opt(k) {
             p[key] = parse_value(v);
         }
+    }
+    // Mod: sequence, bitrate and faststart
+    if let Some(v) = a.opt("--sequence") {
+        p["sequence"] = json!(v);
+    }
+    if let Some(v) = a.opt("--bitrate") {
+        filmcraft_engine::export_tools::parse_bitrate_kbps(v).unwrap_or_else(|e| usage(format!("--bitrate: {e}")));
+        p["bitrate"] = json!(v);
+    }
+    match (a.flag("--faststart"), a.flag("--no-faststart")) {
+        (true, true) => usage("--faststart and --no-faststart contradict each other"),
+        (true, false) => p["faststart"] = json!(true),
+        (false, true) => p["faststart"] = json!(false),
+        (false, false) => {}
+    }
+    let given: Vec<&str> = ["--bitrate", "--crf", "--quality"].into_iter().filter(|k| a.opt(k).is_some()).collect();
+    if given.len() > 1 {
+        usage(format!("{} are alternatives: give one", given.join(" and ")));
+    }
+    if a.opt("--height").is_some() && a.opt("--scale").is_some() {
+        usage("--height and --scale are alternatives: give one");
     }
     if let Some(r) = a.opt("--range") {
         p["range"] = json!(r);
@@ -562,24 +594,48 @@ async fn cli_export(a: &Args) {
     if let Some(v) = a.opt("--gpu-rendering") {
         p["gpuRendering"] = json!(v); // off | auto (validated by the export command)
     }
+    p
+}
+
+async fn cli_export(a: &Args) {
+    if a.flag("--list-presets") {
+        let mut b = Backend::open(a);
+        let q = a.pos(1).map(|q| json!({"query": q})).unwrap_or(json!({}));
+        match b.exec("export.presets.list", q).await {
+            Ok(v) => print(a, &v["presets"]),
+            Err(e) => fail(format!("export: {e}")),
+        }
+        return;
+    }
+    let out = a.pos(1).unwrap_or_else(|| usage("export <out> [--preset name | --format f]"));
+    let p = build_export_params(a, out);
+    let mode = progress::Mode::from_args(a).unwrap_or_else(|e| usage(e));
     let mut b = Backend::open(a);
     let t0 = std::time::Instant::now();
     let r = if a.flag("--queue") {
-        let mut q = p.clone();
-        q["start"] = json!(true);
-        b.exec("export.queue.add", q).await.and_then(|v| {
-            let failed: Vec<&Value> = v["items"].as_array().map(|i| i.iter().filter(|x| x["status"] != "done").collect()).unwrap_or_default();
+        progress::queue(&mut b, p.clone(), mode).await.and_then(|v| {
+            let added: Vec<&Value> = v["added"].as_array().into_iter().flatten().collect();
+            let failed: Vec<&Value> =
+                v["items"].as_array().map(|i| i.iter().filter(|x| added.contains(&&x["id"]) && x["status"] != "done").collect()).unwrap_or_default();
             if failed.is_empty() { Ok(v) } else { Err(format!("queue: {}", Value::Array(failed.into_iter().cloned().collect()))) }
         })
     } else {
-        b.exec("file.exportMedia", p).await
+        progress::export(&mut b, p, mode).await
     };
     match r {
         Ok(v) => {
-            print(a, &v);
+            if mode == progress::Mode::Json {
+                // the last line of stdout: the result, tagged
+                let mut tagged = v.clone();
+                tagged["event"] = json!("result");
+                outln!("{}", serde_json::to_string(&tagged).unwrap_or_default());
+            } else {
+                print(a, &v);
+            }
             let written = written_paths(&v, out).join(", ");
             for warning in v.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-                diag(format_args!("filmcraft-cli: warning: {warning} (CLI: --range entire)"));
+                let hint = if warning == filmcraft_engine::export_tools::SINGLE_FRAME_WARNING { " (CLI: --range entire)" } else { "" };
+                diag(format_args!("filmcraft-cli: warning: {warning}{hint}"));
             }
             for warning in export_warnings(&v) {
                 diag(format_args!("filmcraft-cli: warning: {warning}"));
@@ -587,7 +643,12 @@ async fn cli_export(a: &Args) {
             check_offline(a, &offline_media(&v), &format!("export: {written}"));
             diag(format_args!("exported {written} in {:.1}s", t0.elapsed().as_secs_f64()));
         }
-        Err(e) => fail(format!("export: {e}")),
+        Err(e) => {
+            if mode == progress::Mode::Json {
+                outln!("{}", json!({"event": "error", "message": format!("export: {e}")}));
+            }
+            fail(format!("export: {e}"))
+        }
     }
 }
 
@@ -599,9 +660,19 @@ async fn cli_render(a: &Args) {
     let secs: f64 = finite_opt(a, "--seconds").unwrap_or(0.0);
     let scale: f32 = finite_opt(a, "--scale").unwrap_or(1.0);
     let out = a.opt("--out").unwrap_or("frame.png");
-    s.set_playhead(filmcraft_time::Tick::from_seconds_f64(secs));
     let t0 = std::time::Instant::now();
-    let (img, offline) = render_at_playhead(&s, scale).unwrap_or_else(|e| fail(e));
+    let (img, offline) = match a.opt("--sequence") {
+        // Mod: another sequence is rendered where it is: nothing is opened or moved
+        Some(v) => {
+            let seq = filmcraft_engine::export_tools::resolve_sequence(&s.project, &json!(v), "render").unwrap_or_else(|e| fail(e));
+            s.try_render_sequence_with_offline_at(Some(seq), scale, filmcraft_time::Tick::from_seconds_f64(secs)).map_err(|e| e.to_string())
+        }
+        None => {
+            s.set_playhead(filmcraft_time::Tick::from_seconds_f64(secs));
+            render_at_playhead(&s, scale)
+        }
+    }
+    .unwrap_or_else(|e| fail(e));
     let dt = t0.elapsed();
     let png = filmcraft_automation::png_rgba(img.w as u32, img.h as u32, img.over_black_rgba8(), 0).unwrap_or_else(|e| fail(e));
     write_file(out, png).await.unwrap_or_else(|e| fail(format!("{out}: {e}")));

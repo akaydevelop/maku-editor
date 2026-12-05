@@ -543,9 +543,14 @@ impl ExportSettings {
 
     /// Output size, rate, audio format and bitrate for a sequence of `seq_w`×`seq_h` at `seq_rate`.
     pub fn resolve(&self, seq_w: u32, seq_h: u32, seq_rate: FrameRate, seq_sr: u32) -> Resolved {
-        let (mut w, mut h) = match self.frame_size {
-            Some((w, h)) => (w.max(2), h.max(2)),
-            None => (((seq_w as f32 * self.scale).round() as u32).max(2), ((seq_h as f32 * self.scale).round() as u32).max(2)),
+        let (mut w, mut h) = match (self.frame_size, self.frame_height) {
+            (Some((w, h)), _) => (w.max(2), h.max(2)),
+            // Mod: a height alone keeps the sequence's aspect ratio
+            (None, Some(h)) => {
+                let h = h.max(2);
+                ((((f64::from(seq_w) * f64::from(h)) / f64::from(seq_h.max(1))).round() as u32).max(2), h)
+            }
+            (None, None) => (((seq_w as f32 * self.scale).round() as u32).max(2), ((seq_h as f32 * self.scale).round() as u32).max(2)),
         };
         if !self.is_image_sequence() && self.format != Format::Gif {
             w &= !1;

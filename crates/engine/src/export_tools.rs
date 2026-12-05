@@ -8,7 +8,7 @@
 //!   same name. Names compare case- and punctuation-insensitively.
 //! - **Settings.** Every export command takes `preset` (a name), `settings` (an
 //!   [`ExportSettings`] JSON object in camelCase, merged over the preset) and a few flat
-//!   overrides (`format`, `width`/`height`, `fps`, `bitrateKbps`, …), plus `path`, `sequence` and
+//!   overrides (`format`, `width`/`height`, `fps`, `bitrate`, `bitrateKbps`, `crf`, `quality`, `faststart`, …), plus `path`, `sequence` (an id or a name) and
 //!   `range` (`entire` | `inOut` | `workArea` | `custom` with `start…` / `end…` times).
 //! - **Queue** (session state, not saved with the project). `export.queue.add` snapshots the
 //!   project and resolves the settings; `export.queue.start` encodes the ready items one after
@@ -32,7 +32,7 @@ use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, time_p, u64_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, u64_p};
 use crate::{EngineError, Event, Result, Session};
 
 pub const FILE_FORMAT: &str = "filmcraft.export-presets";
@@ -312,9 +312,20 @@ fn apply_flat_overrides(settings: &mut ExportSettings, p: &Value, cmd: &str) -> 
         settings.exr_compression = serde_json::from_value(json!(v)).map_err(|_| bad(cmd, "exrCompression: none | rle | zips | zip"))?;
     }
     match (crate::commands::checked_u32_p(p, "width", cmd)?, crate::commands::checked_u32_p(p, "height", cmd)?) {
-        (Some(w), Some(h)) => settings.frame_size = Some((w, h)),
+        (Some(w), Some(h)) => {
+            settings.frame_size = Some((w, h));
+            settings.frame_height = None;
+        }
         (None, None) => {}
-        _ => return Err(bad(cmd, "provide both width and height")),
+        // Mod: a height alone keeps the sequence's aspect ratio (`--height 540`)
+        (None, Some(h)) => {
+            if f64_p(p, "scale").is_some() {
+                return Err(bad(cmd, "give either `height` or `scale`, not both"));
+            }
+            settings.frame_size = None;
+            settings.frame_height = Some(h);
+        }
+        (Some(_), None) => return Err(bad(cmd, "provide both width and height, or only height")),
     }
     if let Some(v) = p.get("fps") {
         settings.frame_rate = Some(parse_rate(v).ok_or_else(|| bad(cmd, "fps: a number (29.97) or \"num/den\""))?);
@@ -326,7 +337,122 @@ fn apply_flat_overrides(settings: &mut ExportSettings, p: &Value, cmd: &str) -> 
         settings.effects.loudness.enabled = true;
         settings.effects.loudness.target_lufs = v;
     }
+    if let Some(v) = bool_p(p, "faststart") {
+        settings.faststart = Some(v);
+    }
+    apply_rate_control(settings, p, cmd)
+}
+
+/// Mod: `quality` of an H.264 export is the constant quality 0 (smallest) to 100 (best), mapped to
+/// a CRF from 51 down to 15; the CRF it gives is what the encoders get.
+pub fn quality_to_crf(quality: u8) -> f32 {
+    (51.0 - 0.36 * f32::from(quality.min(100))).clamp(0.0, 51.0)
+}
+
+/// `2M`, `2500k`, `2.5m` or a plain number of bits per second as kbit/s (rounded up to a whole
+/// kbit/s): the bitrate options of the CLI and of the `bitrate` parameter.
+pub fn parse_bitrate_kbps(text: &str) -> std::result::Result<u32, String> {
+    let t = text.trim().to_ascii_lowercase();
+    let t = t.strip_suffix("bps").or(t.strip_suffix("b/s")).unwrap_or(&t).trim_end();
+    let (num, scale) = match t.chars().last() {
+        Some('k') => (&t[..t.len() - 1], 1.0),
+        Some('m') => (&t[..t.len() - 1], 1000.0),
+        Some('g') => (&t[..t.len() - 1], 1_000_000.0),
+        _ => (t, 0.001),
+    };
+    let v: f64 = num.trim().parse().map_err(|_| format!("`{text}` is not a bitrate (examples: 2M, 2500k, 2000000)"))?;
+    let kbps = (v * scale).ceil();
+    if !kbps.is_finite() || !(1.0..=2_000_000.0).contains(&kbps) {
+        return Err(format!("bitrate `{text}` is out of range (1 kbit/s to 2 Gbit/s)"));
+    }
+    Ok(kbps as u32)
+}
+
+/// `bitrate`, `bitrateKbps`, `crf` and `quality` pick how the video is rate controlled; at most
+/// one of them may be given. `quality` of an H.264 export (0-100) selects constant quality.
+fn apply_rate_control(settings: &mut ExportSettings, p: &Value, cmd: &str) -> Result<()> {
+    let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    let video = settings.video_format();
+    let h264 = video == Format::H264;
+    let quality_controls = given("quality") && h264;
+    let chosen: Vec<&str> = [("bitrate", given("bitrate")), ("bitrateKbps", given("bitrateKbps")), ("crf", given("crf")), ("quality", quality_controls)]
+        .iter()
+        .filter(|(_, on)| *on)
+        .map(|(k, _)| *k)
+        .collect();
+    if chosen.len() > 1 {
+        return Err(bad(
+            cmd,
+            format!("{} are mutually exclusive: give one of bitrate (a size target), crf or quality (a quality target)", chosen.join(" and ")),
+        ));
+    }
+    if let Some(opt) = given("quality").then_some("quality").or_else(|| (given("crf") && settings.bitrate_mode == BitrateMode::Crf).then_some("crf"))
+        && matches!(video, Format::Hevc | Format::Av1)
+    {
+        return Err(bad(cmd, format!("{opt}: {} export has no constant-quality mode; give `bitrate` (for example 4M)", video.label())));
+    }
+    if let Some(v) = p.get("bitrate").filter(|v| !v.is_null()) {
+        let kbps = match v {
+            Value::String(t) => parse_bitrate_kbps(t),
+            Value::Number(n) => parse_bitrate_kbps(&n.to_string()),
+            other => Err(format!("bitrate: expected `2M`, `2500k` or a number of bits per second, got {other}")),
+        }
+        .map_err(|e| bad(cmd, e))?;
+        settings.bitrate_kbps = kbps;
+        settings.adaptive_bitrate = None;
+    }
+    // a bitrate target replaces the constant quality of a preset (the 10-bit masters), unless the
+    // mode was named
+    if (given("bitrate") || given("bitrateKbps")) && !given("bitrateMode") && settings.bitrate_mode == BitrateMode::Crf {
+        settings.bitrate_mode = BitrateMode::Vbr1Pass;
+    }
+    if quality_controls {
+        let q = u64_p(p, "quality").map_or(0, |q| q.min(100)) as u8;
+        if given("bitrateMode") && settings.bitrate_mode != BitrateMode::Crf {
+            return Err(bad(cmd, "quality selects constant quality: leave bitrateMode out, or use `bitrate`"));
+        }
+        settings.bitrate_mode = BitrateMode::Crf;
+        settings.crf = quality_to_crf(q);
+    }
     Ok(())
+}
+
+/// Mod: what the request asked for that this export cannot do (a setting the format has no use
+/// for), so that the caller is told instead of the setting being dropped silently.
+pub fn settings_notices(p: &Value, settings: &ExportSettings) -> Vec<String> {
+    let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    let label = settings.format.label();
+    let mut out = Vec::new();
+    if !settings.has_video() {
+        for k in ["width", "height", "fps", "bitrate", "bitrateKbps", "crf", "quality", "faststart"] {
+            if given(k) {
+                out.push(format!("`{k}` is ignored: {label} has no picture"));
+            }
+        }
+        return out;
+    }
+    let video = settings.video_format();
+    let bitrate_driven = matches!(video, Format::H264 | Format::Hevc | Format::Av1);
+    for k in ["bitrate", "bitrateKbps"] {
+        if given(k) && !bitrate_driven {
+            out.push(format!("`{k}` is ignored: {} sets its own data rate (choose H.264 to control the bitrate)", video.label()));
+        }
+    }
+    if given("crf") && video != Format::H264 {
+        out.push(format!("`crf` is ignored: {} has no constant-quality mode", video.label()));
+    }
+    if given("crf") && given("bitrateMode") && settings.bitrate_mode != BitrateMode::Crf {
+        out.push("`crf` is ignored: bitrateMode is not crf".to_string());
+    }
+    if given("quality") && !matches!(video, Format::H264 | Format::Mjpeg | Format::JpegSequence) {
+        out.push(format!("`quality` is ignored: {} has no quality setting (H.264 and JPEG have)", video.label()));
+    }
+    let container =
+        matches!(video, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg) && !settings.format.is_mxf();
+    if given("faststart") && !container {
+        out.push(format!("`faststart` is ignored: {label} is not an MP4 or QuickTime file"));
+    }
+    out
 }
 
 fn parse_hardware_encoding(value: &Value, cmd: &str) -> Result<HardwareEncoding> {
@@ -345,14 +471,64 @@ fn parse_gpu_rendering(value: &Value, cmd: &str) -> Result<GpuRendering> {
     }
 }
 
-/// The sequence an export command targets (`sequence` param, else the active one).
+/// The sequence an export command targets (`sequence` param: an id or a name; else the active one).
 pub fn sequence_param(s: &Session, p: &Value, cmd: &str) -> Result<ItemId> {
-    match u64_p(p, "sequence") {
-        Some(id) => {
-            let id = ItemId(id);
-            s.project.sequence(id).map(|_| id).ok_or_else(|| bad(cmd, "no such sequence"))
-        }
+    match p.get("sequence").filter(|v| !v.is_null()) {
+        Some(v) => resolve_sequence(&s.project, v, cmd),
         None => s.state.active_sequence.ok_or(EngineError::NoSequence),
+    }
+}
+
+/// The sequences of `project` as `12 "Main", 15 "Short 1"` for an error message.
+fn sequence_list(project: &Project) -> String {
+    let mut all: Vec<(u64, &str)> = project.sequences().map(|i| (i.id.0, i.name.as_str())).collect();
+    all.sort_unstable();
+    if all.is_empty() {
+        return "the project has no sequences".to_string();
+    }
+    let more = all.len().saturating_sub(20);
+    let mut text = all.iter().take(20).map(|(id, name)| format!("{id} \"{name}\"")).collect::<Vec<_>>().join(", ");
+    if more > 0 {
+        text.push_str(&format!(", and {more} more"));
+    }
+    text
+}
+
+/// Mod: a sequence given by id (`12`, or `"12"`) or by name. A name matches exactly, else
+/// ignoring case; a name that several sequences carry is an error that lists them, so is one that
+/// none carries (it lists the sequences there are).
+pub fn resolve_sequence(project: &Project, v: &Value, cmd: &str) -> Result<ItemId> {
+    let id_of = |n: u64| Some(ItemId(n)).filter(|id| project.sequence(*id).is_some());
+    let text = match v {
+        Value::Number(n) => {
+            let found = n.as_u64().and_then(id_of);
+            return found.ok_or_else(|| bad(cmd, format!("no sequence with id {n}; sequences: {}", sequence_list(project))));
+        }
+        Value::String(t) => t.trim(),
+        other => return Err(bad(cmd, format!("sequence: expected a sequence id or name, got {other}"))),
+    };
+    if let Some(id) = text.parse::<u64>().ok().and_then(id_of) {
+        return Ok(id);
+    }
+    let named = |exact: bool| -> Vec<&filmcraft_project::ProjectItem> {
+        project.sequences().filter(|i| if exact { i.name == text } else { i.name.to_lowercase() == text.to_lowercase() }).collect()
+    };
+    let mut hits = named(true);
+    if hits.is_empty() {
+        hits = named(false);
+    }
+    hits.sort_by_key(|i| i.id.0);
+    match hits.as_slice() {
+        [one] => Ok(one.id),
+        [] => Err(bad(cmd, format!("no sequence `{text}`; sequences: {}", sequence_list(project)))),
+        many => Err(bad(
+            cmd,
+            format!(
+                "`{text}` names {} sequences ({}); give the id of the one you mean",
+                many.len(),
+                many.iter().map(|i| format!("{} \"{}\"", i.id.0, i.name)).collect::<Vec<_>>().join(", ")
+            ),
+        )),
     }
 }
 
@@ -370,11 +546,15 @@ pub fn single_frame_in_out(q: &filmcraft_project::Sequence, range: TimeRange) ->
     (q.mark_in.is_some() || q.mark_out.is_some()) && range.duration > Tick::ZERO && rate.frame_at(range.start) == rate.frame_at(range.end() - Tick(1))
 }
 
-const SINGLE_FRAME_WARNING: &str = "In/Out range is 1 frame; pass range: entire for the whole sequence";
+pub const SINGLE_FRAME_WARNING: &str = "In/Out range is 1 frame; pass range: entire for the whole sequence";
 
 fn range_with_warnings(s: &Session, project: &Project, seq: ItemId, v: Option<&Value>, p: &Value, cmd: &str) -> Result<(Option<TimeRange>, Vec<&'static str>)> {
     let q = project.sequence(seq).ok_or(EngineError::NoSequence)?;
     q.check_bounds().map_err(|e| bad(cmd, e))?;
+    // Mod: frames and timecodes count in the exported sequence's own rate, not the active one's
+    let time_p = |_: &Session, p: &Value, prefix: &str| {
+        crate::commands::time_p_at(p, prefix, q.settings.frame_rate, q.settings.drop_frame, s.state.playheads.get(&seq).copied().unwrap_or_default())
+    };
     let fd = q.settings.frame_rate.frame_duration();
     let whole = TimeRange::from_bounds(Tick::ZERO, q.duration().max(fd));
     let mode = match v {
@@ -621,6 +801,7 @@ pub fn export_media(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let project = s.project.clone();
     let (range, warnings) = range_with_warnings(s, &project, seq, p.get("range"), p, cmd)?;
+    let warnings: Vec<String> = warnings.iter().map(|w| w.to_string()).chain(settings_notices(p, &settings)).collect();
     settings.range = range;
     settings.path = output_path(s, p, seq, &settings, None);
     let wait = bool_p(p, "wait").unwrap_or(false);
@@ -809,7 +990,7 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "export.queue.add";
     let (preset, settings) = settings_from_params(s, p, cmd)?;
     let seqs: Vec<ItemId> = match p.get("sequences").and_then(Value::as_array) {
-        Some(a) => a.iter().filter_map(Value::as_u64).map(ItemId).collect(),
+        Some(a) => a.iter().map(|v| resolve_sequence(&s.project, v, cmd)).collect::<Result<_>>()?,
         None => vec![sequence_param(s, p, cmd)?],
     };
     if seqs.is_empty() {
@@ -829,7 +1010,7 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
     let mut ids = Vec::new();
     let mut n = 0usize;
     let mut items = Vec::new();
-    let mut warnings = Vec::new();
+    let mut warnings: Vec<String> = settings_notices(p, &settings);
     for &seq in &seqs {
         for r in &ranges {
             let mut st = settings.clone();
@@ -839,7 +1020,7 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
             };
             let (range, range_warnings) = range_param(s, &project, seq, *r, times, cmd)?;
             st.range = range;
-            warnings.extend(range_warnings);
+            warnings.extend(range_warnings.iter().map(|w| w.to_string()));
             // several ranges of one sequence get numbered names; several sequences their own names
             let suffix = if many && (ranges.len() > 1 || str_p(p, "path").is_some_and(|x| !is_folder(&expand_home(x)))) { Some(n) } else { None };
             st.path = output_path(s, p, seq, &st, suffix);
@@ -1247,11 +1428,11 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("export.presets.import", "Import Export Presets", r#"{"path":str}"#, always, presets_import, true),
         spec("export.presets.export", "Export Export Presets", r#"{"path":str,"names":[str]?}"#, always, presets_export, false),
         spec("export.formats", "List Export Formats", "{}", always, formats, false),
-        spec("export.resolve", "Resolve Export Settings", "{…settings params, \"path\":str?}", has_seq, resolve, false),
+        spec("export.resolve", "Resolve Export Settings", r#"{…settings params,"sequence":id|name?,"path":str?}"#, has_seq, resolve, false),
         spec(
             "export.queue.add",
             "Send to Export Queue",
-            r#"{…settings params,"path":str|dir?,"sequences":[id]?,"ranges":[range]?,"start":bool?,"wait":bool?}"#,
+            r#"{…settings params,"path":str|dir?,"sequence":id|name?,"sequences":[id|name]?,"ranges":[range]?,"start":bool?,"wait":bool?}"#,
             has_seq,
             queue_add,
             true,

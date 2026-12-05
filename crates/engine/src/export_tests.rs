@@ -367,10 +367,15 @@ fn verify_builtin_preset(session: &mut Session, directory: &Scratch, preset: &Va
 }
 
 fn frame_size(settings: &Value) -> (u64, u64) {
-    match settings["frameSize"].as_array() {
-        Some(size) => (size[0].as_u64().unwrap(), size[1].as_u64().unwrap()),
-        None => (1920, 1080),
+    if let Some(size) = settings["frameSize"].as_array() {
+        return (size[0].as_u64().unwrap(), size[1].as_u64().unwrap());
     }
+    // Mod: a preset can specify only `frameHeight` (aspect follows the 1920x1080 demo sequence)
+    if let Some(h) = settings["frameHeight"].as_u64() {
+        let w = ((1920.0 * h as f64 / 1080.0).round() as u64) & !1;
+        return (w, h & !1);
+    }
+    (1920, 1080)
 }
 
 fn is_image_sequence(format: &str) -> bool {
@@ -476,7 +481,12 @@ fn verify_opatom_preset(name: &str, format_name: &str, output: &str, probe_resul
 fn verify_video_preset(name: &str, format: &str, format_name: &str, settings: &Value, probe_result: &Value, width: u64, height: u64) {
     let video = stream(probe_result, "video").unwrap_or_else(|| panic!("{name}: no video"));
     assert_eq!((video["width"].as_u64().unwrap(), video["height"].as_u64().unwrap()), (width, height), "{name}");
-    assert_eq!(video["r_frame_rate"], "24000/1001", "{name}");
+    // Mod: a preset can convert the output frame rate (e.g. Review proxy at 30/1)
+    let expected_rate = match settings["frameRate"].as_object() {
+        Some(r) => format!("{}/{}", r["num"].as_u64().unwrap(), r["den"].as_u64().unwrap()),
+        None => "24000/1001".to_string(),
+    };
+    assert_eq!(video["r_frame_rate"], expected_rate, "{name}");
     let audio = stream(probe_result, "audio").unwrap_or_else(|| panic!("{name}: no audio"));
     assert_eq!(audio["sample_rate"], "48000", "{name}");
     assert_eq!(audio["channels"], 2, "{name}");
@@ -503,7 +513,9 @@ fn verify_h264_preset(name: &str, format_name: &str, settings: &Value, video: &V
     assert_eq!(video["profile"], profile, "{name}");
     assert_eq!(video["pix_fmt"], pix, "{name}");
     assert_eq!(audio["codec_name"], "aac", "{name}");
-    assert!((num(&audio["bit_rate"]) / 1000.0 - 320.0).abs() < 80.0, "{name}: AAC {}", audio["bit_rate"]);
+    // Mod: honour each preset's configured AAC bitrate (e.g. 128 kbps for Review proxy)
+    let expected_audio_kbps = settings["audio"]["bitrate_kbps"].as_f64().unwrap_or(320.0);
+    assert!((num(&audio["bit_rate"]) / 1000.0 - expected_audio_kbps).abs() < 80.0, "{name}: AAC {}", audio["bit_rate"]);
 }
 
 fn verify_prores_preset(name: &str, settings: &Value, video: &Value, audio: &Value, bitrate: f64, pixel_rate: f64, format_name: &str) {

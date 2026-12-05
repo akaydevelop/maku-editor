@@ -124,6 +124,12 @@ pub struct RenderParams {
     /// Longest side of the PNG (default 960).
     #[serde(default)]
     pub max_side: Option<u32>,
+    /// Mod: the sequence to render, by id or by name (default: the active sequence). The project and
+    /// the active sequence stay as they are. Without `seconds` the frame at that sequence's
+    /// playhead is rendered (in the live app, which has no playhead to read for a sequence that is
+    /// not active: the first frame).
+    #[serde(default)]
+    pub sequence: Option<Value>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -429,7 +435,7 @@ impl FilmcraftMcp {
 
     #[tool(
         title = "Render a preview",
-        description = "The active sequence's frame at `seconds` (default: the playhead) as PNG, same as render_frame (bridge mode: Program monitor screenshot).",
+        description = "The frame of the active sequence (or of `sequence`, an id or a name) at `seconds` (default: the playhead) as PNG, same as render_frame (bridge mode: Program monitor screenshot).",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
     async fn render_preview(&self, p: Parameters<RenderParams>) -> Result<CallToolResult, McpError> {
@@ -465,7 +471,7 @@ impl FilmcraftMcp {
 
     #[tool(
         title = "Render a frame",
-        description = "Render the active sequence's frame (at `seconds` or the playhead) and return it as PNG.",
+        description = "Render a frame (at `seconds` or the playhead) of the active sequence, or of `sequence` (an id or a name) without opening it, and return it as PNG.",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
     async fn render_frame(&self, Parameters(p): Parameters<RenderParams>) -> Result<CallToolResult, McpError> {
@@ -475,12 +481,23 @@ impl FilmcraftMcp {
                 let s = s.clone();
                 let r = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, AutomationError> {
                     let g = s.lock().unwrap_or_else(PoisonError::into_inner);
+                    // Mod: `sequence` renders that sequence, not the active one, and changes neither
+                    let seq = match p.sequence.as_ref().filter(|v| !v.is_null()) {
+                        Some(v) => Some(
+                            filmcraft_engine::export_tools::resolve_sequence(&g.project, v, "render_frame")
+                                .map_err(|e| AutomationError::Other(e.to_string()))?,
+                        ),
+                        None => None,
+                    };
                     // read-only: render at `seconds` without moving the playhead (#114)
-                    let t = p.seconds.map_or_else(|| g.playhead(), filmcraft_time::Tick::from_seconds_f64);
-                    let (w, h) =
-                        g.active_sequence().map(|q| (q.settings.width, q.settings.height)).ok_or_else(|| AutomationError::Other("no sequence".into()))?;
+                    let t = p.seconds.map_or_else(|| seq.map_or_else(|| g.playhead(), |id| g.playhead_of(id)), filmcraft_time::Tick::from_seconds_f64);
+                    let (w, h) = seq
+                        .and_then(|id| g.project.sequence(id))
+                        .or_else(|| g.active_sequence())
+                        .map(|q| (q.settings.width, q.settings.height))
+                        .ok_or_else(|| AutomationError::Other("no sequence".into()))?;
                     let scale = render_scale(max, w, h);
-                    let img = g.try_render_program_at(scale, t).map_err(|e| AutomationError::Other(e.to_string()))?;
+                    let img = g.try_render_sequence_at(seq, scale, t).map_err(|e| AutomationError::Other(e.to_string()))?;
                     png_rgba(img.w as u32, img.h as u32, img.over_black_rgba8(), max)
                 })
                 .await
@@ -490,6 +507,7 @@ impl FilmcraftMcp {
                     Err(e) => fail(e),
                 })
             }
+            Backend::Bridge(_) if p.sequence.as_ref().is_some_and(|v| !v.is_null()) => self.render_other_sequence(&p, max).await,
             Backend::Bridge(b) => {
                 // held until the playhead is back, also for the no-`seconds` screenshot, which must not catch another call's seek
                 let _turn = self.render_lock.lock().await;
@@ -736,6 +754,37 @@ impl ServerHandler for FilmcraftMcp {
 }
 
 /// Render scale that fits the longest side of a `w` x `h` sequence into `max_side` (never upscales; 0 = no limit, as in `png_rgba`).
+impl FilmcraftMcp {
+    /// Mod: `render_frame` of a sequence in the live app, which shows only the active sequence in
+    /// its Program monitor: the app exports the one frame as a PNG still (nothing in the project,
+    /// the open sequences or the playhead changes) and the file is read back.
+    async fn render_other_sequence(&self, p: &RenderParams, max: u32) -> Result<CallToolResult, McpError> {
+        let Some(seq) = p.sequence.clone() else { return Ok(fail("render_frame: no sequence")) };
+        let at = p.seconds.unwrap_or(0.0).max(0.0);
+        let size = match self.run("export.resolve", json!({"sequence": seq, "format": "png"})).await {
+            Ok(v) => v,
+            Err(e) => return Ok(fail(e)),
+        };
+        let side = |k: &str| size["output"][k].as_u64().unwrap_or(1).max(1) as u32;
+        let scale = render_scale(max, side("width"), side("height"));
+        let dir = match tempfile::tempdir() {
+            Ok(dir) => dir,
+            Err(e) => return Ok(fail(format!("render_frame: {e}"))),
+        };
+        let path = dir.path().join("frame.png").to_string_lossy().into_owned();
+        // the range holds the frame at `at` (and perhaps the next): the first still is the frame wanted
+        let params = json!({"sequence": seq, "format": "png", "path": path, "scale": scale, "range": "custom", "startSeconds": at, "endSeconds": at + 0.02, "wait": true});
+        let first = match self.run("file.exportMedia", params).await {
+            Ok(v) => v["path"].as_str().map(str::to_string).unwrap_or(path),
+            Err(e) => return Ok(fail(e)),
+        };
+        Ok(match std::fs::read(&first) {
+            Ok(png) => png_result(&png, "rendered frame"),
+            Err(e) => fail(format!("render_frame: {first}: {e}")),
+        })
+    }
+}
+
 fn render_scale(max_side: u32, w: u32, h: u32) -> f32 {
     if max_side == 0 {
         return 1.0;

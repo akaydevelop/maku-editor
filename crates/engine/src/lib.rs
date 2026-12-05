@@ -972,6 +972,13 @@ impl Session {
         if by_selection.is_ok() {
             return by_selection;
         }
+        // Mod: export commands with an explicit `sequence` / `sequences` target work even when no
+        // sequence is currently open in the timeline.
+        if matches!(spec.id, "file.exportMedia" | "export.resolve" | "export.queue.add" | "export.quick")
+            && (params.get("sequence").is_some_and(|v| !v.is_null()) || params.get("sequences").is_some_and(|v| !v.is_null()))
+        {
+            return Ok(());
+        }
         let clips = commands::named_clips(self, spec, params);
         let items = commands::named_items(self, spec, params);
         // clips were named but none is one of the active sequence: say which and why, rather
@@ -1354,7 +1361,7 @@ impl Session {
     /// Render the active sequence at the playhead in its working colour space (HDR values kept;
     /// for scopes and analysis).
     pub fn render_program_working(&self, scale: f32) -> Option<filmcraft_render::Image> {
-        let seq = self.renderable_sequence(scale).ok()?;
+        let seq = self.renderable_sequence(None, scale).ok()?;
         let provider = self.media.provider(self.project.clone(), self.services.clone());
         let opts = filmcraft_render::RenderOptions { scale, working_output: true, ..Default::default() };
         Some(filmcraft_render::render_sequence(&self.project, seq, self.playhead(), opts, &provider))
@@ -1380,21 +1387,54 @@ impl Session {
     /// [`Session::try_render_program_at`], also naming the offline items the frame drew the slate
     /// for (#1054).
     pub fn try_render_program_with_offline_at(&self, scale: f32, t: Tick) -> Result<(filmcraft_render::Image, Vec<media_pool::OfflineMedia>)> {
+        self.try_render_sequence_with_offline_at(None, scale, t)
+    }
+
+    /// Mod: the playhead of sequence `seq` (the active sequence's is [`Session::playhead`]).
+    pub fn playhead_of(&self, seq: ItemId) -> Tick {
+        self.state.playheads.get(&seq).copied().unwrap_or_default()
+    }
+
+    /// Mod: [`Session::try_render_program_with_offline_at`] for sequence `seq` (`None` = the active
+    /// one), whichever sequence is active, without moving any playhead or opening it.
+    pub fn try_render_sequence_with_offline_at(
+        &self,
+        seq: Option<ItemId>,
+        scale: f32,
+        t: Tick,
+    ) -> Result<(filmcraft_render::Image, Vec<media_pool::OfflineMedia>)> {
         let provider = self.media.provider(self.project.clone(), self.services.clone()).recording();
-        let img = self.render_program_with(scale, t, &provider)?;
+        let img = self.render_sequence_with(seq, scale, t, &provider)?;
         Ok((img, provider.offline_used()))
     }
 
+    /// Mod: [`Session::try_render_program_at`] for sequence `seq` (`None` = the active one).
+    pub fn try_render_sequence_at(&self, seq: Option<ItemId>, scale: f32, t: Tick) -> Result<filmcraft_render::Image> {
+        self.render_sequence_with(seq, scale, t, &self.media.provider(self.project.clone(), self.services.clone()))
+    }
+
     fn render_program_with(&self, scale: f32, t: Tick, provider: &dyn filmcraft_render::SourceProvider) -> Result<filmcraft_render::Image> {
-        let seq = self.renderable_sequence(scale)?;
-        let t = self.sequence_rate().snap(t.max(Tick::ZERO));
+        self.render_sequence_with(None, scale, t, provider)
+    }
+
+    fn render_sequence_with(
+        &self,
+        seq: Option<ItemId>,
+        scale: f32,
+        t: Tick,
+        provider: &dyn filmcraft_render::SourceProvider,
+    ) -> Result<filmcraft_render::Image> {
+        let seq = self.renderable_sequence(seq, scale)?;
+        let rate = self.project.sequence(seq).map(|q| q.settings.frame_rate).unwrap_or_default();
+        let t = rate.snap(t.max(Tick::ZERO));
         let opts = filmcraft_render::RenderOptions { scale, captions: true, ..Default::default() };
         Ok(filmcraft_render::render_sequence(&self.project, seq, t, opts, provider))
     }
 
-    /// The active sequence, if a frame of it at `scale` is within the image size limits.
-    fn renderable_sequence(&self, scale: f32) -> Result<ItemId> {
-        let id = self.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    /// Sequence `seq` (`None` = the active one), if a frame of it at `scale` is within the image
+    /// size limits.
+    fn renderable_sequence(&self, seq: Option<ItemId>, scale: f32) -> Result<ItemId> {
+        let id = seq.or(self.state.active_sequence).ok_or(EngineError::NoSequence)?;
         let seq = self.project.sequence(id).ok_or(EngineError::NoSequence)?;
         if !scale.is_finite() || scale <= 0.0 {
             return Err(EngineError::Other(format!("render scale {scale} must be finite and positive")));
@@ -1470,6 +1510,8 @@ mod color_tests;
 mod essential_sound_tests;
 #[cfg(test)]
 mod explicit_targets_tests;
+#[cfg(test)]
+mod export_review_tests;
 #[cfg(test)]
 mod export_tests;
 #[cfg(test)]
