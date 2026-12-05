@@ -258,6 +258,10 @@ fn main() -> eframe::Result {
         }
     };
     reject_nightly_cli_overrides(nightly, &launch);
+    // Mod: the start-up splash appears at once (Windows), before the graphics checks and device
+    // set-up that keep the main window from showing; it closes when the window first paints.
+    // Not for an agent's start (`--control`), which must not put anything on the screen's top.
+    let (splash, splash_done) = start_splash(&launch);
     let migrated = if launch.data_dir.is_none() { filmcraft_engine::autosave::ensure_migrated_from_legacy() } else { None };
     let data_root = launch.data_dir.clone().or_else(default_data_dir);
     let log_dir = data_root.as_ref().map(|d| d.join(logging::LOG_DIR));
@@ -267,20 +271,7 @@ fn main() -> eframe::Result {
     }
     // The log file lives next to the crash logs; opened after the arguments, so `--help`,
     // `--version` and usage errors leave no file behind. Records logged until now go in first.
-    let mut log_file = None;
-    if let Some(logger) = logger {
-        match log_dir.as_deref().map(|d| logger.attach_dir(d)) {
-            Some(Ok(path)) => {
-                log::info!("log file {}", path.display());
-                log_file = Some(path);
-            }
-            Some(Err(e)) => log::warn!("no log file: {e}"),
-            None => {
-                logger.stderr_only();
-                log::warn!("no log file: no data directory (set FILMCRAFT_DATA_DIR or --data-dir)");
-            }
-        }
-    }
+    let log_file = attach_log_file(logger, log_dir.as_deref());
     app_nap::disable();
     // The dev desktop entry is stable-only state under the XDG data dir; a Nightly profile is
     // fenced away from it and the Launcher owns its own entry.
@@ -303,15 +294,7 @@ fn main() -> eframe::Result {
     // that worked, so a driver that hangs moves on to the next mode, or ends in a message saying
     // what each mode did, instead of a FilmCraft that runs with no window (#1061, #2634).
     if let Err(msg) = graphics::probe::choose(&mut graphics, launch.graphics.is_some(), backend_override.is_some(), log_file.as_deref()) {
-        log::error!("{msg}");
-        filmcraft_ui_egui::crash::record(&msg);
-        graphics.abandon();
-        let _ = rfd::MessageDialog::new()
-            .set_title(filmcraft_ui_egui::os_window::name())
-            .set_description(&msg)
-            .set_level(rfd::MessageLevel::Error)
-            .show();
-        std::process::exit(1);
+        no_graphics(&mut graphics, &msg, splash);
     }
     // The GPU export renderer creates its own wgpu instance with every backend; after a start
     // fell back, that would load the driver that failed. Exports then composite on the CPU.
@@ -354,7 +337,7 @@ fn main() -> eframe::Result {
         // Before eframe creates the wgpu instance (e.g. no OpenGL on Windows, see graphics.rs).
         graphics::apply(&mut options, graphics.mode(), backend_override);
         let app_created = Arc::new(AtomicBool::new(false));
-        let creator = app_creator(launch.clone(), graphics.clone(), Arc::clone(&app_created), session_notice.clone());
+        let creator = app_creator(launch.clone(), graphics.clone(), Arc::clone(&app_created), session_notice.clone(), splash_done.clone());
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eframe::run_native(filmcraft_ui_egui::os_window::name(), options, creator)));
         let app_created = app_created.load(Ordering::Relaxed);
         let result = match run {
@@ -425,11 +408,7 @@ fn main() -> eframe::Result {
         }
         log::error!("{msg}");
         filmcraft_ui_egui::crash::record(&msg);
-        let _ = rfd::MessageDialog::new()
-            .set_title(filmcraft_ui_egui::os_window::name())
-            .set_description(&msg)
-            .set_level(rfd::MessageLevel::Error)
-            .show();
+        let _ = rfd::MessageDialog::new().set_title(filmcraft_ui_egui::os_window::name()).set_description(&msg).set_level(rfd::MessageLevel::Error).show();
     }
     started
 }
@@ -476,6 +455,53 @@ fn panic_text(panic: &(dyn std::any::Any + Send)) -> &str {
     panic.downcast_ref::<String>().map(String::as_str).or_else(|| panic.downcast_ref::<&str>().copied()).unwrap_or("no message")
 }
 
+/// Send the log to a file in `log_dir` (none without a data directory: stderr only).
+fn attach_log_file(logger: Option<&'static logging::AppLogger>, log_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    if let Some(logger) = logger {
+        match log_dir.map(|d| logger.attach_dir(d)) {
+            Some(Ok(path)) => {
+                log::info!("log file {}", path.display());
+                return Some(path);
+            }
+            Some(Err(e)) => log::warn!("no log file: {e}"),
+            None => {
+                logger.stderr_only();
+                log::warn!("no log file: no data directory (set FILMCRAFT_DATA_DIR or --data-dir)");
+            }
+        }
+    }
+    None
+}
+
+/// No graphics mode worked: record why, close the splash, say so and exit.
+fn no_graphics(graphics: &mut graphics::GraphicsStart, msg: &str, splash: Option<filmcraft_platform::splash::Splash>) -> ! {
+    log::error!("{msg}");
+    filmcraft_ui_egui::crash::record(msg);
+    graphics.abandon();
+    drop(splash);
+    let _ = rfd::MessageDialog::new().set_title(filmcraft_ui_egui::os_window::name()).set_description(msg).set_level(rfd::MessageLevel::Error).show();
+    std::process::exit(1);
+}
+
+/// What tells the splash to fade out once the window is up.
+type SplashDone = Option<Arc<dyn Fn() + Send + Sync>>;
+
+/// Mod: show the start-up splash, except under automation (`--control`).
+fn start_splash(launch: &Launch) -> (Option<filmcraft_platform::splash::Splash>, SplashDone) {
+    if launch.control_port.is_some() {
+        return (None, None);
+    }
+    let splash = filmcraft_platform::splash::Splash::show(splash_logo);
+    let done: Arc<dyn Fn() + Send + Sync> = Arc::new(splash.finisher());
+    (Some(splash), Some(done))
+}
+
+/// Mod: the logo the start-up splash animates (decoded on the splash's own thread).
+fn splash_logo() -> Option<filmcraft_platform::splash::Logo> {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/app-icon/hicolor/256x256/apps/ai.storyteller.filmcraft.png")).ok()?;
+    Some((icon.width, icon.height, icon.rgba))
+}
+
 /// The main window's options; built for each start attempt (they hold a one-shot hook).
 fn native_options(agent: bool) -> eframe::NativeOptions {
     eframe::NativeOptions {
@@ -514,6 +540,7 @@ fn app_creator(
     graphics: graphics::GraphicsStart,
     created: Arc<AtomicBool>,
     session_notice: Option<SessionNotice>,
+    splash_done: SplashDone,
 ) -> eframe::AppCreator<'static> {
     let Launch { control_port, control_input_only, files, demo, startup_flag, recover, data_dir, graphics: _ } = launch;
     Box::new(move |cc| {
@@ -539,6 +566,17 @@ fn app_creator(
             let start = graphics.clone();
             filmcraft_ui_egui::graphics_notice::GraphicsNotice::new(graphics.mode().label(), Box::new(move || start.reset_to_default()))
         });
+        // Mod: the splash fades out once the window has painted its first frame.
+        if let Some(done) = splash_done.clone() {
+            cc.egui_ctx.on_end_pass(
+                "splash",
+                Arc::new(move |ui| {
+                    if ui.ctx().cumulative_frame_nr() >= 1 {
+                        done();
+                    }
+                }),
+            );
+        }
         let confirmed = AtomicBool::new(false);
         cc.egui_ctx.on_end_pass(
             "graphics-start",
@@ -678,7 +716,7 @@ fn app_creator(
             app.hooks.run_dialog = Some(Box::new(run_dialog_off_thread));
         }
         app.hooks.open_path = Some(Box::new(open_path));
-        // Help menu, About and Discord links (#642): eframe is built without its `links`
+        // Help menu, About and Home screen links (#642): eframe is built without its `links`
         // feature, so `ctx.open_url` does nothing on the desktop. Detached, so a launcher
         // that waits for the browser never freezes the UI.
         app.hooks.open_url = Some(Box::new(|url: &str| open::that_detached(url).map_err(|e| e.to_string())));

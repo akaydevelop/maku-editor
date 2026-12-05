@@ -158,7 +158,7 @@ fn audio_gain(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
                 if c.clicked() {
                     keep = false;
                 }
-                let o = ui.add(egui::Button::new(egui::RichText::new(tl!("OK")).color(egui::Color32::WHITE)).fill(app.tokens.accent));
+                let o = ui.add(egui::Button::new(egui::RichText::new(tl!("OK")).color(app.tokens.on_accent())).fill(app.tokens.accent));
                 elems.push(("audioGain.ok".into(), o.rect, "OK".into()));
                 if o.clicked() {
                     apply = true;
@@ -290,7 +290,7 @@ fn add_tracks(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
             }
             ui.add_space(10.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let o = ui.add(egui::Button::new(egui::RichText::new(tl!("OK")).color(egui::Color32::WHITE)).fill(app.tokens.accent));
+                let o = ui.add(egui::Button::new(egui::RichText::new(tl!("OK")).color(app.tokens.on_accent())).fill(app.tokens.accent));
                 elems.push(("addTracks.ok".into(), o.rect, "OK".into()));
                 if o.clicked() {
                     apply = true;
@@ -392,7 +392,7 @@ fn delete_tracks(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
                 }
                 let o = ui.add_enabled(
                     draft.video || draft.audio || (draft.captions && !cnames.is_empty()),
-                    egui::Button::new(egui::RichText::new(tl!("OK")).color(egui::Color32::WHITE)).fill(app.tokens.accent),
+                    egui::Button::new(egui::RichText::new(tl!("OK")).color(app.tokens.on_accent())).fill(app.tokens.accent),
                 );
                 elems.push(("deleteTracks.ok".into(), o.rect, "OK".into()));
                 if o.clicked() {
@@ -461,11 +461,10 @@ fn about(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// About ▸ About: version, licence and the ArtCraft community links. Joining the Discord is the
-/// first, accented button.
+/// About ▸ About: version, licence and the project links (Mod: Maku Editor's repository and
+/// issues only).
 ///
-/// Automation ids: `about.discord`, `about.website`, `about.appPage`, `about.github`,
-/// `about.reportIssue`.
+/// Automation ids: `about.github`, `about.reportIssue`.
 fn about_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use crate::icons::{self, Icon};
     use crate::links;
@@ -499,7 +498,7 @@ fn about_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             egui::Color32::TRANSPARENT
         };
         ui.painter().rect_filled(r, 6.0, bg);
-        let fg = if primary { egui::Color32::WHITE } else { t.text };
+        let fg = if primary { t.on_accent() } else { t.text };
         let ir = egui::Rect::from_center_size(egui::pos2(r.min.x + 20.0, r.center().y), egui::vec2(18.0, 18.0));
         icons::paint(ui.painter(), ir, icon, fg);
         ui.painter().text(
@@ -513,10 +512,6 @@ fn about_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             links::open(app, ui.ctx(), url);
         }
     };
-    link(ui, "discord", Icon::Chat, tl!("Join the ArtCraft Discord"), links::DISCORD, true);
-    ui.add_space(6.0);
-    link(ui, "website", Icon::Globe, "getartcraft.com", links::WEBSITE, false);
-    link(ui, "appPage", Icon::Globe, tl!("FilmCraft on getartcraft.com"), links::APP_PAGE, false);
     link(ui, "github", Icon::Code, tl!("Source code on GitHub"), links::GITHUB, false);
     link(ui, "reportIssue", Icon::Bug, tl!("Report an issue"), links::ISSUES, false);
     ui.add_space(10.0);

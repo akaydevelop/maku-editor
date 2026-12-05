@@ -414,9 +414,7 @@ fn graph(app: &mut FilmcraftApp, ui: &mut egui::Ui, store: &mut Store, area: Rec
     // Floating Mirror button pinned top-right above the 0..1 grid (never overlapping the (1,1) anchor)
     let btn = layout.btn_sz;
     let mirror_rect = Rect::from_min_size(pos2(area.right() - btn - 5.0, area.top() + 5.0), vec2(btn, btn));
-    let mirror_resp = ui
-        .interact(mirror_rect, ui.scope_id().with("curve-mirror"), Sense::click())
-        .on_hover_text(tl!("Swap the ease-in and ease-out sides"));
+    let mirror_resp = ui.interact(mirror_rect, ui.scope_id().with("curve-mirror"), Sense::click()).on_hover_text(tl!("Swap the ease-in and ease-out sides"));
     app.auto.add("curves.mirror", mirror_rect, tl!("Mirror"));
     painter.rect(
         mirror_rect,
@@ -434,16 +432,10 @@ fn graph(app: &mut FilmcraftApp, ui: &mut egui::Ui, store: &mut Store, area: Rec
     // Subtle Read button left of Mirror (loads curve of the selected keyframe segment)
     let read_rect = Rect::from_min_size(pos2(mirror_rect.left() - btn - 4.0, area.top() + 5.0), vec2(btn, btn));
     let read_sense = if current.is_some() { Sense::click() } else { Sense::hover() };
-    let read_resp = ui
-        .interact(read_rect, ui.scope_id().with("curve-read"), read_sense)
-        .on_hover_text(tl!("Load the curve of the first selected segment"));
+    let read_resp = ui.interact(read_rect, ui.scope_id().with("curve-read"), read_sense).on_hover_text(tl!("Load the curve of the first selected segment"));
     app.auto.add("curves.read", read_rect, tl!("Read"));
     if current.is_some() || read_resp.hovered() {
-        let fg = if current.is_some() {
-            if read_resp.hovered() { t.text } else { t.text_dim }
-        } else {
-            t.text_faint.gamma_multiply(0.45)
-        };
+        let fg = if current.is_some() { if read_resp.hovered() { t.text } else { t.text_dim } } else { t.text_faint.gamma_multiply(0.45) };
         painter.rect(
             read_rect,
             5.0,
@@ -537,10 +529,7 @@ fn controls(
         cell.spacing_mut().button_padding = vec2(2.0, 1.0);
         cell.style_mut().override_font_id = Some(Tokens::mono(val_size));
         let range = if idx.is_multiple_of(2) { 0.0..=1.0 } else { -1.0..=2.0 };
-        let r = cell.add_sized(
-            box_rect.size(),
-            egui::DragValue::new(&mut store.curve[idx]).range(range).speed(0.005).fixed_decimals(2),
-        );
+        let r = cell.add_sized(box_rect.size(), egui::DragValue::new(&mut store.curve[idx]).range(range).speed(0.005).fixed_decimals(2));
         released |= r.drag_stopped() || r.lost_focus();
         app.auto.add(&format!("curves.value.{id}"), box_rect, label);
     }
@@ -552,9 +541,7 @@ fn controls(
     let auto_rect = Rect::from_min_max(pos2(apply_rect.max.x, bar.min.y), bar.max);
 
     let apply_resp = ui.interact(apply_rect, ui.scope_id().with("curve-apply-bar"), if segments > 0 { Sense::click() } else { Sense::hover() });
-    let auto_resp = ui
-        .interact(auto_rect, ui.scope_id().with("curve-auto-toggle"), Sense::click())
-        .on_hover_text(tl!("Apply while editing"));
+    let auto_resp = ui.interact(auto_rect, ui.scope_id().with("curve-auto-toggle"), Sense::click()).on_hover_text(tl!("Apply while editing"));
 
     app.auto.add("curves.apply", apply_rect, tl!("Apply"));
     app.auto.add("curves.liveApply", auto_rect, tl!("Apply while editing"));
@@ -576,11 +563,7 @@ fn controls(
     };
     let text_col = if segments > 0 { t.text } else { t.text_dim };
     let text_area = apply_rect.shrink2(vec2(if compact { 6.0 } else { 9.0 }, 3.0));
-    let font = if segments > 0 {
-        Tokens::semibold(if compact { 10.5 } else { 11.5 })
-    } else {
-        Tokens::ui(if compact { 9.5 } else { 11.0 })
-    };
+    let font = if segments > 0 { Tokens::semibold(if compact { 10.5 } else { 11.5 }) } else { Tokens::ui(if compact { 9.5 } else { 11.0 }) };
     let galley = p.layout(label, font, text_col, text_area.width().max(40.0));
     p.with_clip_rect(text_area).galley(pos2(text_area.left(), text_area.center().y - galley.size().y * 0.5), galley, text_col);
 
@@ -594,8 +577,14 @@ fn controls(
     let chk = Rect::from_center_size(pos2(auto_rect.center().x, auto_rect.top() + if compact { 11.5 } else { 13.0 }), vec2(chk_sz, chk_sz));
     if store.live {
         p.rect_filled(chk, 3.5, t.accent);
-        p.line_segment([pos2(chk.left() + 3.0, chk.center().y + 0.5), pos2(chk.center().x - 0.5, chk.bottom() - 3.0)], Stroke::new(1.7, Color32::from_rgb(20, 14, 18)));
-        p.line_segment([pos2(chk.center().x - 0.5, chk.bottom() - 3.0), pos2(chk.right() - 2.8, chk.top() + 3.0)], Stroke::new(1.7, Color32::from_rgb(20, 14, 18)));
+        p.line_segment(
+            [pos2(chk.left() + 3.0, chk.center().y + 0.5), pos2(chk.center().x - 0.5, chk.bottom() - 3.0)],
+            Stroke::new(1.7, Color32::from_rgb(20, 14, 18)),
+        );
+        p.line_segment(
+            [pos2(chk.center().x - 0.5, chk.bottom() - 3.0), pos2(chk.right() - 2.8, chk.top() + 3.0)],
+            Stroke::new(1.7, Color32::from_rgb(20, 14, 18)),
+        );
     } else {
         p.rect(chk, 3.5, t.panel_bg, Stroke::new(1.2, if auto_resp.hovered() { t.text_dim } else { t.separator }), egui::StrokeKind::Inside);
     }
@@ -632,12 +621,9 @@ fn active_collection_label(store: &Store) -> String {
 fn save_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, store: &mut Store) {
     let t = app.tokens;
     ui.add_space(4.0);
-    egui::Frame::NONE
-        .fill(t.control_well)
-        .stroke(Stroke::new(1.0, t.separator))
-        .corner_radius(6.0)
-        .inner_margin(egui::Margin::symmetric(5, 4))
-        .show(ui, |ui| {
+    egui::Frame::NONE.fill(t.control_well).stroke(Stroke::new(1.0, t.separator)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(5, 4)).show(
+        ui,
+        |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let hint = match store.active_folder() {
@@ -657,24 +643,19 @@ fn save_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, store: &mut Store) {
                     store.save_open = false;
                 }
             });
-        });
+        },
+    );
 }
 
 fn compact_folder_bar(ui: &mut egui::Ui, store: &mut Store, t: &Tokens) {
     ui.add_space(4.0);
-    egui::Frame::NONE
-        .fill(t.control_well)
-        .stroke(Stroke::new(1.0, t.separator))
-        .corner_radius(6.0)
-        .inner_margin(egui::Margin::symmetric(5, 4))
-        .show(ui, |ui| {
+    egui::Frame::NONE.fill(t.control_well).stroke(Stroke::new(1.0, t.separator)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(5, 4)).show(
+        ui,
+        |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut store.folder_draft)
-                        .hint_text(tl!("Folder…"))
-                        .desired_width((ui.available_width() - 64.0).max(48.0)),
-                );
+                let r = ui
+                    .add(egui::TextEdit::singleline(&mut store.folder_draft).hint_text(tl!("Folder…")).desired_width((ui.available_width() - 64.0).max(48.0)));
                 let can = !store.folder_draft.trim().is_empty();
                 let add = ui.add_enabled(can, egui::Button::new(egui::RichText::new(tl!("Add")).size(10.5)));
                 if add.clicked() || (can && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
@@ -689,7 +670,8 @@ fn compact_folder_bar(ui: &mut egui::Ui, store: &mut Store, t: &Tokens) {
                     store.folder_draft.clear();
                 }
             });
-        });
+        },
+    );
 }
 
 /// Compact header for docked/small windows: collection dropdown + `+` save button.
@@ -700,10 +682,9 @@ fn compact_library_header(app: &mut FilmcraftApp, ui: &mut egui::Ui, store: &mut
         ui.spacing_mut().item_spacing.x = 4.0;
         let combo_w = (ui.available_width() - 28.0).max(76.0);
         let selected = active_collection_label(store);
-        egui::ComboBox::from_id_salt("curve-col-combo")
-            .width(combo_w)
-            .selected_text(egui::RichText::new(selected).size(11.0))
-            .show_ui(ui, |ui| {
+        crate::legacy_dropdown::Dropdown::from_id_salt("curve-col-combo").width(combo_w).selected_text(egui::RichText::new(selected).size(11.0)).show_ui(
+            ui,
+            |ui| {
                 let saved_cnt = store.saved_in(None).len();
                 let fav_cnt = count_favorites(store);
                 ui.selectable_value(&mut store.collection, COL_SAVED.to_string(), format!("{} ({saved_cnt})", tl!("My Curves")));
@@ -733,7 +714,8 @@ fn compact_library_header(app: &mut FilmcraftApp, ui: &mut egui::Ui, store: &mut
                 for (family, variants) in FAMILIES {
                     ui.selectable_value(&mut store.collection, family.to_string(), format!("{} ({})", crate::i18n::t(family), variants.len()));
                 }
-            });
+            },
+        );
 
         let btn = ui
             .add_sized(
@@ -823,66 +805,61 @@ fn layout_truncated(painter: &egui::Painter, text: String, font_id: egui::FontId
 
 fn collection_rail(app: &mut FilmcraftApp, ui: &mut egui::Ui, store: &mut Store) {
     let t = app.tokens;
-    egui::Frame::NONE
-        .fill(t.control_well)
-        .stroke(Stroke::new(1.0, t.separator))
-        .corner_radius(7.0)
-        .inner_margin(egui::Margin::same(5))
-        .show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt("curve-rail-scroll").auto_shrink([false, false]).show(ui, |ui| {
-                let mut delete_folder: Option<String> = None;
-                let saved_root_count = store.saved_in(None).len();
-                let fav_count = count_favorites(store);
+    egui::Frame::NONE.fill(t.control_well).stroke(Stroke::new(1.0, t.separator)).corner_radius(7.0).inner_margin(egui::Margin::same(5)).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("curve-rail-scroll").auto_shrink([false, false]).show(ui, |ui| {
+            let mut delete_folder: Option<String> = None;
+            let saved_root_count = store.saved_in(None).len();
+            let fav_count = count_favorites(store);
 
-                collection_row(ui, app, store, &t, COL_SAVED, tl!("My Curves"), saved_root_count, false);
-                collection_row(ui, app, store, &t, COL_FAV, &format!("★ {}", tl!("Favorites")), fav_count, false);
+            collection_row(ui, app, store, &t, COL_SAVED, tl!("My Curves"), saved_root_count, false);
+            collection_row(ui, app, store, &t, COL_FAV, &format!("★ {}", tl!("Favorites")), fav_count, false);
 
-                let folders = store.folders.clone();
-                for f in &folders {
-                    let key = format!("{FOLDER_PREFIX}{f}");
-                    let cnt = store.saved_in(Some(f)).len();
-                    let resp = collection_row(ui, app, store, &t, &key, f, cnt, true);
-                    resp.context_menu(|ui| {
-                        if ui.button(tl!("Delete folder")).clicked() {
-                            delete_folder = Some(f.clone());
-                            ui.close();
-                        }
-                    });
-                }
-                if let Some(f) = delete_folder {
-                    store.delete_folder(&f);
-                }
-
-                // "+ New folder" button or inline folder input
-                ui.add_space(2.0);
-                if store.folder_open {
-                    let r = ui.add(egui::TextEdit::singleline(&mut store.folder_draft).hint_text(tl!("Folder…")).desired_width(ui.available_width()));
-                    if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) && !store.folder_draft.trim().is_empty() {
-                        let d = store.folder_draft.clone();
-                        store.add_folder(&d);
-                    } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        store.folder_open = false;
-                        store.folder_draft.clear();
+            let folders = store.folders.clone();
+            for f in &folders {
+                let key = format!("{FOLDER_PREFIX}{f}");
+                let cnt = store.saved_in(Some(f)).len();
+                let resp = collection_row(ui, app, store, &t, &key, f, cnt, true);
+                resp.context_menu(|ui| {
+                    if ui.button(tl!("Delete folder")).clicked() {
+                        delete_folder = Some(f.clone());
+                        ui.close();
                     }
-                } else {
-                    let add_lbl = format!("+ {}", tl!("New folder"));
-                    let btn = ui.add_sized([ui.available_width(), 20.0], egui::Button::new(egui::RichText::new(add_lbl).size(10.0).color(t.text_dim)).frame(false));
-                    if btn.clicked() {
-                        store.folder_open = true;
-                        store.folder_draft.clear();
-                    }
-                }
+                });
+            }
+            if let Some(f) = delete_folder {
+                store.delete_folder(&f);
+            }
 
-                ui.add_space(4.0);
-                ui.separator();
-                ui.add_space(4.0);
-
-                collection_row(ui, app, store, &t, COL_ALL, tl!("All Built-in"), FAMILIES.len() * 3, false);
-                for (family, variants) in FAMILIES {
-                    collection_row(ui, app, store, &t, family, crate::i18n::t(family), variants.len(), false);
+            // "+ New folder" button or inline folder input
+            ui.add_space(2.0);
+            if store.folder_open {
+                let r = ui.add(egui::TextEdit::singleline(&mut store.folder_draft).hint_text(tl!("Folder…")).desired_width(ui.available_width()));
+                if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) && !store.folder_draft.trim().is_empty() {
+                    let d = store.folder_draft.clone();
+                    store.add_folder(&d);
+                } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    store.folder_open = false;
+                    store.folder_draft.clear();
                 }
-            });
+            } else {
+                let add_lbl = format!("+ {}", tl!("New folder"));
+                let btn = ui.add_sized([ui.available_width(), 20.0], egui::Button::new(egui::RichText::new(add_lbl).size(10.0).color(t.text_dim)).frame(false));
+                if btn.clicked() {
+                    store.folder_open = true;
+                    store.folder_draft.clear();
+                }
+            }
+
+            ui.add_space(4.0);
+            ui.separator();
+            ui.add_space(4.0);
+
+            collection_row(ui, app, store, &t, COL_ALL, tl!("All Built-in"), FAMILIES.len() * 3, false);
+            for (family, variants) in FAMILIES {
+                collection_row(ui, app, store, &t, family, crate::i18n::t(family), variants.len(), false);
+            }
         });
+    });
 }
 
 fn curve_grid(app: &mut FilmcraftApp, ui: &mut egui::Ui, store: &mut Store, segments: usize, compact: bool) {
@@ -897,11 +874,7 @@ fn curve_grid(app: &mut FilmcraftApp, ui: &mut egui::Ui, store: &mut Store, segm
         if cards.is_empty() {
             ui.add_space(14.0);
             ui.vertical_centered(|ui| {
-                let msg = if store.collection == COL_FAV {
-                    tl!("No favorite curves yet")
-                } else {
-                    tl!("No saved curves here yet")
-                };
+                let msg = if store.collection == COL_FAV { tl!("No favorite curves yet") } else { tl!("No saved curves here yet") };
                 ui.label(egui::RichText::new(msg).color(t.text_dim).size(11.0));
                 ui.add_space(6.0);
                 if store.collection != COL_FAV && ui.button(format!("+ {}", tl!("Save Curve"))).clicked() {
@@ -1151,7 +1124,13 @@ fn collection_row(
     } else if resp.hovered() {
         p.rect_filled(r, 5.0, t.hover);
     }
-    let fg = if active { t.accent } else if resp.hovered() { t.text } else { t.text_dim };
+    let fg = if active {
+        t.accent
+    } else if resp.hovered() {
+        t.text
+    } else {
+        t.text_dim
+    };
     let count_str = count.to_string();
     let cnt_r = p.text(pos2(r.max.x - 6.0, r.center().y), Align2::RIGHT_CENTER, count_str, Tokens::mono(9.5), t.text_faint);
     let mut lx = r.min.x + 6.0;
@@ -1245,8 +1224,7 @@ mod tests {
             let ctx = egui::Context::default();
             crate::theme::install(&ctx, &app.tokens);
             let panel = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, h));
-            let mut raw = egui::RawInput::default();
-            raw.screen_rect = Some(panel);
+            let raw = egui::RawInput { screen_rect: Some(panel), ..Default::default() };
             let mut out = ctx.run_ui(raw, |ui| {
                 app.auto.begin_frame();
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
@@ -1259,17 +1237,11 @@ mod tests {
                     panic!("missing {id} at {w}x{h}");
                 };
                 let [x, y, ew, eh] = el.rect;
-                assert!(
-                    x >= 7.5 && y >= 5.5 && x + ew <= w - 7.5 && y + eh <= h - 5.5,
-                    "{id} clipped at {w}x{h}: rect={:?}",
-                    el.rect
-                );
+                assert!(x >= 7.5 && y >= 5.5 && x + ew <= w - 7.5 && y + eh <= h - 5.5, "{id} clipped at {w}x{h}: rect={:?}", el.rect);
             }
             // All 4 coordinates must stay side-by-side on one single row.
-            let coords: Vec<[f32; 4]> = ["curves.value.x1", "curves.value.x2", "curves.value.y1", "curves.value.y2"]
-                .iter()
-                .map(|id| app.auto.find_current(id).unwrap().rect)
-                .collect();
+            let coords: Vec<[f32; 4]> =
+                ["curves.value.x1", "curves.value.x2", "curves.value.y1", "curves.value.y2"].iter().map(|id| app.auto.find_current(id).unwrap().rect).collect();
             for pair in coords.windows(2) {
                 assert!((pair[0][1] - pair[1][1]).abs() < 0.5, "coordinates not on one row at {w}x{h}: {coords:?}");
                 assert!(pair[0][0] + pair[0][2] <= pair[1][0] + 0.5, "coordinates overlapped at {w}x{h}: {coords:?}");

@@ -1,4 +1,5 @@
-//! Mod: Premiere CEP extension panels docked inside FilmCraft's workspace. When the CEP host
+//! Mod (deprecated: off unless `MAKU_ENABLE_CEP=1`, see [`locate`]): Premiere CEP extension
+//! panels docked inside FilmCraft's workspace. When the CEP host
 //! (`tools/cep-host`, an Electron runtime) is installed, FilmCraft starts it in the background; the
 //! host loads every extension's scripts against FilmCraft's control channel, runs background
 //! panels, and reports the panels a user opens, which Window ▸ Extensions lists. Choosing a Panel
@@ -90,10 +91,18 @@ pub struct ExtensionHost {
     last_sync: Mutex<Option<DockSyncState>>,
 }
 
+/// Mod: the CEP extension host is deprecated. Maku Editor's native panels replace the extensions
+/// it ran, so it no longer starts on its own; set `MAKU_ENABLE_CEP=1` to try it anyway.
+pub const ENABLE_ENV: &str = "MAKU_ENABLE_CEP";
+
 /// Where the CEP host lives: `FILMCRAFT_CEP_HOST`, else `tools/cep-host` of the checkout the
 /// executable was built in (`target/<profile>/filmcraft.exe`), else `cep-host` next to the
-/// executable. Returns the host directory and its Electron executable.
+/// executable. Returns the host directory and its Electron executable. Mod: `None` unless
+/// [`ENABLE_ENV`] is set (the host is deprecated).
 pub fn locate() -> Option<(PathBuf, PathBuf)> {
+    if std::env::var_os(ENABLE_ENV).is_none_or(|v| v.is_empty() || v == "0") {
+        return None;
+    }
     let electron = |dir: &Path| {
         let exe = if cfg!(windows) { "electron.exe" } else { "electron" };
         let p = dir.join("node_modules").join("electron").join("dist").join(exe);

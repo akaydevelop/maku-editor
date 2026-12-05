@@ -105,11 +105,7 @@ fn resolve_media_path(proj_dir: Option<&Path>, media: &MediaRef) -> Option<Strin
         return None;
     }
     let p = Path::new(path);
-    if p.is_absolute() {
-        Some(path.clone())
-    } else {
-        proj_dir.map(|d| d.join(p).to_string_lossy().into_owned()).or_else(|| Some(path.clone()))
-    }
+    if p.is_absolute() { Some(path.clone()) } else { proj_dir.map(|d| d.join(p).to_string_lossy().into_owned()).or_else(|| Some(path.clone())) }
 }
 
 fn best_path_for_media(m: &MediaClip, proj_dir: Option<&Path>) -> Option<String> {
@@ -137,11 +133,7 @@ fn pick_preview_target(proj: &Project, best_seq: Option<&Sequence>, proj_dir: Op
                         continue;
                     }
                     if let Some(path) = best_path_for_media(m, proj_dir) {
-                        let at = if want_kind == MediaKind::Movie {
-                            Tick(clip.source_in.0.saturating_add(clip.duration.0 / 10))
-                        } else {
-                            Tick::ZERO
-                        };
+                        let at = if want_kind == MediaKind::Movie { Tick(clip.source_in.0.saturating_add(clip.duration.0 / 10)) } else { Tick::ZERO };
                         return Some(PreviewTarget { path, at });
                     }
                 }
@@ -242,19 +234,13 @@ fn project_summary(ctx: &egui::Context, path: &str) -> Arc<ProjectSummary> {
     let meta = std::fs::metadata(path).ok();
     let len = meta.as_ref().map_or(0, |m| m.len());
     let mtime = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-    let hit = ctx.data(|d| {
-        d.get_temp::<SummaryCache>(cache_id)
-            .and_then(|c| c.entries.get(path).and_then(|(l, t, s)| (*l == len && *t == mtime).then(|| s.clone())))
-    });
+    let hit = ctx
+        .data(|d| d.get_temp::<SummaryCache>(cache_id).and_then(|c| c.entries.get(path).and_then(|(l, t, s)| (*l == len && *t == mtime).then(|| s.clone()))));
     if let Some(s) = hit {
         return s;
     }
     let summary = if len > 0 && len <= MAX_SUMMARY_BYTES {
-        std::fs::read(path)
-            .ok()
-            .and_then(|b| filmcraft_format::decode(&b).ok())
-            .map(|loaded| summarize_project(&loaded.project, path))
-            .unwrap_or_default()
+        std::fs::read(path).ok().and_then(|b| filmcraft_format::decode(&b).ok()).map(|loaded| summarize_project(&loaded.project, path)).unwrap_or_default()
     } else {
         ProjectSummary::default()
     };
@@ -293,11 +279,7 @@ fn is_huge_uncached_mkv(path: &Path, len: u64, fp: u64) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn decode_home_thumb(
-    media: &filmcraft_engine::MediaPool,
-    services: &dyn filmcraft_engine::Services,
-    target: &PreviewTarget,
-) -> Option<egui::ColorImage> {
+fn decode_home_thumb(media: &filmcraft_engine::MediaPool, services: &dyn filmcraft_engine::Services, target: &PreviewTarget) -> Option<egui::ColorImage> {
     let p = Path::new(&target.path);
     let (len, fp) = filmcraft_media::disk_cache::file_fingerprint(p)?;
     let disk_key = thumb_disk_key(len, fp);
@@ -326,10 +308,8 @@ fn decode_home_thumb(
     } else {
         Tick::ZERO
     };
-    let frame = src
-        .video_frame(FrameRequest { time: preferred, scale: 0.35 })
-        .or_else(|_| src.video_frame(FrameRequest { time: Tick::ZERO, scale: 0.35 }))
-        .ok()?;
+    let frame =
+        src.video_frame(FrameRequest { time: preferred, scale: 0.35 }).or_else(|_| src.video_frame(FrameRequest { time: Tick::ZERO, scale: 0.35 })).ok()?;
     let rgba = frame.to_rgba8();
     let img = image::RgbaImage::from_raw(frame.width, frame.height, rgba)?;
     let resized = if frame.width > HOME_THUMB_MAX_W || frame.height > HOME_THUMB_MAX_H {
@@ -343,10 +323,7 @@ fn decode_home_thumb(
         img
     };
     let mut png = Vec::new();
-    if image::DynamicImage::ImageRgba8(resized.clone())
-        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .is_ok()
-    {
+    if image::DynamicImage::ImageRgba8(resized.clone()).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).is_ok() {
         let _ = filmcraft_media::disk_cache::write_entry("Thumbnails", &disk_key, &png);
     }
     let (w, h) = resized.dimensions();
@@ -480,11 +457,7 @@ fn paint_project_thumbnail(
         return;
     }
 
-    let base = if t.kind == crate::theme::ThemeKind::Light {
-        Color32::from_rgb(228, 228, 234)
-    } else {
-        Color32::from_rgb(26, 25, 34)
-    };
+    let base = if t.kind == crate::theme::ThemeKind::Light { Color32::from_rgb(228, 228, 234) } else { Color32::from_rgb(26, 25, 34) };
     p.rect_filled(thumb, radius, base);
     // Subtle diagonal accent glow in the top-left corner.
     let glow = Rect::from_min_size(thumb.min, vec2(thumb.width() * 0.55, thumb.height() * 0.6));
@@ -529,7 +502,9 @@ fn paint_project_thumbnail(
     p.rect_stroke(thumb, radius, Stroke::new(1.0, t.separator), egui::StrokeKind::Inside);
 }
 
-fn paint_pill(p: &egui::Painter, at: egui::Pos2, align_right: bool, text: &str, bg: Color32, border: Color32, fg: Color32, mono: bool) -> Rect {
+/// `colors`: fill, border and text.
+fn paint_pill(p: &egui::Painter, at: egui::Pos2, align_right: bool, text: &str, colors: [Color32; 3], mono: bool) -> Rect {
+    let [bg, border, fg] = colors;
     let font = if mono { Tokens::mono(10.5) } else { Tokens::ui(10.5) };
     let g = p.layout_no_wrap(text.to_string(), font, fg);
     let size = vec2(g.size().x + 12.0, 20.0);
@@ -548,7 +523,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
 
     let pad_x = (rect.width() * 0.045).clamp(18.0, 64.0);
     let footer_h = 42.0;
-    let max_w = (rect.width() - pad_x * 2.0).min(1560.0).max(320.0);
+    let max_w = (rect.width() - pad_x * 2.0).clamp(320.0, 1560.0);
     let left_edge = rect.min.x + ((rect.width() - max_w) * 0.5).max(pad_x);
     let avail_h = (rect.max.y - footer_h - rect.min.y).max(200.0);
 
@@ -606,143 +581,186 @@ fn show_continue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::C
     }
 
     let paths: Vec<String> = app.session.prefs.general.recent_projects.iter().take(RECENT_ROWS).cloned().collect();
-    let mut y = col.min.y + 28.0;
+    let y = col.min.y + 28.0;
 
+    let (mut y, mut open_target, proxy_target) = if paths.is_empty() {
+        (show_no_recent(app, ui, ctx, col, y, hero_h), None, None)
+    } else {
+        show_hero_card(app, ui, ctx, Rect::from_min_max(pos2(col.min.x, y), col.max), hero_h, &paths[0])
+    };
+    let (y2, picked) = show_other_recent(app, ui, ctx, col, y, &paths);
+    y = y2;
+    open_target = open_target.or(picked);
+    show_quick_tests(app, ui, ctx, col, y);
+
+    if let Some(path) = open_target {
+        open_recent(app, ctx, &path);
+    } else if let Some(path) = proxy_target {
+        if crate::panels::clip_dialogs::ask_before_open(app, &path).is_some() {
+            if let Some(info) = app.ui.clip_dialog.as_mut().and_then(|d| d.info.as_object_mut()) {
+                info.insert("editAfterOpen".into(), json!(true));
+            }
+        } else {
+            app.open_project_in_background_and_proxy(&path);
+        }
+    }
+}
+
+/// The Home screen card when there are no recent projects; returns the y below it.
+fn show_no_recent(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Context, col: Rect, y: f32, hero_h: f32) -> f32 {
+    let t = app.tokens;
+    let p = ui.painter();
+    let empty = Rect::from_min_size(pos2(col.min.x, y), vec2(col.width(), hero_h.min(col.max.y - y)));
+    p.rect(empty, 10.0, t.tl_header_bg, Stroke::new(1.0, t.separator), egui::StrokeKind::Inside);
+    crate::icons::paint(p, Rect::from_center_size(pos2(empty.center().x, empty.min.y + 54.0), vec2(28.0, 28.0)), Icon::Sequence, t.text_dim);
+    p.text(pos2(empty.center().x, empty.min.y + 92.0), Align2::CENTER_CENTER, tl!("No recent projects yet"), Tokens::semibold(14.5), t.text);
+    p.text(
+        pos2(empty.center().x, empty.min.y + 114.0),
+        Align2::CENTER_CENTER,
+        tl!("Open an existing .fcproj file or start a new project on the right."),
+        Tokens::ui(12.0),
+        t.text_dim,
+    );
+    let btn = Rect::from_center_size(pos2(empty.center().x, empty.min.y + 152.0), vec2(160.0, 32.0));
+    let resp = ui.interact(btn, egui::Id::unique("home-empty-open"), Sense::click());
+    p.rect_filled(btn, 6.0, if resp.hovered() { t.accent_hover } else { t.accent });
+    p.text(btn.center(), Align2::CENTER_CENTER, tl!("Open Project…"), Tokens::semibold(12.5), t.on_accent());
+    if resp.clicked() {
+        let _ = crate::menus::invoke(app, ctx, "file.open", json!({}));
+    }
+    empty.max.y + 18.0
+}
+
+/// The featured card for the most recent project, at the top of `col`: returns the y below it
+/// and the project to open or to open with proxies.
+fn show_hero_card(
+    app: &mut FilmcraftApp,
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    col: Rect,
+    hero_h: f32,
+    hero_path: &str,
+) -> (f32, Option<String>, Option<String>) {
+    let t = app.tokens;
+    let p = ui.painter();
+    let y = col.min.y;
     let mut open_target: Option<String> = None;
     let mut proxy_target: Option<String> = None;
+    // ---- Featured hero card for most recent project ----
+    let hero_sum = project_summary(ctx, hero_path);
+    let hero_tex = hero_sum.preview.as_ref().and_then(|pt| home_video_thumbnail(app, ctx, pt));
+    let hero_name = crate::menus::recent_name(hero_path);
+    let hero_folder = Path::new(hero_path).parent().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    let actual_hero_h = hero_h.min((col.max.y - y).max(176.0));
+    let hero = Rect::from_min_size(pos2(col.min.x, y), vec2(col.width(), actual_hero_h));
+    let hero_border = Color32::from_rgba_unmultiplied(t.accent.r(), t.accent.g(), t.accent.b(), 105);
+    p.rect(hero, 10.0, t.tl_header_bg, Stroke::new(1.0, hero_border), egui::StrokeKind::Inside);
 
-    if paths.is_empty() {
-        let empty = Rect::from_min_size(pos2(col.min.x, y), vec2(col.width(), hero_h.min(col.max.y - y)));
-        p.rect(empty, 10.0, t.tl_header_bg, Stroke::new(1.0, t.separator), egui::StrokeKind::Inside);
-        crate::icons::paint(p, Rect::from_center_size(pos2(empty.center().x, empty.min.y + 54.0), vec2(28.0, 28.0)), Icon::Sequence, t.text_dim);
-        p.text(pos2(empty.center().x, empty.min.y + 92.0), Align2::CENTER_CENTER, tl!("No recent projects yet"), Tokens::semibold(14.5), t.text);
-        p.text(
-            pos2(empty.center().x, empty.min.y + 114.0),
-            Align2::CENTER_CENTER,
-            tl!("Open an existing .fcproj file or start a new project on the right."),
-            Tokens::ui(12.0),
-            t.text_dim,
-        );
-        let btn = Rect::from_center_size(pos2(empty.center().x, empty.min.y + 152.0), vec2(160.0, 32.0));
-        let resp = ui.interact(btn, egui::Id::unique("home-empty-open"), Sense::click());
-        p.rect_filled(btn, 6.0, if resp.hovered() { t.accent_hover } else { t.accent });
-        p.text(btn.center(), Align2::CENTER_CENTER, tl!("Open Project…"), Tokens::semibold(12.5), Color32::WHITE);
-        if resp.clicked() {
-            let _ = crate::menus::invoke(app, ctx, "file.open", json!({}));
-        }
-        y = empty.max.y + 18.0;
+    let horizontal = hero.width() >= 560.0;
+    let (thumb, details) = if horizontal {
+        let pad = 12.0;
+        let thumb_h = (hero.height() - pad * 2.0).max(120.0);
+        let thumb_w = (thumb_h * 16.0 / 9.0).min((hero.width() - pad * 3.0) * 0.58);
+        let thumb = Rect::from_min_size(hero.min + vec2(pad, pad), vec2(thumb_w, thumb_h));
+        let details = Rect::from_min_max(pos2(thumb.max.x + 16.0, hero.min.y + pad), pos2(hero.max.x - pad, hero.max.y - pad));
+        (thumb, details)
     } else {
-        // ---- Featured hero card for most recent project ----
-        let hero_path = &paths[0];
-        let hero_sum = project_summary(ctx, hero_path);
-        let hero_tex = hero_sum.preview.as_ref().and_then(|pt| home_video_thumbnail(app, ctx, pt));
-        let hero_name = crate::menus::recent_name(hero_path);
-        let hero_folder = Path::new(hero_path).parent().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-        let actual_hero_h = hero_h.min((col.max.y - y).max(176.0));
-        let hero = Rect::from_min_size(pos2(col.min.x, y), vec2(col.width(), actual_hero_h));
-        let hero_border = Color32::from_rgba_unmultiplied(t.accent.r(), t.accent.g(), t.accent.b(), 105);
-        p.rect(hero, 10.0, t.tl_header_bg, Stroke::new(1.0, hero_border), egui::StrokeKind::Inside);
+        let pad = 10.0;
+        let thumb_h = 136.0_f32.min(hero.height() * 0.48);
+        let thumb = Rect::from_min_size(hero.min + vec2(pad, pad), vec2(hero.width() - pad * 2.0, thumb_h));
+        let details = Rect::from_min_max(pos2(hero.min.x + pad, thumb.max.y + 10.0), pos2(hero.max.x - pad, hero.max.y - pad));
+        (thumb, details)
+    };
 
-        let horizontal = hero.width() >= 560.0;
-        let (thumb, details) = if horizontal {
-            let pad = 12.0;
-            let thumb_h = (hero.height() - pad * 2.0).max(120.0);
-            let thumb_w = (thumb_h * 16.0 / 9.0).min((hero.width() - pad * 3.0) * 0.58);
-            let thumb = Rect::from_min_size(hero.min + vec2(pad, pad), vec2(thumb_w, thumb_h));
-            let details = Rect::from_min_max(pos2(thumb.max.x + 16.0, hero.min.y + pad), pos2(hero.max.x - pad, hero.max.y - pad));
-            (thumb, details)
-        } else {
-            let pad = 10.0;
-            let thumb_h = 136.0_f32.min(hero.height() * 0.48);
-            let thumb = Rect::from_min_size(hero.min + vec2(pad, pad), vec2(hero.width() - pad * 2.0, thumb_h));
-            let details = Rect::from_min_max(pos2(hero.min.x + pad, thumb.max.y + 10.0), pos2(hero.max.x - pad, hero.max.y - pad));
-            (thumb, details)
-        };
-
-        paint_project_thumbnail(p, thumb, &t, &hero_sum, hero_tex.as_ref(), t.accent, false);
-        let has_video = hero_tex.is_some();
-        let accent_bg = Color32::from_rgba_unmultiplied(t.accent.r(), t.accent.g(), t.accent.b(), 36);
-        if horizontal {
-            // Keep video frame clean: only resolution pill in bottom-right of thumbnail; "Last opened" sits cleanly above title.
-            if !hero_sum.resolution.is_empty() {
-                let res_bg = if has_video { Color32::from_rgba_unmultiplied(14, 14, 18, 210) } else { t.control_well };
-                let res_fg = if has_video { Color32::from_rgb(235, 235, 240) } else { t.text_dim };
-                paint_pill(p, pos2(thumb.max.x - 10.0, thumb.max.y - 29.0), true, &hero_sum.resolution, res_bg, t.separator, res_fg, true);
-            }
-            paint_pill(p, details.min, false, tl!("Last opened"), accent_bg, hero_border, t.text, false);
-        } else {
-            let pill_bg = if has_video { Color32::from_rgba_unmultiplied(14, 14, 18, 210) } else { accent_bg };
-            let pill_fg = if has_video { Color32::WHITE } else { t.text };
-            paint_pill(p, thumb.min + vec2(10.0, 9.0), false, tl!("Last opened"), pill_bg, hero_border, pill_fg, false);
-            if !hero_sum.resolution.is_empty() {
-                let res_bg = if has_video { Color32::from_rgba_unmultiplied(14, 14, 18, 210) } else { t.control_well };
-                let res_fg = if has_video { Color32::from_rgb(235, 235, 240) } else { t.text_dim };
-                paint_pill(p, pos2(thumb.max.x - 10.0, thumb.min.y + 9.0), true, &hero_sum.resolution, res_bg, t.separator, res_fg, true);
-            }
+    paint_project_thumbnail(p, thumb, &t, &hero_sum, hero_tex.as_ref(), t.accent, false);
+    let has_video = hero_tex.is_some();
+    let accent_bg = Color32::from_rgba_unmultiplied(t.accent.r(), t.accent.g(), t.accent.b(), 36);
+    if horizontal {
+        // Keep video frame clean: only resolution pill in bottom-right of thumbnail; "Last opened" sits cleanly above title.
+        if !hero_sum.resolution.is_empty() {
+            let res_bg = if has_video { Color32::from_rgba_unmultiplied(14, 14, 18, 210) } else { t.control_well };
+            let res_fg = if has_video { Color32::from_rgb(235, 235, 240) } else { t.text_dim };
+            paint_pill(p, pos2(thumb.max.x - 10.0, thumb.max.y - 29.0), true, &hero_sum.resolution, [res_bg, t.separator, res_fg], true);
         }
-
-        // Hero title + path
-        let title_y = if horizontal { details.min.y + 38.0 } else { details.min.y + 8.0 };
-        let btn_h = if horizontal { 34.0 } else { 30.0 };
-        let clip_meta = p.with_clip_rect(Rect::from_min_max(details.min, pos2(details.max.x, details.max.y - btn_h - 8.0)));
-        clip_meta.text(pos2(details.min.x, title_y), Align2::LEFT_CENTER, &hero_name, Tokens::semibold(if horizontal { 18.0 } else { 15.0 }), t.text);
-        clip_meta.text(pos2(details.min.x, title_y + if horizontal { 22.0 } else { 18.0 }), Align2::LEFT_CENTER, &hero_folder, Tokens::ui(11.5), t.text_dim);
-
-        // Pills row: sequence/clip count + proxy / large MKV warning badge
-        let mut px = details.min.x;
-        let py = title_y + if horizontal { 40.0 } else { 32.0 };
-        if hero_sum.sequences > 0 {
-            let info = tlf!("{s} seq · {c} clips", s = hero_sum.sequences, c = hero_sum.clip_count);
-            let r = paint_pill(p, pos2(px, py), false, &info, t.control_well, t.separator, t.text_dim, false);
-            px = r.max.x + 6.0;
+        paint_pill(p, details.min, false, tl!("Last opened"), [accent_bg, hero_border, t.text], false);
+    } else {
+        let pill_bg = if has_video { Color32::from_rgba_unmultiplied(14, 14, 18, 210) } else { accent_bg };
+        let pill_fg = if has_video { Color32::WHITE } else { t.text };
+        paint_pill(p, thumb.min + vec2(10.0, 9.0), false, tl!("Last opened"), [pill_bg, hero_border, pill_fg], false);
+        if !hero_sum.resolution.is_empty() {
+            let res_bg = if has_video { Color32::from_rgba_unmultiplied(14, 14, 18, 210) } else { t.control_well };
+            let res_fg = if has_video { Color32::from_rgb(235, 235, 240) } else { t.text_dim };
+            paint_pill(p, pos2(thumb.max.x - 10.0, thumb.min.y + 9.0), true, &hero_sum.resolution, [res_bg, t.separator, res_fg], true);
         }
-        if let Some((ext, sz)) = &hero_sum.large_unproxied {
-            let warn = tlf!("{ext} {size} · no proxy", ext = ext, size = format_bytes(*sz));
-            let warn_bg = Color32::from_rgba_unmultiplied(245, 158, 11, 34);
-            let warn_bd = Color32::from_rgba_unmultiplied(245, 158, 11, 95);
-            let max_pill_x = details.max.x;
-            let warn_g = p.layout_no_wrap(warn.clone(), Tokens::ui(10.5), Color32::from_rgb(245, 185, 66));
-            let (wx, wy) = if px + warn_g.size().x + 12.0 > max_pill_x && px > details.min.x { (details.min.x, py + 26.0) } else { (px, py) };
-            paint_pill(p, pos2(wx, wy), false, &warn, warn_bg, warn_bd, Color32::from_rgb(245, 185, 66), false);
-        } else if hero_sum.has_proxies {
-            let ok_bg = Color32::from_rgba_unmultiplied(52, 211, 153, 30);
-            let ok_bd = Color32::from_rgba_unmultiplied(52, 211, 153, 80);
-            paint_pill(p, pos2(px, py), false, tl!("ProRes Proxy active"), ok_bg, ok_bd, Color32::from_rgb(94, 234, 212), false);
-        }
-
-        // Bottom button row: "Continue editing" (primary, automation id `import.recent.0`) + "Proxies"
-        let btn_y = details.max.y - btn_h;
-        let proxy_w = if horizontal { 98.0 } else { 94.0 };
-        let open_btn = Rect::from_min_size(pos2(details.min.x, btn_y), vec2((details.width() - proxy_w - 8.0).max(96.0), btn_h));
-        let proxy_btn = Rect::from_min_size(pos2(open_btn.max.x + 8.0, btn_y), vec2(proxy_w, btn_h));
-
-        let hero_open_resp = ui.interact(open_btn, egui::Id::unique(("imp-recent", 0usize)), Sense::click()).on_hover_text(hero_path.as_str());
-        app.auto.add("import.recent.0", open_btn, &hero_name);
-        p.rect_filled(open_btn, 6.0, if hero_open_resp.hovered() { t.accent_hover } else { t.accent });
-        let play_lbl = tl!("Continue editing");
-        let play_g = p.layout_no_wrap(play_lbl.to_string(), Tokens::semibold(12.5), Color32::WHITE);
-        let play_x = open_btn.center().x - (play_g.size().x + 18.0) * 0.5;
-        crate::icons::paint(p, Rect::from_center_size(pos2(play_x + 6.0, open_btn.center().y), vec2(12.0, 12.0)), Icon::Play, Color32::WHITE);
-        p.galley(pos2(play_x + 18.0, open_btn.center().y - play_g.size().y * 0.5), play_g, Color32::WHITE);
-
-        let proxy_resp = ui
-            .interact(proxy_btn, egui::Id::unique("home-hero-proxy"), Sense::click())
-            .on_hover_text(tl!("Open this project and generate ProRes 422 Proxy files for smoother scrubbing."));
-        app.auto.add("import.heroProxy", proxy_btn, tl!("Proxies"));
-        p.rect(proxy_btn, 6.0, if proxy_resp.hovered() { t.hover } else { t.control_well }, Stroke::new(1.0, t.separator), egui::StrokeKind::Inside);
-        p.text(proxy_btn.center(), Align2::CENTER_CENTER, tl!("Proxies"), Tokens::semibold(12.0), t.text);
-
-        // Clicking the video thumbnail opens the featured project
-        let thumb_resp = ui.interact(thumb, egui::Id::unique("home-hero-thumb"), Sense::click()).on_hover_text(hero_path.as_str());
-
-        if hero_open_resp.clicked() || thumb_resp.clicked() {
-            open_target = Some(hero_path.clone());
-        } else if proxy_resp.clicked() {
-            proxy_target = Some(hero_path.clone());
-        }
-        y = hero.max.y + 18.0;
     }
 
+    // Hero title + path
+    let title_y = if horizontal { details.min.y + 38.0 } else { details.min.y + 8.0 };
+    let btn_h = if horizontal { 34.0 } else { 30.0 };
+    let clip_meta = p.with_clip_rect(Rect::from_min_max(details.min, pos2(details.max.x, details.max.y - btn_h - 8.0)));
+    clip_meta.text(pos2(details.min.x, title_y), Align2::LEFT_CENTER, &hero_name, Tokens::semibold(if horizontal { 18.0 } else { 15.0 }), t.text);
+    clip_meta.text(pos2(details.min.x, title_y + if horizontal { 22.0 } else { 18.0 }), Align2::LEFT_CENTER, &hero_folder, Tokens::ui(11.5), t.text_dim);
+
+    // Pills row: sequence/clip count + proxy / large MKV warning badge
+    let mut px = details.min.x;
+    let py = title_y + if horizontal { 40.0 } else { 32.0 };
+    if hero_sum.sequences > 0 {
+        let info = tlf!("{s} seq · {c} clips", s = hero_sum.sequences, c = hero_sum.clip_count);
+        let r = paint_pill(p, pos2(px, py), false, &info, [t.control_well, t.separator, t.text_dim], false);
+        px = r.max.x + 6.0;
+    }
+    if let Some((ext, sz)) = &hero_sum.large_unproxied {
+        let warn = tlf!("{ext} {size} · no proxy", ext = ext, size = format_bytes(*sz));
+        let warn_bg = Color32::from_rgba_unmultiplied(245, 158, 11, 34);
+        let warn_bd = Color32::from_rgba_unmultiplied(245, 158, 11, 95);
+        let max_pill_x = details.max.x;
+        let warn_g = p.layout_no_wrap(warn.clone(), Tokens::ui(10.5), Color32::from_rgb(245, 185, 66));
+        let (wx, wy) = if px + warn_g.size().x + 12.0 > max_pill_x && px > details.min.x { (details.min.x, py + 26.0) } else { (px, py) };
+        paint_pill(p, pos2(wx, wy), false, &warn, [warn_bg, warn_bd, Color32::from_rgb(245, 185, 66)], false);
+    } else if hero_sum.has_proxies {
+        let ok_bg = Color32::from_rgba_unmultiplied(52, 211, 153, 30);
+        let ok_bd = Color32::from_rgba_unmultiplied(52, 211, 153, 80);
+        paint_pill(p, pos2(px, py), false, tl!("ProRes Proxy active"), [ok_bg, ok_bd, Color32::from_rgb(94, 234, 212)], false);
+    }
+
+    // Bottom button row: "Continue editing" (primary, automation id `import.recent.0`) + "Proxies"
+    let btn_y = details.max.y - btn_h;
+    let proxy_w = if horizontal { 98.0 } else { 94.0 };
+    let open_btn = Rect::from_min_size(pos2(details.min.x, btn_y), vec2((details.width() - proxy_w - 8.0).max(96.0), btn_h));
+    let proxy_btn = Rect::from_min_size(pos2(open_btn.max.x + 8.0, btn_y), vec2(proxy_w, btn_h));
+
+    let hero_open_resp = ui.interact(open_btn, egui::Id::unique(("imp-recent", 0usize)), Sense::click()).on_hover_text(hero_path);
+    app.auto.add("import.recent.0", open_btn, &hero_name);
+    p.rect_filled(open_btn, 6.0, if hero_open_resp.hovered() { t.accent_hover } else { t.accent });
+    let play_lbl = tl!("Continue editing");
+    let play_g = p.layout_no_wrap(play_lbl.to_string(), Tokens::semibold(12.5), t.on_accent());
+    let play_x = open_btn.center().x - (play_g.size().x + 18.0) * 0.5;
+    crate::icons::paint(p, Rect::from_center_size(pos2(play_x + 6.0, open_btn.center().y), vec2(12.0, 12.0)), Icon::Play, t.on_accent());
+    p.galley(pos2(play_x + 18.0, open_btn.center().y - play_g.size().y * 0.5), play_g, t.on_accent());
+
+    let proxy_resp = ui
+        .interact(proxy_btn, egui::Id::unique("home-hero-proxy"), Sense::click())
+        .on_hover_text(tl!("Open this project and generate ProRes 422 Proxy files for smoother scrubbing."));
+    app.auto.add("import.heroProxy", proxy_btn, tl!("Proxies"));
+    p.rect(proxy_btn, 6.0, if proxy_resp.hovered() { t.hover } else { t.control_well }, Stroke::new(1.0, t.separator), egui::StrokeKind::Inside);
+    p.text(proxy_btn.center(), Align2::CENTER_CENTER, tl!("Proxies"), Tokens::semibold(12.0), t.text);
+
+    // Clicking the video thumbnail opens the featured project
+    let thumb_resp = ui.interact(thumb, egui::Id::unique("home-hero-thumb"), Sense::click()).on_hover_text(hero_path);
+
+    if hero_open_resp.clicked() || thumb_resp.clicked() {
+        open_target = Some(hero_path.to_string());
+    } else if proxy_resp.clicked() {
+        proxy_target = Some(hero_path.to_string());
+    }
+    (hero.max.y + 18.0, open_target, proxy_target)
+}
+
+/// The other recent projects (a 2-column grid when wide): returns the y below them and the one clicked.
+fn show_other_recent(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Context, col: Rect, mut y: f32, paths: &[String]) -> (f32, Option<String>) {
+    let t = app.tokens;
+    let p = ui.painter();
+    let mut open_target: Option<String> = None;
     // ---- Other recent projects (2-column responsive grid when wide) ----
     if paths.len() > 1 && y + 56.0 <= col.max.y {
         p.text(pos2(col.min.x, y + 6.0), Align2::LEFT_CENTER, tl!("OTHER RECENT"), Tokens::semibold(10.5), t.text_dim);
@@ -778,13 +796,20 @@ fn show_continue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::C
                 if sum.has_proxies {
                     let ok_bg = Color32::from_rgba_unmultiplied(52, 211, 153, 28);
                     let ok_bd = Color32::from_rgba_unmultiplied(52, 211, 153, 80);
-                    paint_pill(p, pos2(row.max.x - 10.0, row.center().y - 10.0), true, tl!("Proxy"), ok_bg, ok_bd, Color32::from_rgb(94, 234, 212), false);
+                    paint_pill(p, pos2(row.max.x - 10.0, row.center().y - 10.0), true, tl!("Proxy"), [ok_bg, ok_bd, Color32::from_rgb(94, 234, 212)], false);
                 } else if sum.large_unproxied.is_some() {
                     let warn_bg = Color32::from_rgba_unmultiplied(245, 158, 11, 30);
                     let warn_bd = Color32::from_rgba_unmultiplied(245, 158, 11, 85);
-                    paint_pill(p, pos2(row.max.x - 10.0, row.center().y - 10.0), true, tl!("Large media"), warn_bg, warn_bd, Color32::from_rgb(245, 185, 66), false);
+                    paint_pill(
+                        p,
+                        pos2(row.max.x - 10.0, row.center().y - 10.0),
+                        true,
+                        tl!("Large media"),
+                        [warn_bg, warn_bd, Color32::from_rgb(245, 185, 66)],
+                        false,
+                    );
                 } else if !sum.resolution.is_empty() {
-                    paint_pill(p, pos2(row.max.x - 10.0, row.center().y - 10.0), true, &sum.resolution, t.control_well, t.separator, t.text_dim, true);
+                    paint_pill(p, pos2(row.max.x - 10.0, row.center().y - 10.0), true, &sum.resolution, [t.control_well, t.separator, t.text_dim], true);
                 }
 
                 if resp.clicked() {
@@ -795,7 +820,13 @@ fn show_continue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::C
         }
         y += 10.0;
     }
+    (y, open_target)
+}
 
+/// The quick-test cards (demo project, demo footage, bars and tone).
+fn show_quick_tests(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Context, col: Rect, mut y: f32) {
+    let t = app.tokens;
+    let p = ui.painter();
     // ---- Quick tests / sample generators as 3 sleek visual cards ----
     if y + 72.0 <= col.max.y {
         let lead = tl!("Quick tests:").trim_end_matches(':');
@@ -827,18 +858,6 @@ fn show_continue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::C
                 let _ = crate::menus::invoke(app, ctx, cmd, json!({}));
                 app.ui.mode = crate::state::Mode::Edit;
             }
-        }
-    }
-
-    if let Some(path) = open_target {
-        open_recent(app, ctx, &path);
-    } else if let Some(path) = proxy_target {
-        if crate::panels::clip_dialogs::ask_before_open(app, &path).is_some() {
-            if let Some(info) = app.ui.clip_dialog.as_mut().and_then(|d| d.info.as_object_mut()) {
-                info.insert("editAfterOpen".into(), json!(true));
-            }
-        } else {
-            app.open_project_in_background_and_proxy(&path);
         }
     }
 }
@@ -974,12 +993,14 @@ fn show_cache_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Contex
     let x0 = card.min.x + 12.0;
     let x1 = card.max.x - 12.0;
     p.text(pos2(x0, card.min.y + 18.0), Align2::LEFT_CENTER, tl!("Media Cache"), Tokens::semibold(12.5), t.text);
-    let usage_lbl = if limit_gb > 0 {
-        format!("{} / {} GB ({files})", format_bytes(used), limit_gb)
-    } else {
-        tl!("Cache disabled (0 GB)").to_string()
-    };
-    p.text(pos2(x1, card.min.y + 18.0), Align2::RIGHT_CENTER, usage_lbl, Tokens::mono(11.0), if near_limit { Color32::from_rgb(245, 185, 66) } else { t.text_dim });
+    let usage_lbl = if limit_gb > 0 { format!("{} / {} GB ({files})", format_bytes(used), limit_gb) } else { tl!("Cache disabled (0 GB)").to_string() };
+    p.text(
+        pos2(x1, card.min.y + 18.0),
+        Align2::RIGHT_CENTER,
+        usage_lbl,
+        Tokens::mono(11.0),
+        if near_limit { Color32::from_rgb(245, 185, 66) } else { t.text_dim },
+    );
 
     // Usage progress bar with 85% auto-clean threshold marker
     let bar = Rect::from_min_size(pos2(x0, card.min.y + 32.0), vec2((x1 - x0).max(20.0), 7.0));
@@ -1069,10 +1090,10 @@ fn show_footer(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Context, f
     let sub_text = format!("· {}", tl!("a FilmCraft fork by AKayEditora"));
     let brand_end = p.text(pos2(name_end + 6.0, cy), Align2::LEFT_CENTER, sub_text, Tokens::ui(11.0), t.text_faint).max.x;
 
-    // Right: quiet upstream community links (preserving all 4 `import.link.*` automation IDs)
+    // Right: the project links (`import.link.*`)
     let mut rx = footer.max.x;
-    for (i, (id, label, url)) in crate::links::ALL.iter().take(4).enumerate().rev() {
-        let label = if i == 0 { tl!("Discord") } else { crate::i18n::t(label) };
+    for (id, label, url) in crate::links::ALL.iter().rev() {
+        let label = crate::i18n::t(label);
         let g = p.layout_no_wrap(label.to_string(), Tokens::ui(11.5), t.text_dim);
         let w = g.size().x + 14.0;
         let r = Rect::from_min_size(pos2(rx - w, cy - 11.0), vec2(w, 22.0));

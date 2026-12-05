@@ -69,10 +69,7 @@ fn background_open_preindexes_active_sequence_media_off_ui_thread() {
     h.step();
     h.state_mut().wait_for_background();
     assert!(!h.state().busy());
-    assert!(
-        h.state().session.media.cached(media_id).is_some(),
-        "active sequence media should already be indexed in MediaPool when background open finishes"
-    );
+    assert!(h.state().session.media.cached(media_id).is_some(), "active sequence media should already be indexed in MediaPool when background open finishes");
     // Drawing the editor (including timeline waveforms) succeeds smoothly without blocking.
     h.step();
 }

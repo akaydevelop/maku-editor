@@ -59,6 +59,8 @@ pub mod videotoolbox;
 #[allow(unsafe_code)]
 pub mod videotoolbox_encode;
 
+pub mod splash;
+
 pub use hybrid::HybridDecoder;
 
 /// What [`register`] made available.

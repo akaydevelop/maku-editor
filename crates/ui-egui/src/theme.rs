@@ -160,9 +160,9 @@ impl Tokens {
             tab_bg: Color32::from_rgb(0x1d, 0x1d, 0x1d),
             tab_text: Color32::from_rgb(0xb0, 0xb0, 0xb0),
             tab_text_active: Color32::from_rgb(0xd1, 0xd1, 0xd1),
-            focus: Color32::from_rgb(0x57, 0x94, 0xec),
-            accent: Color32::from_rgb(0x2f, 0x6b, 0xdf),
-            accent_hover: Color32::from_rgb(0x3f, 0x7c, 0xe8),
+            focus: Color32::from_rgb(0xf0, 0x8b, 0x9f),
+            accent: Color32::from_rgb(0xec, 0x7f, 0x94),
+            accent_hover: Color32::from_rgb(0xf4, 0x93, 0xa6),
             text: Color32::from_rgb(0xd1, 0xd1, 0xd1),
             text_dim: Color32::from_rgb(0xb0, 0xb0, 0xb0),
             text_faint: Color32::from_rgb(0x6e, 0x6e, 0x6e),
@@ -175,7 +175,7 @@ impl Tokens {
             separator: Color32::from_rgb(0x30, 0x30, 0x30),
             row_alt: Color32::from_rgb(0x21, 0x21, 0x21),
             row_selected: Color32::from_rgb(0x33, 0x33, 0x33),
-            hot_text: Color32::from_rgb(0x40, 0x96, 0xf3),
+            hot_text: Color32::from_rgb(0xf3, 0x97, 0xa9),
             pill_active_bg: Color32::from_rgb(0x3a, 0x3a, 0x3a),
             clip_bar_bg: Color32::from_rgb(58, 58, 70),
             control_surface: Color32::from_rgb(0x24, 0x24, 0x24),
@@ -226,22 +226,22 @@ impl Tokens {
             tl_ruler_bg: Color32::from_rgb(0x1d, 0x1d, 0x1d),
             tl_ruler_tick: Color32::from_rgb(0x8d, 0x8d, 0x8d),
             tl_ruler_text: Color32::from_rgb(0xb0, 0xb0, 0xb0),
-            playhead: Color32::from_rgb(0x58, 0x95, 0xec),
-            track_target: Color32::from_rgb(0x26, 0x5b, 0xc1),
+            playhead: Color32::from_rgb(0xf0, 0x8b, 0x9f),
+            track_target: Color32::from_rgb(0xc4, 0x63, 0x77),
             in_out_shade: Color32::from_rgb(0x3f, 0x3f, 0x3f),
             clip_selected_border: Color32::from_rgb(0xeb, 0xeb, 0xeb),
             render_red: Color32::from_rgb(0xe3, 0x48, 0x50),
             render_yellow: Color32::from_rgb(0xf0, 0xf0, 0x4f),
             render_green: Color32::from_rgb(0x2d, 0x9d, 0x78),
             monitor_bg: Color32::from_rgb(0x1d, 0x1d, 0x1d),
-            timecode: Color32::from_rgb(0x40, 0x96, 0xf3),
+            timecode: Color32::from_rgb(0xf3, 0x97, 0xa9),
             danger: Color32::from_rgb(0xdc, 0x51, 0x3d),
             radius: 0.0,
             radius_sm: 4.0,
             gap: 4.0,
             tab_h: 32.0,
         };
-        match kind {
+        let t = match kind {
             ThemeKind::Dark => dark,
             ThemeKind::Medium => Tokens {
                 app_bg: Color32::from_rgb(20, 20, 20),
@@ -276,7 +276,7 @@ impl Tokens {
                 field_border: Color32::from_rgb(170, 170, 170),
                 separator: Color32::from_rgb(200, 200, 200),
                 row_alt: Color32::from_rgb(224, 224, 224),
-                row_selected: Color32::from_rgb(170, 200, 240),
+                row_selected: Color32::from_rgb(240, 198, 208),
                 pill_active_bg: Color32::from_rgb(196, 196, 196),
                 clip_bar_bg: Color32::from_rgb(190, 203, 224),
                 control_surface: Color32::from_rgb(218, 218, 218),
@@ -330,7 +330,55 @@ impl Tokens {
                 tl_ruler_text: Color32::from_rgb(80, 80, 80),
                 ..dark
             },
+        };
+        t.maku_tint()
+    }
+
+    /// Mod: Maku Editor's backgrounds carry a little of the accent's pink: the window, panel, tab,
+    /// field and timeline surfaces lean towards it (more red, a little blue, a touch less green),
+    /// so the greys read warm without looking coloured. Plots, meters and audio controls keep
+    /// their neutral greys.
+    fn maku_tint(mut self) -> Self {
+        let light = self.kind == ThemeKind::Light;
+        let tint = |c: Color32| {
+            let [r, g, b, _] = c.to_array();
+            if light {
+                Color32::from_rgb(r, g.saturating_sub(6), b.saturating_sub(3))
+            } else {
+                Color32::from_rgb(r.saturating_add(4), g.saturating_sub(1), b.saturating_add(2))
+            }
+        };
+        for c in [
+            &mut self.app_bg,
+            &mut self.header_bg,
+            &mut self.panel_bg,
+            &mut self.tab_bg,
+            &mut self.field_bg,
+            &mut self.hover,
+            &mut self.row_alt,
+            &mut self.row_selected,
+            &mut self.tl_bg,
+            &mut self.tl_track_bg,
+            &mut self.tl_track_bg_alt,
+            &mut self.tl_header_bg,
+            &mut self.tl_ruler_bg,
+            &mut self.monitor_bg,
+        ] {
+            *c = tint(*c);
         }
+        self
+    }
+
+    /// Mod: text and icons drawn on an accent fill: dark ink on a light accent (Maku's pink), white
+    /// on a dark one, so labels on primary buttons keep their contrast.
+    pub fn on_accent(&self) -> Color32 {
+        let lin = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        let [r, g, b, _] = self.accent.to_array();
+        let luminance = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+        if luminance > 0.18 { Color32::from_rgb(0x1f, 0x10, 0x15) } else { Color32::WHITE }
     }
 
     /// Settings ▸ Appearance on top of a theme: the highlight colour (selections, primary buttons,
@@ -478,7 +526,7 @@ pub fn apply_visuals(ctx: &egui::Context, t: &Tokens) {
     v.faint_bg_color = t.row_alt;
     v.override_text_color = Some(t.text);
     v.selection.bg_fill = t.accent;
-    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+    v.selection.stroke = Stroke::new(1.0, t.on_accent());
     v.hyperlink_color = t.accent;
     v.window_stroke = Stroke::new(1.0, t.field_border);
     v.window_corner_radius = egui::CornerRadius::same(6);

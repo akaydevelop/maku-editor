@@ -36,8 +36,9 @@ Maku Editor keeps everything FilmCraft does and adds:
 - **Native versions of the extension panels its author relied on.** Each is rebuilt from scratch
   as a FilmCraft panel, so it docks, themes and undoes like the rest of the app, without running
   the original extension.
-- **A way to bring existing work across:** Premiere Pro project import, and a host that runs CEP
-  extension panels inside the editor.
+- **A way to bring existing work across:** Premiere Pro project import.
+- **Its own look:** a pink accent (`#EC7F94`) with slightly pink-tinted backgrounds, and an
+  animated splash screen that appears as soon as the app is launched.
 - **Workflow changes:** where FilmCraft's behaviour differed from those habits, Maku follows the
   habit (see [Workflow changes](#workflow-changes)).
 - **One-button tools, with their options in Preferences** instead of panels full of controls.
@@ -151,10 +152,20 @@ the author used third-party plug-ins for.
 - **Project import:** File ▸ Import accepts `.prproj` files. It brings in sequences, bins,
   markers, Motion and Transform keyframes, audio levels and basic Lumetri values, and reports
   anything it couldn't map. See [docs/premiere-import.md](docs/premiere-import.md).
-- **CEP extension host:** an optional Electron runtime (`tools/cep-host`) that runs installed CEP
-  extension panels docked inside the editor, listed in Window ▸ Extensions by what they do.
-  Windows only; the release zip includes it.
+- **CEP extension host (deprecated):** the Electron runtime in `tools/cep-host` is no longer
+  shipped or used: the native panels replace the extensions it ran. It stays off unless the
+  `MAKU_ENABLE_CEP=1` environment variable is set, and may be removed.
 - **AEX plug-in host** (`tools/aex-host`): experimental and Windows only.
+
+### Look
+
+- **Pink accent:** `#EC7F94` is the default highlight colour. Backgrounds have a slight pink
+  tint, and text on accent-coloured buttons is dark so it stays readable. Settings ▸ Appearance
+  can still change the highlight.
+- **Splash screen (Windows):** an animated logo appears as soon as the app is launched and fades
+  out once the main window has drawn, so the start feels immediate.
+- **Links:** Help, About and Home link only to this repository for now; FilmCraft's community
+  and website links were removed.
 
 ### Workflow changes
 
@@ -192,7 +203,7 @@ Get the latest build from [Releases](https://github.com/akaydevelop/maku-editor/
 
 | Platform | File | How to run |
 |---|---|---|
-| Windows x64 | `maku-editor-<version>-windows-x64-portable.zip` | Unzip anywhere and run `maku-editor.exe`. The `cep-host` folder next to it runs CEP extension panels. |
+| Windows x64 | `maku-editor-<version>-windows-x64-portable.zip` | Unzip anywhere and run `maku-editor.exe`. |
 | Linux x86_64 | `maku-editor-<version>-linux-x86_64.tar.gz` | Extract and run `maku-editor`. |
 
 Each release has a `SHA256SUMS.txt` file for checking the downloads. Builds aren't code-signed,
@@ -209,8 +220,7 @@ cargo build --release -p filmcraft        # target/release/maku-editor(.exe)
 
 For quicker rebuilds while trying changes, use `cargo build --profile fast -p filmcraft`, which
 puts the binary in `target/fast/`. Linux needs FilmCraft's usual system libraries; see
-[CONTRIBUTING.md](CONTRIBUTING.md). The CEP host needs Node.js: run `npm install` in
-`tools/cep-host`.
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 To publish a release, bump `MAKU_VERSION` in `crates/ui-egui/src/lib.rs` and push a matching
 `maku-editor-<version>` tag. [`.github/workflows/maku-release.yml`](.github/workflows/maku-release.yml)

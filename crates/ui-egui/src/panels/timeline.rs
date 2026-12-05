@@ -852,12 +852,12 @@ fn empty_state(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         ui.painter().text(rect.center() + vec2(0.0, 50.0), Align2::CENTER_CENTER, hint, Tokens::ui(12.0), t.text_dim);
     }
     // Mod: as wide as its (translated) label plus padding, so a longer translation stays inside
-    let label = ui.painter().layout_no_wrap(tl!("Open Demo Project").to_string(), Tokens::semibold(12.0), Color32::WHITE);
+    let label = ui.painter().layout_no_wrap(tl!("Open Demo Project").to_string(), Tokens::semibold(12.0), t.on_accent());
     let b = Rect::from_center_size(rect.center() + vec2(0.0, 20.0), vec2((label.size().x + 32.0).max(170.0), 26.0));
     let resp = ui.interact(b, egui::Id::unique("tl-open-demo"), Sense::click());
     app.auto.add("timeline.openDemo", b, "Open Demo Project");
     ui.painter().rect_filled(b, 13.0, if resp.hovered() { t.accent_hover } else { t.accent });
-    ui.painter().galley(b.center() - label.size() / 2.0, label, Color32::WHITE);
+    ui.painter().galley(b.center() - label.size() / 2.0, label, t.on_accent());
     if resp.clicked() {
         let _ = app.session.execute("file.openDemoProject", json!({}));
     }

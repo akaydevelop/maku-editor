@@ -531,7 +531,9 @@ impl MediaPool {
                     let audio_from = if s.info().audio_streams.len() < m.info.audio_streams.len() {
                         log::warn!("proxy has fewer audio streams than the original: {path}; audio from full-resolution media");
                         match &m.media {
-                            MediaRef::File { path: original } if !m.offline => self.follow_media(original).and_then(|file| self.open_file(&file, services)).ok(),
+                            MediaRef::File { path: original } if !m.offline => {
+                                self.follow_media(original).and_then(|file| self.open_file(&file, services)).ok()
+                            }
                             _ => None,
                         }
                     } else {

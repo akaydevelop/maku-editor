@@ -636,9 +636,7 @@ pub fn ensure_migrated_from_legacy() -> Option<(PathBuf, PathBuf, usize)> {
     if data_dir_override().is_some() {
         return None;
     }
-    if std::env::var_os("MAKU_EDITOR_DATA_DIR").is_some_and(|v| !v.is_empty())
-        || std::env::var_os("FILMCRAFT_DATA_DIR").is_some_and(|v| !v.is_empty())
-    {
+    if std::env::var_os("MAKU_EDITOR_DATA_DIR").is_some_and(|v| !v.is_empty()) || std::env::var_os("FILMCRAFT_DATA_DIR").is_some_and(|v| !v.is_empty()) {
         return None;
     }
     if std::env::current_exe().ok().and_then(|exe| exe.parent().and_then(portable_data_dir)).is_some() {

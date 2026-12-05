@@ -54,20 +54,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build
         run: cargo build --release --locked -p filmcraft
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Package (portable zip, with the CEP extension host)
+      - name: Package (portable zip)
         shell: pwsh
         run: |
           $v = "${{ needs.version.outputs.version }}"
           $out = "dist\maku-editor"
-          New-Item -ItemType Directory -Force $out, "$out\cep-host" | Out-Null
-          Copy-Item target\release\maku-editor.exe $out\
-          Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE -Destination $out\ -ErrorAction SilentlyContinue
-          Copy-Item tools\cep-host\package.json, tools\cep-host\package-lock.json -Destination "$out\cep-host\"
-          Copy-Item tools\cep-host\src -Destination "$out\cep-host\src" -Recurse
-          Push-Location "$out\cep-host"; npm ci --no-audit --no-fund; Pop-Location
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item target\release\maku-editor.exe -Destination $out
+          Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE -Destination $out
           Compress-Archive -Path "$out\*" -DestinationPath "dist\maku-editor-$v-windows-x64-portable.zip"
       - uses: actions/upload-artifact@v4
         with:
@@ -128,7 +122,7 @@ jobs:
           cat > notes.md <<EOF
           Maku Editor $v, a personal fork of FilmCraft.
 
-          - **Windows (x64):** unzip \`maku-editor-$v-windows-x64-portable.zip\` and run \`maku-editor.exe\`. The \`cep-host\` folder next to it runs CEP extension panels.
+          - **Windows (x64):** unzip \`maku-editor-$v-windows-x64-portable.zip\` and run \`maku-editor.exe\`.
           - **Linux (x86_64):** extract \`maku-editor-$v-linux-x86_64.tar.gz\` and run \`maku-editor\`.
 
           Builds are not code-signed. Maku Editor checks this repository (not stock FilmCraft's) for updates.

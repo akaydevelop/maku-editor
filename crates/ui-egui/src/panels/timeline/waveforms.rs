@@ -17,17 +17,19 @@ impl WaveformPool {
             Arc::new((std::sync::Mutex::new(std::collections::VecDeque::new()), std::sync::Condvar::new()));
         for i in 0..workers {
             let q = queue.clone();
-            let _ = std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || loop {
-                let job = {
-                    let (lock, cv) = &*q;
-                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    while guard.is_empty() {
-                        guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+            let _ = std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || {
+                loop {
+                    let job = {
+                        let (lock, cv) = &*q;
+                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while guard.is_empty() {
+                            guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        }
+                        guard.pop_front()
+                    };
+                    if let Some(job) = job {
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
                     }
-                    guard.pop_front()
-                };
-                if let Some(job) = job {
-                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
                 }
             });
         }
@@ -475,7 +477,7 @@ fn decode_peaks(data: &[u8]) -> Option<Vec<(f32, f32)>> {
         return None;
     }
     let mut out = Vec::with_capacity(count);
-    for chunk in data[16..].chunks_exact(8) {
+    for chunk in data[16..].as_chunks::<8>().0 {
         let lo = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         let hi = f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
         if !lo.is_finite() || !hi.is_finite() {
@@ -509,9 +511,7 @@ pub(crate) fn request_peaks(app: &mut FilmcraftApp, ctx: &egui::Context, item: I
     if let Some(p) = app.tl.peaks.lock().unwrap_or_else(|e| e.into_inner()).get(&pkey) {
         return Some(p.clone());
     }
-    if app.session.project.resolve_media(item).is_none() {
-        return None;
-    }
+    app.session.project.resolve_media(item)?;
     {
         let mut pend = app.tl.peaks_pending.lock().unwrap_or_else(|e| e.into_inner());
         if pend.contains(&pkey) {

@@ -4,7 +4,13 @@ impl FilmcraftApp {
     /// Show theme `k` with the Settings ▸ Appearance highlight colour and contrast.
     pub fn set_theme(&mut self, ctx: &egui::Context, k: ThemeKind) {
         let a = &self.session.prefs.appearance;
-        let highlight = filmcraft_engine::settings::parse_hex(&a.highlight_color);
+        // Mod: FilmCraft's old default blue, saved before the Maku accent, shows as the accent.
+        let saved = if a.highlight_color.eq_ignore_ascii_case(filmcraft_engine::settings::FILMCRAFT_DEFAULT_HIGHLIGHT) {
+            filmcraft_engine::settings::DEFAULT_HIGHLIGHT
+        } else {
+            a.highlight_color.as_str()
+        };
+        let highlight = filmcraft_engine::settings::parse_hex(saved);
         self.tokens = Tokens::for_kind(k).with_appearance(highlight, a.accessible_contrast);
         theme::apply_visuals(ctx, &self.tokens);
         self.apply_tooltips(ctx);

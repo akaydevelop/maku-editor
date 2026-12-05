@@ -197,22 +197,15 @@ fn prewarm_active_media(session: &Session, progress: &Arc<HeavyProgress>) {
         if progress.skip_media.load(Ordering::Relaxed) {
             break;
         }
-        let label = if count == 1 {
-            tlf!("Indexing {name}", name = name)
-        } else {
-            tlf!("Indexing media {n}/{total}: {name}", n = idx + 1, total = count, name = name)
-        };
+        let label =
+            if count == 1 { tlf!("Indexing {name}", name = name) } else { tlf!("Indexing media {n}/{total}: {name}", n = idx + 1, total = count, name = name) };
         progress.set_stage(label);
         progress.set_progress(completed, grand_total);
 
         let prog = progress.clone();
         let start = completed;
         let cb = Arc::new(move |file_done: u64, file_total: u64| {
-            let scaled = if file_total > 0 {
-                ((u128::from(file_done.min(file_total)) * u128::from(size)) / u128::from(file_total)) as u64
-            } else {
-                0
-            };
+            let scaled = if file_total > 0 { ((u128::from(file_done.min(file_total)) * u128::from(size)) / u128::from(file_total)) as u64 } else { 0 };
             prog.set_progress(start.saturating_add(scaled), grand_total);
         });
         let _ = filmcraft_media::cancel::with_cancel(&progress.skip_media, || {
@@ -285,8 +278,7 @@ impl FilmcraftApp {
             log::warn!("could not start the open worker: {e}");
             return Err(e.to_string());
         }
-        self.heavy =
-            Some(HeavyJob { title: title_of(id), detail, can_skip_media, started: Instant::now(), progress, rx, then: Some(Box::new(then)) });
+        self.heavy = Some(HeavyJob { title: title_of(id), detail, can_skip_media, started: Instant::now(), progress, rx, then: Some(Box::new(then)) });
         Ok(json!({"background": true}))
     }
 

@@ -152,7 +152,11 @@ impl AppearancePrefs {
     }
 }
 
-pub const DEFAULT_HIGHLIGHT: &str = "#2f6bdf";
+/// Mod: Maku Editor's accent (#EC7F94).
+pub const DEFAULT_HIGHLIGHT: &str = "#ec7f94";
+/// Mod: FilmCraft's default highlight. Preferences saved with it are shown with Maku Editor's
+/// accent instead (it was never the user's own choice).
+pub const FILMCRAFT_DEFAULT_HIGHLIGHT: &str = "#2f6bdf";
 
 /// Settings ▸ Audio Hardware (the cpal output on desktop).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

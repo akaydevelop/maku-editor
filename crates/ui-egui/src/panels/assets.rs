@@ -657,7 +657,7 @@ fn card_ui(app: &mut FilmcraftApp, ui: &mut egui::Ui, store: &mut Store, entries
         let add_r = Rect::from_min_size(pos2(tr.right() - 26.0, tr.bottom() - 26.0), vec2(22.0, 22.0));
         let add = ui.interact(add_r, egui::Id::unique(("asset-add", &e.path)), Sense::click());
         ui.painter().circle_filled(add_r.center(), 11.0, if add.hovered() { t.accent_hover } else { t.accent });
-        ui.painter().text(add_r.center(), Align2::CENTER_CENTER, "+", Tokens::semibold(15.0), Color32::WHITE);
+        ui.painter().text(add_r.center(), Align2::CENTER_CENTER, "+", Tokens::semibold(15.0), t.on_accent());
         let add = add.on_hover_text(tl!("Insert at the playhead"));
         app.auto.add(&format!("assets.insert.{}", e.name), add_r, tl!("Insert at the playhead"));
         if add.clicked() {
