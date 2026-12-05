@@ -1264,15 +1264,61 @@ pub fn commands() -> Vec<CommandSpec> {
             let clip = target_clip(s, p).ok_or_else(|| bad("graphics.list", "no graphic clip"))?;
             list_layers(s, clip)
         }),
-        query("fonts.list", "List Fonts", r#"{"system":bool=true (scan the system font folders)}"#, |_, p| {
-            if p.get("system").and_then(Value::as_bool).unwrap_or(true) {
-                filmcraft_text::fonts::scan_system();
-            }
-            Ok(json!(filmcraft_text::families().into_iter().map(|(f, st)| json!({"family": f, "styles": st})).collect::<Vec<_>>()))
-        }),
+        // Mod: lists where each family comes from and its weights and files, with a name filter
+        query(
+            "fonts.list",
+            "List Fonts",
+            r#"{"system":bool=true (scan the system font folders),"query":str? (case-insensitive part of the family name)} -> [{"family","styles":[str],"weights":[u16],"source":"bundled"|"craftFonts"|"system"|"user" (of the family's first face),"path":str? (font file of a system face),"faces":[{"style","weight","italic","source","path"?}]}]"#,
+            |_, p| {
+                if p.get("system").and_then(Value::as_bool).unwrap_or(true) {
+                    filmcraft_text::fonts::scan_system();
+                }
+                Ok(list_fonts(p.get("query").and_then(Value::as_str)))
+            },
+        ),
     ];
     v.extend(menu_commands());
     v
+}
+
+/// `fonts.list`: the families the text and caption renderers can draw with, grouped from the
+/// face database (bundled, craft-fonts, system), styles in weight order.
+fn list_fonts(query: Option<&str>) -> Value {
+    use filmcraft_text::fonts::{CRAFT_ORIGIN, FaceListing, face_listing};
+    let source = |origin: &str| match origin {
+        o if o == CRAFT_ORIGIN => "craftFonts",
+        "bundled" => "bundled",
+        "system" => "system",
+        _ => "user",
+    };
+    let needle = query.map(|q| q.trim().to_lowercase()).filter(|q| !q.is_empty());
+    let mut families: std::collections::BTreeMap<String, Vec<FaceListing>> = Default::default();
+    for f in face_listing() {
+        if needle.as_ref().is_none_or(|n| f.family.to_lowercase().contains(n.as_str())) {
+            families.entry(f.family.clone()).or_default().push(f);
+        }
+    }
+    let path = |f: &FaceListing| f.path.as_ref().map(|p| p.to_string_lossy().into_owned());
+    Value::Array(
+        families
+            .into_iter()
+            .map(|(family, mut faces)| {
+                faces.sort_by(|a, b| (a.italic, a.weight, &a.style).cmp(&(b.italic, b.weight, &b.style)));
+                faces.dedup_by(|a, b| a.style == b.style);
+                let mut weights: Vec<u16> = faces.iter().map(|f| f.weight).collect();
+                weights.sort_unstable();
+                weights.dedup();
+                json!({
+                    "family": family,
+                    "styles": faces.iter().map(|f| f.style.clone()).collect::<Vec<_>>(),
+                    "weights": weights,
+                    "source": faces.first().map_or("system", |f| source(f.origin)),
+                    "path": faces.iter().find_map(path),
+                    "faces": faces.iter().map(|f| json!({"style": f.style, "weight": f.weight, "italic": f.italic, "source": source(f.origin), "path": path(f)})).collect::<Vec<_>>(),
+                })
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]

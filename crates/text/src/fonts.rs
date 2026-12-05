@@ -493,6 +493,37 @@ pub fn families() -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
+/// One face as a listing shows it: where it comes from and, for a face read from a file, which.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FaceListing {
+    pub family: String,
+    pub style: String,
+    pub weight: u16,
+    pub italic: bool,
+    /// `"bundled"`, `"craft-fonts"` ([`CRAFT_ORIGIN`]), `"system"` or `"user"`.
+    pub origin: &'static str,
+    /// The font file, for system faces (bundled ones are compiled in).
+    pub path: Option<PathBuf>,
+}
+
+/// Every face the database holds, in database order (bundled first), for listings.
+pub fn face_listing() -> Vec<FaceListing> {
+    all_faces()
+        .iter()
+        .map(|f| FaceListing {
+            family: f.info.family.clone(),
+            style: f.info.style.clone(),
+            weight: f.info.weight,
+            italic: f.info.italic,
+            origin: f.info.origin,
+            path: match &f.info.data {
+                FaceData::File(p) => Some(p.clone()),
+                _ => None,
+            },
+        })
+        .collect()
+}
+
 /// `families()` for a picker: scans the system fonts first (once), so the list taken on the first
 /// opening already holds the installed families.
 pub fn picker_families() -> Vec<(String, Vec<String>)> {

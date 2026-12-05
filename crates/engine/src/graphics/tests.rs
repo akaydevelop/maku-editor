@@ -992,3 +992,18 @@ fn applied_effects_render_the_same_before_or_after_the_intrinsic_ones() {
     }
     check(s, clip, "video clip");
 }
+
+#[test]
+fn font_list_names_the_bundled_families_with_weights_and_a_filter() {
+    let mut s = demo();
+    let all = s.execute("fonts.list", json!({"system": false})).unwrap();
+    let sans = s.execute("fonts.list", json!({"system": false, "query": "dm sans"})).unwrap();
+    let sans = sans.as_array().unwrap();
+    assert_eq!(sans.len(), 1, "the filter keeps only matching families");
+    assert!(sans.len() < all.as_array().unwrap().len());
+    assert_eq!(sans[0]["family"], "DM Sans");
+    assert_eq!(sans[0]["source"], "bundled");
+    let weights: Vec<u64> = sans[0]["weights"].as_array().unwrap().iter().map(|w| w.as_u64().unwrap()).collect();
+    assert!(weights.len() >= 4 && weights.contains(&400) && weights.contains(&700), "{weights:?}");
+    assert!(sans[0]["faces"].as_array().unwrap().iter().all(|f| f["source"] == "bundled"));
+}
