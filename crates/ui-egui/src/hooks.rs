@@ -97,6 +97,10 @@ pub struct HostHooks {
     pub clipboard_media: Option<Box<dyn FnMut() -> Option<ClipboardMedia>>>,
     /// Plain text for native menu Paste; web/keyboard hosts can supply Event::Paste directly.
     pub clipboard_text: Option<Box<dyn FnMut() -> Option<String>>>,
+    /// Mod: "Let agents control this window" (see [`crate::agent_control`]).
+    pub agent_control: Option<crate::agent_control::Host>,
+    /// Mod: the Start menu entry (see [`crate::start_menu`]).
+    pub start_menu: Option<crate::start_menu::Host>,
     /// Mod: put an 8-bit RGBA image (width, height, pixels row by row) on the system clipboard,
     /// for Frame Clipboard ▸ Copy Frame. Without it Copy Frame reports that it can't.
     pub clipboard_set_image: Option<Box<dyn FnMut(usize, usize, Vec<u8>) -> Result<(), String>>>,

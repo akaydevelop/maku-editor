@@ -39,6 +39,8 @@ thiserror = { workspace = true }
 egui = { workspace = true }
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "clipboard", "wayland", "x11"] }
 serde_json = { workspace = true }
+# Mod: the random credential of "Let agents control this window" (MIT OR Apache-2.0; already in the lockfile).
+getrandom = "0.3"
 # Constant-time comparison of control-channel credentials.
 log = { workspace = true }
 rfd = { workspace = true }
@@ -55,6 +57,7 @@ pollster = "1"
 
 [dev-dependencies]
 glob = "0.3"
+tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = "0.21"

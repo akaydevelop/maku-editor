@@ -805,6 +805,8 @@ pub enum WorkerEvent {
     SavedProject {
         path: String,
         revision: u64,
+        /// Mod: size and modification time of the file we just wrote, so external-change polling ignores it.
+        stamp: Option<crate::DiskStamp>,
     },
     Error(String),
 }
@@ -1240,7 +1242,7 @@ impl Worker {
                     let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
                     match filmcraft_format::atomic_write(Path::new(p), &filmcraft_format::encode(&stored, false)) {
                         Ok(()) => {
-                            let _ = self.events.send(WorkerEvent::SavedProject { path: p.clone(), revision: s.revision });
+                            let _ = self.events.send(WorkerEvent::SavedProject { path: p.clone(), revision: s.revision, stamp: crate::DiskStamp::of(p) });
                         }
                         Err(e) => self.error(format!("saving {p}: {e}")),
                     }

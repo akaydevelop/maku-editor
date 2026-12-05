@@ -127,6 +127,9 @@ impl FilmcraftApp {
             menu_sent: Vec::new(),
             shortcut_editor: Default::default(),
             graphics_notice: None,
+            agents: Default::default(),
+            external_change: Default::default(),
+            start_menu: Default::default(),
             tl: Default::default(),
             transcript_cache: Default::default(),
             command_inbox: None,
@@ -415,6 +418,9 @@ impl FilmcraftApp {
             // has no new events and must not re-run a click, shortcut or drop.
             self.auto.begin_frame();
             self.apply_prefs(&ctx);
+            agent_control::sync(self, &ctx);
+            external_change::poll(self, &ctx);
+            start_menu::check_offer(self);
             self.sync_timeline_view();
             self.ui.script.sync_project(&self.session.project_instance, &self.session.state.script_tabs);
             panels::metadata::follow_selection(self);
@@ -448,6 +454,14 @@ impl FilmcraftApp {
         self.error_window(ui.ctx());
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| notices::show(self, ui.ctx()))).is_err() {
             log::warn!("the notice window panicked");
+        }
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            external_change::show(self, ui.ctx());
+            start_menu::show_offer(self, ui.ctx());
+        }))
+        .is_err()
+        {
+            log::warn!("a notice panicked");
         }
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| graphics_notice::show(self, ui.ctx()))).is_err() {
             // a broken notice must not take the session down: drop it
@@ -557,6 +571,8 @@ impl eframe::App for FilmcraftApp {
     /// state, shut the session down so its recovery journal is flushed or removed, and start an
     /// update that waits for the exit.
     fn on_exit(&mut self) {
+        // Mod: the agents' discovery file goes with the window
+        agent_control::stop(self);
         // a project still opening comes back first, so the real session is the one shut down
         self.finish_heavy_blocking();
         self.remember_layout();

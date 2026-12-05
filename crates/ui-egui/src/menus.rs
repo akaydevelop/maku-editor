@@ -170,6 +170,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("help.systemCompatibilityReport", "System Compatibility Report…", ["Help"], None),
     uic!("app.checkForUpdates", "Check for Updates…", ["Help"], None),
     uic!("app.about", "About Maku Editor", ["Help"], None),
+    uic!("app.addToStartMenu", "Add to Start Menu", [], None),
+    uic!("app.removeFromStartMenu", "Remove from Start Menu", [], None),
     uic!("app.keyboardShortcuts", "Keyboard Shortcuts…", ["Edit"], Some("Cmd+Alt+K")),
     uic!("app.settings.general", "General…", ["Edit", "Preferences"], Some("Cmd+,")),
     uic!("app.settings.appearance", "Appearance…", ["Edit", "Preferences"], None),
@@ -653,6 +655,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             let _ = crate::updates_ui::check(app);
             return Ok(serde_json::Value::Null);
         }
+        "app.addToStartMenu" | "app.removeFromStartMenu" => return crate::start_menu::run(app, id),
         "app.about" => {
             app.dialog = Some(crate::Dialog::About);
             return Ok(Value::Null);

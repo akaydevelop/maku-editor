@@ -30,6 +30,11 @@ pub struct GeneralPrefs {
     pub show_compatibility_issues: bool,
     pub show_project_bin_in_tab: bool,
     pub show_mask_tracker_preview: bool,
+    /// Mod: "Let agents control this window": the app listens on a free loopback port with a fresh
+    /// token and publishes where (`agent_link`). Off by default.
+    pub agent_control: bool,
+    /// Mod: the one-time offer to add Maku Editor to the Start menu was answered ("Not now" or added).
+    pub start_menu_offer_answered: bool,
     /// Most recently opened / saved projects (newest first; not shown in the dialog).
     pub recent_projects: Vec<String>,
 }
@@ -53,6 +58,8 @@ impl Default for GeneralPrefs {
             show_compatibility_issues: true,
             show_project_bin_in_tab: true,
             show_mask_tracker_preview: true,
+            agent_control: false,
+            start_menu_offer_answered: false,
             recent_projects: Vec::new(),
         }
     }

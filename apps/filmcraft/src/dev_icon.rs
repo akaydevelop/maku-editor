@@ -25,9 +25,11 @@
 /// Reverse-DNS app id of the entry installed here: the `.desktop` file name and the hicolor icon
 /// name. A window takes its own id from the channel before it exists
 /// (`filmcraft_ui_egui::os_window`), so this dev entry is always the stable one's.
+#[cfg(target_os = "linux")]
 const APP_ID: &str = filmcraft_ui_egui::os_window::APP_ID;
 
 /// Install the user-level desktop entry and icons for a source-tree run (Linux).
+#[cfg(target_os = "linux")]
 pub fn ensure_dev_desktop_entry() {
     // Packaged and sandboxed runs never write into the user's profile: an AppImage mounts at a
     // fresh /tmp/.mount_* every launch (the Exec path changes each time) and a Flatpak installs
@@ -47,6 +49,7 @@ pub fn ensure_dev_desktop_entry() {
 }
 
 /// Install missing files; `Ok` whether anything was written or an entry already existed.
+#[cfg(target_os = "linux")]
 fn ensure() -> Result<(), DevIconError> {
     let file_name = format!("{}.desktop", APP_ID);
     let user_dir = user_data_dir()?;
@@ -102,17 +105,18 @@ fn ensure() -> Result<(), DevIconError> {
 
 /// The hicolor icon sizes installed for the taskbar (a subset large enough for panel and topbar;
 /// the shell picks the nearest size, so 256 and 512 cover both).
-const ICON_SIZES: [u16; 2] = [256, 512];
+pub(crate) const ICON_SIZES: [u16; 2] = [256, 512];
 
 /// The app icons in the source tree this binary was built from (a path, not embedded bytes:
 /// the entry is a dev-checkout convenience and release binaries must not carry the PNGs).
-const ICON_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/app-icon");
+pub(crate) const ICON_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/app-icon");
 
 /// The user data dir we install into: `$XDG_DATA_HOME`, else `$HOME/.local/share` (XDG base
 /// directory spec). Untrusted environment: an empty or relative `XDG_DATA_HOME` means the
 /// default, and a missing or relative `HOME` is an error — never a guess that would write
 /// into the working directory.
-fn user_data_dir() -> Result<std::path::PathBuf, DevIconError> {
+#[cfg(target_os = "linux")]
+pub(crate) fn user_data_dir() -> Result<std::path::PathBuf, DevIconError> {
     if let Some(v) = std::env::var_os("XDG_DATA_HOME")
         && !v.is_empty()
         && std::path::Path::new(&v).is_absolute()
@@ -128,7 +132,8 @@ fn user_data_dir() -> Result<std::path::PathBuf, DevIconError> {
 /// The XDG data dirs to search for an existing entry, user dir first, then `$XDG_DATA_DIRS` (or
 /// the spec default `/usr/local/share:/usr/share`). Only absolute paths are taken; the spec
 /// requires them and a relative one would read the working directory.
-fn search_dirs(user: &std::path::Path) -> Vec<std::path::PathBuf> {
+#[cfg(target_os = "linux")]
+pub(crate) fn search_dirs(user: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut dirs = vec![user.to_path_buf()];
     let system = std::env::var_os("XDG_DATA_DIRS")
         .filter(|v| !v.is_empty())
@@ -145,7 +150,7 @@ fn search_dirs(user: &std::path::Path) -> Vec<std::path::PathBuf> {
 /// Whether the `.desktop` body's `Exec` points at our binary exactly (a stale dev entry from
 /// another checkout — `/a/filmcraft-old` is not `/a/filmcraft` — does not, and is rewritten; a
 /// packaged `Exec=filmcraft` never matches a source-tree path).
-fn desktop_file_exec_is_ours(body: &str, exe: &str) -> bool {
+pub(crate) fn desktop_file_exec_is_ours(body: &str, exe: &str) -> bool {
     exec_line(body).is_some_and(|arg| arg == exe)
 }
 
@@ -207,7 +212,7 @@ fn unescape_string_value(value: &str) -> String {
 /// The `.desktop` body: same fields as `packaging/linux/ai.storyteller.filmcraft.desktop`, with
 /// `Exec` pointing at this exact binary (a dev build isn't on `$PATH`, so `TryExec` is left out)
 /// and the icon by theme name.
-fn desktop_file_content(app_id: &str, name: &str, exe: &str) -> String {
+pub(crate) fn desktop_file_content(app_id: &str, name: &str, exe: &str) -> String {
     let mut out = String::new();
     out.push_str("[Desktop Entry]\n");
     out.push_str("Type=Application\n");
@@ -241,13 +246,15 @@ fn escape_exec_argument(s: &str) -> String {
 }
 
 /// Everything that can keep the dev icon out of the taskbar; logged, never fatal.
+#[cfg(target_os = "linux")]
 #[derive(Debug)]
-enum DevIconError {
+pub(crate) enum DevIconError {
     Io(std::io::Error),
     NoHome,
     BadExecPath,
 }
 
+#[cfg(target_os = "linux")]
 impl std::fmt::Display for DevIconError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

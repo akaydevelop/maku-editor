@@ -41,6 +41,14 @@ impl BridgeClient {
         Ok(Self { addr, token: std::env::var("FILMCRAFT_CONTROL_TOKEN").ok(), idle: Mutex::new(Vec::new()), next_id: AtomicU64::new(1) })
     }
 
+    /// Mod: like [`Self::new`] with the credential given instead of read from the environment (the
+    /// one `--bridge auto` finds in the app's agent-control file).
+    pub fn with_token(addr: impl Into<String>, token: String) -> Result<Self, AutomationError> {
+        let mut client = Self::new(addr)?;
+        client.token = Some(token);
+        Ok(client)
+    }
+
     /// Run engine command `id` in the app. A blocking export (`file.exportMedia` with
     /// `wait: true`, see [`crate::long_job::LONG_COMMANDS`]) is started as an app job and polled
     /// here until it finishes, so the app keeps repainting (its status bar shows the progress) and

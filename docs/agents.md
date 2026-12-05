@@ -12,7 +12,43 @@ FilmCraft from an agent. Part 2 covers developing FilmCraft as an agent.
 | Mode | Command | What it drives |
 |---|---|---|
 | Headless | `filmcraft-cli mcp --demo` or `--project p.fcproj` (neither = empty project) | an in-process engine session, no window |
-| Bridge | `filmcraft-cli mcp --bridge 127.0.0.1:9886` | the running desktop app started with `filmcraft --control 9886` |
+| Bridge (recommended) | `filmcraft-cli mcp --bridge auto` | the desktop app you already have open, once you turn on **Let agents control this window** |
+| Bridge, fixed port | `filmcraft-cli mcp --bridge 127.0.0.1:9886` | an app started with `filmcraft --control 9886` and `FILMCRAFT_CONTROL_TOKEN` |
+
+### The recommended way: the window you have open
+
+Agents should edit through the open window, not by saving new copies of the project file: every
+edit then goes through the normal commands, shows up at once, and can be undone with Edit ▸ Undo.
+
+1. Open Maku Editor and your project.
+2. Settings ▸ General ▸ turn on **Let agents control this window** and press OK. The status bar
+   says "Agent control on, port N". The setting is off by default and is remembered; turn it off
+   to close the door again.
+3. Run `filmcraft-cli mcp --bridge auto` (every `filmcraft-cli` command takes `--bridge auto`).
+
+While the setting is on, the app listens on a free port on 127.0.0.1 with a fresh random token and
+writes `{port, token, pid}` to `agent-control.json` in its data folder (`--data-dir`, or the
+default one; the folder `filmcraft-cli` also uses unless you pass `--data-dir`). The file is
+readable only by your user (mode 0600 on Linux and macOS; in your private profile folder on
+Windows) and is deleted when the setting is turned off or the app closes. The token is never put
+in a log, a command line or the window. `--bridge auto` reads that file, checks that the port
+answers, and says what to do when it does not ("open the app and turn on ..."). An app started with
+`--control` is already listening, so the setting does nothing there.
+
+If a program changes the project file under an open window anyway (for example a headless
+`filmcraft-cli --project` save), the window shows "<name> was changed by another program." with
+**Reload** and **Keep my version** (it says when reloading discards unsaved changes). Agents can run
+`file.reloadFromDisk` for the same thing; it replaces the open project and clears its undo history,
+like Revert.
+
+### Letting tools allow the app by name
+
+A portable copy is not an installed app, so remote-access tools that allow programs by name find
+nothing to allow. `app.addToStartMenu` (also Settings ▸ General ▸ Add to Start menu, and a one-time
+offer on first start) creates a shortcut named "Maku Editor" in the Start menu (Windows:
+`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Maku Editor.lnk`; Linux:
+`~/.local/share/applications/maku-editor.desktop`). Run it again after moving the folder to repoint the
+shortcut; `app.removeFromStartMenu` removes it.
 
 Headless mode also takes `--data-dir DIR` (user presets). Any other option is rejected (exit 2):
 there are no folder-confinement flags such as `--automation-read-root`, so the server can read

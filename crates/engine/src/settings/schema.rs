@@ -268,6 +268,10 @@ pub(super) static CATEGORIES: &[Category] = &[
             b("general.showCompatibilityIssues", "Show system compatibility issues at startup", false),
             b("general.showProjectBinInTab", "Show \"Project:\" and \"Bin:\" in Project panel tab", false),
             b("general.showMaskTrackerPreview", "Show Mask Tracker Preview", false),
+            // Mod: agents (filmcraft-cli mcp --bridge auto) drive this window; the shortcut in the Start menu.
+            b("general.agentControl", "Let agents control this window", true),
+            Row::Custom("agentControlInfo"),
+            Row::Custom("startMenu"),
         ],
     },
     Category {

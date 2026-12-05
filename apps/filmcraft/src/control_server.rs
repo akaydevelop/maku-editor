@@ -78,9 +78,50 @@ pub fn start_private(ctx: egui::Context) -> Option<(Receiver<ControlRequest>, Ar
     let ready = Arc::new(AtomicBool::new(false));
     let loop_ready = Arc::clone(&ready);
     let loop_token = token.clone();
-    std::thread::spawn(move || accept_loop(listener, tx, ctx, loop_token, loop_ready));
+    std::thread::spawn(move || accept_loop(listener, tx, ctx, loop_token, loop_ready, Arc::new(AtomicBool::new(false))));
     log::info!("private control server for the extension host on 127.0.0.1:{port}");
     Some((rx, ready, port, token))
+}
+
+/// Mod: what the app needs from a running "Let agents control this window" listener.
+pub struct AgentListener {
+    pub port: u16,
+    /// The credential: for the discovery file only, never logged or shown.
+    pub token: String,
+    stop: Arc<AtomicBool>,
+}
+
+impl AgentListener {
+    /// Stop accepting. Connections already open end with the receiver (their requests find no one).
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // wake the accept loop so it sees the flag and drops the listening socket
+        let _ = TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], self.port)), Duration::from_secs(1));
+    }
+}
+
+/// Mod: listen on a free loopback port with a fresh random token (the setting "Let agents control
+/// this window"). The app is ready to answer, so requests are accepted at once.
+pub fn start_agent(ctx: egui::Context) -> Result<(Receiver<ControlRequest>, AgentListener), String> {
+    let token = agent_token()?;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| format!("could not listen on a local port: {e}"))?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let (tx, rx) = channel::<ControlRequest>();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (loop_stop, loop_token) = (Arc::clone(&stop), token.clone());
+    std::thread::Builder::new()
+        .name("agent-control".into())
+        .spawn(move || accept_loop(listener, tx, ctx, loop_token, Arc::new(AtomicBool::new(true)), loop_stop))
+        .map_err(|e| format!("could not start the listener: {e}"))?;
+    log::info!("agent control listening on 127.0.0.1:{port}");
+    Ok((rx, AgentListener { port, token, stop }))
+}
+
+/// 64 hex characters from the operating system's random source.
+fn agent_token() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| format!("no random numbers for a credential: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// 64 hex characters from the standard library's per-process random hash keys, mixed with the
@@ -116,7 +157,7 @@ fn start_with_token(port: u16, ctx: egui::Context, token: Option<String>) -> (Re
             // client retry would then apply the same mutation twice (#3436).
             let ready = Arc::new(AtomicBool::new(false));
             let loop_ready = Arc::clone(&ready);
-            std::thread::spawn(move || accept_loop(listener, tx, ctx, token, loop_ready));
+            std::thread::spawn(move || accept_loop(listener, tx, ctx, token, loop_ready, Arc::new(AtomicBool::new(false))));
             (rx, ready, None)
         }
         Err(error) => {
@@ -134,9 +175,13 @@ fn start_with_token(port: u16, ctx: egui::Context, token: Option<String>) -> (Re
     }
 }
 
-fn accept_loop(listener: TcpListener, tx: Sender<ControlRequest>, ctx: egui::Context, token: String, ready: Arc<AtomicBool>) {
+fn accept_loop(listener: TcpListener, tx: Sender<ControlRequest>, ctx: egui::Context, token: String, ready: Arc<AtomicBool>, stop: Arc<AtomicBool>) {
     let open = Arc::new(AtomicUsize::new(0));
     for mut stream in listener.incoming().flatten() {
+        // Mod: the listener of "Let agents control this window" can be stopped (a last connection wakes it)
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
         if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
             open.fetch_sub(1, Ordering::SeqCst);
             let _ = writeln!(stream, "{}", json!({"ok": false, "error": "too many control connections"}));

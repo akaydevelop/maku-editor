@@ -796,6 +796,39 @@ fn custom(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft, name: &str
                 ),
             );
         }
+        "agentControlInfo" => {
+            if app.hooks.agent_control.is_none() {
+                note(ui, &t, tl!("Not available in this session: it was started with its own control port."));
+            } else if let Some(port) = app.agent_control_port() {
+                note(ui, &t, &tlf!("Agent control on, port {port}. Run filmcraft-cli mcp --bridge auto to connect.", port = port));
+            } else if let Some(error) = app.agent_control_error() {
+                note(ui, &t, &tlf!("Agents cannot control this window: {error}", error = error));
+            } else {
+                note(ui, &t, tl!("Takes effect when you press OK. Agents work in this window with normal undo."));
+            }
+        }
+        "startMenu" if app.hooks.start_menu.is_some() => {
+            let status = crate::start_menu::status(app);
+            let text = match status {
+                crate::start_menu::Status::Added => tl!("Maku Editor is in the Start menu."),
+                crate::start_menu::Status::Moved => tl!("The Start menu entry points at another copy of Maku Editor."),
+                crate::start_menu::Status::NotAdded => tl!("Maku Editor is not in the Start menu."),
+                crate::start_menu::Status::Unsupported => tl!("This copy of Maku Editor cannot add itself to the Start menu."),
+            };
+            note(ui, &t, text);
+            ui.horizontal(|ui| {
+                use crate::start_menu::Status;
+                if matches!(status, Status::NotAdded | Status::Moved) {
+                    let label = if status == Status::Moved { tl!("Update Start menu entry") } else { tl!("Add to Start menu") };
+                    if button(app, ui, "settings.startMenu.add", label, false) {
+                        d.message = crate::menus::invoke_command(app, ui.ctx(), "app.addToStartMenu", json!({})).err().unwrap_or_default();
+                    }
+                }
+                if matches!(status, Status::Added | Status::Moved) && button(app, ui, "settings.startMenu.remove", tl!("Remove from Start menu"), false) {
+                    d.message = crate::menus::invoke_command(app, ui.ctx(), "app.removeFromStartMenu", json!({})).err().unwrap_or_default();
+                }
+            });
+        }
         "appearanceModes" => appearance_modes(app, ui, d),
         "quickToolsButtons" => crate::panels::quick_tools::settings_page(app, ui, &mut d.values),
         "organizeRules" => crate::panels::auto_organize::settings_page(app, ui, &mut d.values),

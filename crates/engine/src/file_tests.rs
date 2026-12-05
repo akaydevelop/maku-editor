@@ -194,3 +194,30 @@ fn open_demo_project_clears_saved_path_so_save_does_not_overwrite() {
     );
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Another program saving over the project file shows up as a changed stamp; our own saves and
+/// opens do not, and `file.reloadFromDisk` loads what the other program wrote.
+#[test]
+fn an_outside_write_changes_the_disk_stamp_but_our_own_save_does_not() {
+    let d = temp_dir("stamp");
+    let path = d.join("p.fcproj").to_string_lossy().to_string();
+    let mut s = demo();
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    assert_eq!(s.disk_stamp, DiskStamp::of(&path), "our own save is what we expect on disk");
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    assert_eq!(s.disk_stamp, DiskStamp::of(&path));
+
+    // another program (the headless CLI) edits and saves the same file
+    let mut other = Session::default();
+    other.execute("file.open", json!({"path": path})).unwrap();
+    other.execute("sequence.addEdit", json!({"seconds": 2.0})).unwrap();
+    other.execute("file.save", json!({})).unwrap();
+    assert_ne!(s.disk_stamp, DiskStamp::of(&path), "the outside save is seen");
+
+    s.execute("file.reloadFromDisk", json!({})).unwrap();
+    assert_eq!(*s.project, *other.project, "the outside version is loaded");
+    assert_eq!(s.disk_stamp, DiskStamp::of(&path), "after reloading nothing is pending");
+    assert!(!Session::default().is_enabled("file.reloadFromDisk"));
+    let _ = std::fs::remove_dir_all(&d);
+}

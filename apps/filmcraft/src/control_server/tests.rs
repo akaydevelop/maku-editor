@@ -110,7 +110,9 @@ fn extra_connections_are_refused() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let addr = listener.local_addr().unwrap();
     let (tx, _rx) = channel::<ControlRequest>();
-    std::thread::spawn(move || accept_loop(listener, tx, egui::Context::default(), TOKEN.into(), Arc::new(AtomicBool::new(true))));
+    std::thread::spawn(move || {
+        accept_loop(listener, tx, egui::Context::default(), TOKEN.into(), Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)))
+    });
     // Idle connections are accepted in order and held open.
     let held: Vec<TcpStream> = (0..16).map(|_| TcpStream::connect(addr).unwrap()).collect();
     let mut extra = TcpStream::connect(addr).unwrap();
@@ -379,4 +381,22 @@ fn authenticated_tcp_request_reaches_the_ui_queue() {
     c.read_to_string(&mut reply).unwrap();
     server.join().unwrap();
     assert_eq!(serde_json::from_str::<Value>(&reply).unwrap(), json!({"id": 7, "ok": true}));
+}
+
+/// "Let agents control this window": a request with the listener's token reaches the app, and once
+/// stopped the port no longer accepts new connections.
+#[test]
+fn the_agent_listener_serves_its_token_and_stops() {
+    let (rx, agent) = start_agent(egui::Context::default()).unwrap();
+    assert_eq!(agent.token.len(), 64);
+    assert_ne!(agent.token, start_agent(egui::Context::default()).unwrap().1.token, "each listener has its own token");
+    let addr = ("127.0.0.1", agent.port);
+    let mut c = TcpStream::connect(addr).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    writeln!(c, "{}", json!({"token": agent.token, "id": 1, "method": "ping"})).unwrap();
+    let request = rx.recv_timeout(Duration::from_secs(5)).expect("the request arrives");
+    assert_eq!(request.method, "ping");
+    agent.stop();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(TcpStream::connect(addr).is_err(), "nothing listens after stop");
 }

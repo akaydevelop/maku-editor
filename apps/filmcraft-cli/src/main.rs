@@ -109,6 +109,7 @@ OPTIONS
                                 project take turns, so each edits what the last one saved
   --save-as <p.fcproj>          save the project to this path when done
   --bridge <127.0.0.1:PORT>     send commands to the running app (`filmcraft --control PORT`)
+  --bridge auto                 the open app that has Settings > General > \"Let agents control this window\" on
   --data-dir <dir>              FilmCraft data directory for user export presets (headless;
                                 default: the app's data directory)
   --keep-going                  `run`: report failing lines and continue
@@ -163,6 +164,30 @@ fn fail(msg: impl std::fmt::Display) -> ! {
     std::process::exit(1)
 }
 
+/// `--bridge auto` finds the open app through the file it publishes while "Let agents control this
+/// window" is on (its address and credential, in the data folder); any other value is an address
+/// and the credential comes from `FILMCRAFT_CONTROL_TOKEN`.
+fn resolve_bridge(a: &Args, value: &str) -> Result<(String, Option<String>), String> {
+    if value != "auto" {
+        return Ok((value.to_string(), None));
+    }
+    let dir = a
+        .opt("--data-dir")
+        .map(std::path::PathBuf::from)
+        .or_else(filmcraft_engine::autosave::default_data_dir)
+        .ok_or("--bridge auto: no data folder to look in (use --data-dir)")?;
+    let link = filmcraft_engine::agent_link::read(&dir).map_err(|e| format!("--bridge auto: {e}"))?;
+    let addr = format!("127.0.0.1:{}", link.port);
+    // a file left by an app that is gone names a port nobody listens on
+    let socket = std::net::SocketAddr::from(([127, 0, 0, 1], link.port));
+    std::net::TcpStream::connect_timeout(&socket, std::time::Duration::from_secs(2)).map_err(|_| {
+        format!(
+            "--bridge auto: nothing is listening on {addr}; the app may have closed. Open it and turn on Settings > General > Let agents control this window"
+        )
+    })?;
+    Ok((addr, Some(link.token)))
+}
+
 /// Where commands go: an in-process session, or the desktop app's control channel.
 enum Backend {
     Local(Box<Session>),
@@ -175,7 +200,12 @@ impl Backend {
             if a.opt("--project").is_some() || a.flag("--demo") {
                 usage("--bridge drives the running app; open projects there (exec file.open path=…)");
             }
-            return Backend::Bridge(BridgeClient::new(addr).unwrap_or_else(|e| usage(e)));
+            let client = match resolve_bridge(a, addr) {
+                Ok((addr, Some(token))) => BridgeClient::with_token(addr, token),
+                Ok((addr, None)) => BridgeClient::new(addr),
+                Err(e) => usage(e),
+            };
+            return Backend::Bridge(client.unwrap_or_else(|e| usage(e)));
         }
         let mut s = Session::default();
         // user export presets (and other per-user libraries) from the data directory
@@ -577,7 +607,12 @@ async fn cli_mcp(a: &Args) {
         usage(format!("unknown mcp option `{opt}`"));
     }
     let server = match a.opt("--bridge") {
-        Some(addr) => filmcraft_automation::FilmcraftMcp::bridge(addr).unwrap_or_else(|e| usage(e)),
+        Some(addr) => match resolve_bridge(a, addr) {
+            Ok((addr, Some(token))) => filmcraft_automation::FilmcraftMcp::bridge_with_token(&addr, token),
+            Ok((addr, None)) => filmcraft_automation::FilmcraftMcp::bridge(&addr),
+            Err(e) => usage(e),
+        }
+        .unwrap_or_else(|e| usage(e)),
         None => match Backend::open(a) {
             Backend::Local(s) => filmcraft_automation::FilmcraftMcp::headless(*s),
             Backend::Bridge(_) => usage("mcp: use --bridge ADDR to drive a running app"),
@@ -843,5 +878,39 @@ mod launch_profile_tests {
         for arg in ["--version", "-V", "--data-dir", "--profile", "--launch", "profile-root"] {
             assert!(!desktop_launch_profile_argument(arg), "{arg}");
         }
+    }
+}
+
+#[cfg(test)]
+mod bridge_auto_tests {
+    use super::*;
+
+    fn args(parts: &[&str]) -> Args {
+        Args::parse(parts.iter().map(|s| s.to_string()))
+    }
+
+    /// `--bridge auto` reads the address and credential the app published, and says what to do when
+    /// there is no such file or nothing listens at its port.
+    #[test]
+    fn auto_finds_the_app_through_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_str().unwrap();
+        let a = args(&["mcp", "--bridge", "auto", "--data-dir", data]);
+        let missing = resolve_bridge(&a, "auto").unwrap_err();
+        assert!(missing.contains("Let agents control"), "{missing}");
+
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let link = filmcraft_engine::agent_link::AgentLink { port, token: "cd".repeat(32), pid: 1 };
+        filmcraft_engine::agent_link::write(dir.path(), &link).unwrap();
+        let (addr, token) = resolve_bridge(&a, "auto").unwrap();
+        assert_eq!(addr, format!("127.0.0.1:{port}"));
+        assert_eq!(token, Some(link.token.clone()));
+
+        drop(listener);
+        let stale = resolve_bridge(&a, "auto").unwrap_err();
+        assert!(stale.contains("nothing is listening"), "{stale}");
+        assert!(!stale.contains(&link.token), "the credential is never printed");
+        assert_eq!(resolve_bridge(&a, "127.0.0.1:9886").unwrap(), ("127.0.0.1:9886".to_string(), None));
     }
 }
