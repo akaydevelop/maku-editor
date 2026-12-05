@@ -157,7 +157,6 @@ fn set_cue_style(s: &mut Session, p: &Value) -> Result<Value> {
                     c.speaker = sp.clone();
                 }
             })?;
-            n += it.ids.len();
         }
         Ok(n)
     })?;
@@ -295,16 +294,13 @@ fn set_effects(s: &mut Session, p: &Value, cmd: &'static str) -> Result<Value> {
     let tid = track_param(s, p).ok_or_else(|| bad(cmd, "no such caption track"))?;
     let mut style = s.active_sequence().and_then(|q| q.caption_track(tid)).map(|t| t.style.clone()).ok_or(EngineError::NoSequence)?;
     apply_effects(cmd, &mut style, p)?;
-    s.edit_sequence(
-        if cmd == "captions.setShadow" { "Caption Shadow" } else { "Caption Word Highlight" },
-        move |q, _, _| {
-            if let Some(t) = q.caption_track_mut(tid) {
-                t.style.shadow = style.shadow;
-                t.style.word_highlight = style.word_highlight;
-            }
-            Ok(())
-        },
-    )?;
+    s.edit_sequence(if cmd == "captions.setShadow" { "Caption Shadow" } else { "Caption Word Highlight" }, move |q, _, _| {
+        if let Some(t) = q.caption_track_mut(tid) {
+            t.style.shadow = style.shadow;
+            t.style.word_highlight = style.word_highlight;
+        }
+        Ok(())
+    })?;
     Ok(json!({"track": tid.0}))
 }
 

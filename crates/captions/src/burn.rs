@@ -305,13 +305,17 @@ pub fn render_caption_at(c: &Caption, track_style: &CaptionStyle, w: usize, h: u
     // Mod: the drop shadow widens the overlay by its offset plus its blur reach (0 when off)
     let shadow = shadow_geometry(style, scale);
     let shadow_ext = shadow.map_or(0.0, |(dx, dy, r)| dx.abs().max(dy.abs()) + blur_reach(r) as f32);
-    let grow = outline.ceil() + 1.0 + shadow_ext;
+    let base_grow = outline.ceil() + 1.0;
+    let grow = base_grow + shadow_ext;
     let bx0 = xs.iter().zip(&widths).map(|(x, _)| x - pad_x - grow).fold(f32::MAX, f32::min).floor();
     let bx1 = xs.iter().zip(&widths).map(|(x, lw)| x + lw + pad_x + grow).fold(f32::MIN, f32::max).ceil();
     let by0 = (top - grow).floor();
     let by1 = (top + block_h + grow).ceil();
     // Text can be wider than the frame (an unbroken imported WebVTT word, for example). Raster
     // only the visible intersection; `draw` receives the original coordinates and clips into it.
+    // Mod: keep the line top anchored to `base_grow` so turning a drop shadow on widens the
+    // overlay without shifting the glyphs upward or clipping negative Y offsets.
+    let text_top = (top - base_grow).floor().clamp(0.0, h as f32);
     let (left, top) = (bx0.clamp(0.0, w as f32), by0.clamp(0.0, h as f32));
     let (right, bottom) = (bx1.clamp(0.0, w as f32), by1.clamp(0.0, h as f32));
     if right <= left || bottom <= top {
@@ -333,7 +337,7 @@ pub fn render_caption_at(c: &Caption, track_style: &CaptionStyle, w: usize, h: u
     let active = if highlight.enabled { at.and_then(|t| c.active_word(t)) } else { None };
     let mut first_word = 0;
     for (i, line) in lines.iter().enumerate() {
-        let lt = top + lh * i as f32;
+        let lt = text_top + lh * i as f32;
         if style.background && style.background_color[3] > 0 {
             fill_rect(&mut layers.bg, region, (xs[i] - pad_x, lt, xs[i] + widths[i] + pad_x, lt + lh));
         }
@@ -477,7 +481,17 @@ mod tests {
     use filmcraft_project::{CaptionFormat, ClipId, TrackId};
 
     fn cap(text: &str) -> Caption {
-        Caption { id: ClipId(1), start: Tick(0), duration: Tick(100), text: text.into(), speaker: None, cue_id: None, settings: String::new(), style_override: None, word_times: Vec::new() }
+        Caption {
+            id: ClipId(1),
+            start: Tick(0),
+            duration: Tick(100),
+            text: text.into(),
+            speaker: None,
+            cue_id: None,
+            settings: String::new(),
+            style_override: None,
+            word_times: Vec::new(),
+        }
     }
 
     #[test]
@@ -864,6 +878,18 @@ mod tests {
         count(o, |p| p[3] > 0.3 && p[0] < 0.05)
     }
 
+    fn white_centre(o: &Overlay) -> (f32, f32) {
+        let (mut sx, mut sy, mut n) = (0.0, 0.0, 0);
+        for (i, p) in o.px.chunks(4).enumerate() {
+            if is_white(p) {
+                sx += (i % o.w) as f32 + o.x as f32;
+                sy += (i / o.w) as f32 + o.y as f32;
+                n += 1;
+            }
+        }
+        (sx / n as f32, sy / n as f32)
+    }
+
     #[test]
     fn a_drop_shadow_darkens_pixels_beside_the_glyphs_only_when_on() {
         let off = render_caption(&cap("Shadow"), &plain_style(), 1920, 1080).unwrap();
@@ -875,9 +901,19 @@ mod tests {
         st.shadow.offset_y = 8.0;
         let on = render_caption(&cap("Shadow"), &st, 1920, 1080).unwrap();
         assert!(dark_pixels(&on) > 100, "{}", dark_pixels(&on));
-        // the text itself is still drawn on top
+        // the text itself stays at the same position in the frame when the shadow turns on
         assert!(count(&on, is_white) > 200);
+        let (ox, oy) = white_centre(&off);
+        let (nx, ny) = white_centre(&on);
+        assert!((ox - nx).abs() < 0.5 && (oy - ny).abs() < 0.5, "glyphs moved ({ox},{oy}) -> ({nx},{ny})");
+        // negative Y offset also casts above the glyphs without clipping
+        st.shadow.offset_x = 0.0;
+        st.shadow.offset_y = -8.0;
+        let up = render_caption(&cap("Shadow"), &st, 1920, 1080).unwrap();
+        assert!(dark_pixels(&up) > 100, "{}", dark_pixels(&up));
         // a soft shadow reaches further than the hard one
+        st.shadow.offset_x = 8.0;
+        st.shadow.offset_y = 8.0;
         st.shadow.blur = 8.0;
         let soft = render_caption(&cap("Shadow"), &st, 1920, 1080).unwrap();
         assert!(soft.w > on.w && soft.h > on.h);

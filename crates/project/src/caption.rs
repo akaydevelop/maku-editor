@@ -506,7 +506,9 @@ mod tests {
                 text: format!("c{i}"),
                 speaker: None,
                 cue_id: None,
-                settings: String::new(), style_override: None, word_times: Vec::new(),
+                settings: String::new(),
+                style_override: None,
+                word_times: Vec::new(),
             });
         }
         assert_eq!(t.caption_at(Tick(120)).unwrap().text, "c1");
@@ -527,7 +529,9 @@ mod tests {
                 text: String::new(),
                 speaker: None,
                 cue_id: None,
-                settings: String::new(), style_override: None, word_times: Vec::new(),
+                settings: String::new(),
+                style_override: None,
+                word_times: Vec::new(),
             });
         }
         let result = std::panic::catch_unwind(|| track.check());

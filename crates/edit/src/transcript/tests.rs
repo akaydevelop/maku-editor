@@ -265,6 +265,13 @@ fn captions_follow_line_length_speaker_and_pause_rules() {
     assert_eq!((b[0].start, b[0].end), (s(0.48), s(1.72)));
     assert_eq!(b[2].speaker.as_deref(), Some("Speaker 2"));
     assert_eq!(b[2].words, 10..20);
+    // word timings survive into the created Caption as cue-relative spans
+    let mut next = 1;
+    let mut ctx = EditCtx { next_id: &mut next, media_duration: &media_dur, media_start: &|_| Tick::ZERO, min_duration: R.frame_duration() };
+    let caps = blocks_to_captions(&b, &mut ctx);
+    assert_eq!(caps[0].word_times.len(), caps[0].words().len());
+    assert_eq!(caps[0].word_times[0].start, w[0].start - b[0].start);
+    assert_eq!(caps[0].word_times[0].end, w[0].end - b[0].start);
 
     // single 20-character lines, two-frame gaps, 3 s minimum
     let tight = CaptionRules { max_chars: 20, lines: 1, gap_frames: 2, min_duration: s(3.0), ..Default::default() };

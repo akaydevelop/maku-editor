@@ -300,7 +300,9 @@ fn ripple_delete_sync_locked_caption_tracks() {
         text: "locked".into(),
         speaker: None,
         cue_id: None,
-        settings: String::new(), style_override: None, word_times: Vec::new(),
+        settings: String::new(),
+        style_override: None,
+        word_times: Vec::new(),
     });
     fx.seq.caption_track_mut(c_unsynced).unwrap().captions.push(Caption {
         id: ClipId(50002),
@@ -309,7 +311,9 @@ fn ripple_delete_sync_locked_caption_tracks() {
         text: "unsynced".into(),
         speaker: None,
         cue_id: None,
-        settings: String::new(), style_override: None, word_times: Vec::new(),
+        settings: String::new(),
+        style_override: None,
+        word_times: Vec::new(),
     });
 
     let _v0 = fx.put(v1, 0, 10, 0);
@@ -1381,7 +1385,9 @@ fn trim_caption_shorter_than_min_duration_does_not_cross_bounds() {
                 text: "x".into(),
                 speaker: None,
                 cue_id: None,
-                settings: String::new(), style_override: None, word_times: Vec::new(),
+                settings: String::new(),
+                style_override: None,
+                word_times: Vec::new(),
             });
         }
         fx.seq.caption_tracks.push(tr);

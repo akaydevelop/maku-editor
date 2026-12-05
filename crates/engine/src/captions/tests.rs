@@ -553,14 +553,16 @@ fn cue(s: &Session, id: ClipId) -> filmcraft_project::Caption {
 fn cue_styles_and_speakers_are_batched_into_one_undo_step() {
     let (mut s, a, b) = two_cues();
     let before = s.active_sequence().unwrap().caption_tracks[0].clone();
-    s.execute(
-        "captions.setCueStyle",
-        json!({"items": [
-            {"caption": a.0, "speaker": "Ann", "style": {"color": "#ff0000", "sizeScale": 1.5, "weight": "Bold"}},
-            {"caption": b.0, "speaker": "Bob"}
-        ]}),
-    )
-    .unwrap();
+    let r = s
+        .execute(
+            "captions.setCueStyle",
+            json!({"items": [
+                {"caption": a.0, "speaker": "Ann", "style": {"color": "#ff0000", "sizeScale": 1.5, "weight": "Bold"}},
+                {"caption": b.0, "speaker": "Bob"}
+            ]}),
+        )
+        .unwrap();
+    assert_eq!(r["updated"], 2);
     assert_eq!(cue(&s, a).speaker.as_deref(), Some("Ann"));
     let o = cue(&s, a).style_override.unwrap();
     assert_eq!(o.color, Some([255, 0, 0, 255]));

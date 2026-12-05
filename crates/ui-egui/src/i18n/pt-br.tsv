@@ -4425,3 +4425,23 @@
 	The media cache holds render previews of unsaved projects and other files Maku Editor can recreate. Deleting them is always safe; Maku Editor rebuilds them as needed.	O cache de mídia guarda pré-visualizações de projetos não salvos e outros arquivos que o Maku Editor pode recriar. Excluí-los é sempre seguro; o Maku Editor os recria quando necessário.
 	Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API or NVDEC for H.264 and HEVC on Linux) for the streams it supports, and Maku Editor's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.	Decodificação por hardware: Automático usa o decodificador de vídeo do sistema (VideoToolbox no macOS, Media Foundation no Windows, VA-API ou NVDEC para H.264 e HEVC no Linux) nos fluxos suportados, e o decodificador próprio do Maku Editor para o restante ou em caso de falha do hardware. Mídias já abertas mantêm o decodificador atual até serem reabertas.
 	No plugins are installed. Changes will take effect the next time you start Maku Editor.	Nenhum plugin instalado. As alterações entram em vigor na próxima vez que você abrir o Maku Editor.
+	Draw a drop shadow behind the caption text	Desenha uma sombra atrás do texto da legenda
+	Shadow colour	Cor da sombra
+	Shadow opacity	Opacidade da sombra
+	Shadow offset X	Deslocamento X da sombra
+	Shadow offset Y	Deslocamento Y da sombra
+	Shadow softness	Suavidade da sombra
+	Word highlight	Destaque de palavra
+	Draw the word being spoken in the highlight colour. Cues without word timings spread their words over the cue by character count.	Desenha a palavra falada na cor de destaque. Legendas sem tempos por palavra distribuem as palavras pela duração conforme o número de caracteres.
+	Highlight colour	Cor do destaque
+	Highlight box	Caixa de destaque
+	Highlight box colour	Cor da caixa de destaque
+	This caption's style	Estilo desta legenda
+	Caption colour	Cor da legenda
+	Size scale	Escala de tamanho
+	Use track style	Usar estilo da faixa
+	Caption Cue Style	Estilo do bloco de legenda
+	Caption Speaker Colors	Cores de locutor das legendas
+	Caption Word Times	Tempos das palavras da legenda
+	Caption Drop Shadow	Sombra da legenda
+	Caption Word Highlight	Destaque de palavra da legenda

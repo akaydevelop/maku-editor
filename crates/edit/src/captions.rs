@@ -47,7 +47,17 @@ pub fn add_caption(seq: &mut Sequence, track: TrackId, start: Tick, duration: Ti
         return Err(EditError::TooShort);
     }
     let id = ClipId(ctx.alloc());
-    t.captions.push(Caption { id, start, duration: dur, text: text.to_string(), speaker: None, cue_id: None, settings: String::new(), style_override: None, word_times: Vec::new() });
+    t.captions.push(Caption {
+        id,
+        start,
+        duration: dur,
+        text: text.to_string(),
+        speaker: None,
+        cue_id: None,
+        settings: String::new(),
+        style_override: None,
+        word_times: Vec::new(),
+    });
     t.sort();
     Ok(id)
 }
@@ -399,7 +409,9 @@ mod tests {
                 text: t.to_string(),
                 speaker: None,
                 cue_id: None,
-                settings: String::new(), style_override: None, word_times: Vec::new(),
+                settings: String::new(),
+                style_override: None,
+                word_times: Vec::new(),
             });
         }
         seq.caption_tracks.push(tr);
@@ -484,7 +496,9 @@ mod tests {
             text: t.into(),
             speaker: None,
             cue_id: Some("x".into()),
-            settings: String::new(), style_override: None, word_times: Vec::new(),
+            settings: String::new(),
+            style_override: None,
+            word_times: Vec::new(),
         };
         // across a's tail and all of b; then inside c (c is split around it)
         let ids = overwrite_captions(&mut seq, tid, &[copy(60, 95, "x"), copy(230, 40, "y")], &mut ctx(&mut n)).unwrap();

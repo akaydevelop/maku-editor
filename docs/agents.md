@@ -311,6 +311,79 @@ For any UI change, look at the result:
 Screenshots you commit must follow [standards/clean-room.md](https://github.com/storytold/craft-contrib/blob/main/standards/clean-room.md): FilmCraft only, openly licensed
 media, sidecar and `ATTRIBUTION.md` entry.
 
+## 2c. Captions: per-cue style, speakers, shadow, word highlight
+
+A caption track has one style (`captions.setStyle`). Maku layers more on top of it, all through
+commands, so one track is enough for a whole interview.
+
+**Speakers and per-speaker colour.** A cue carries an optional `speaker`. The track keeps a
+speaker-to-colour map; a cue whose speaker is in the map is drawn in that colour.
+
+```json
+{"command": "captions.setSpeakerColors", "params": {"track": "C1", "colors": {"Ann": "#ff8fa3", "Bob": "#7fd1ff"}}}
+{"command": "captions.setCueStyle", "params": {"captions": [12, 13, 15], "speaker": "Ann"}}
+```
+
+`colors` merges into the map (`null` removes a speaker, `"replace": true` starts over). The
+`speaker` of many cues is set in one call, and one call is one undo step. Per-cue values in one call
+use `items`:
+
+```json
+{"command": "captions.setCueStyle", "params": {"items": [
+  {"caption": 12, "speaker": "Ann"},
+  {"caption": 14, "speaker": "Bob", "style": {"color": "#ffffff", "backgroundColor": "#00000099"}}
+]}}
+```
+
+**Per-cue style override.** `style` holds any of `color`, `backgroundColor`, `background`, `font`,
+`fontStyle` (alias `weight`: `Bold`, `Regular`…), `sizeScale` (multiplies the track size),
+`anchor`, `align` and `margin` (position). It merges into the cue's existing override; `null` for a
+field clears it, `"style": null` removes the whole override, and `"replace": true` inside `style`
+replaces it. Order of precedence: cue override, then speaker colour, then track style. Text,
+speaker, override and word times show in `captions.list` (`styleOverride`, `speaker`, `wordTimes`).
+
+**Drop shadow.** Off by default. `captions.setShadow` (or `shadow` inside `captions.setStyle`):
+
+```json
+{"command": "captions.setShadow", "params": {"track": "C1", "enabled": true, "color": "#000000", "opacity": 0.7, "offsetX": 3, "offsetY": 3, "blur": 4}}
+```
+
+Offsets and blur are pixels in a 1080-line frame and scale with the frame; `blur` is the softness
+radius. The shadow is rendered by the same code for the Program monitor, frame export and movie
+export. Only a text-sized region is blurred.
+
+**Word highlight.** Off by default. The word being spoken is drawn in the highlight colour, and
+optionally on a box:
+
+```json
+{"command": "captions.setWordHighlight", "params": {"track": "C1", "enabled": true, "color": "#ffd60a", "box": false}}
+```
+
+Word times come from the transcript when the cues were made with `transcript.createCaptions`.
+For any other cue, give them with `captions.setWordTimes` (sequence ticks, or `startSeconds` /
+`endSeconds`; one entry per word of the caption text, in order; `"words": null` clears them):
+
+```json
+{"command": "captions.setWordTimes", "params": {"items": [
+  {"caption": 12, "words": [{"start": 254016000000, "end": 381024000000}, {"start": 381024000000, "end": 508032000000}]}
+]}}
+```
+
+A cue without word times, or with a different number of entries than words, spreads its words over
+the cue by character count (the Captions panel says so on the "Word highlight" control, and the
+command reply names mismatched cues). Word times are stored relative to the cue, so moving the cue
+keeps them; editing the text, splitting or merging clears them.
+
+**Where it shows.** Per-cue style, speaker colour, shadow and word highlight are render-only: the
+Program monitor and every export that burns captions in show them. Caption files (SRT, WebVTT, SCC,
+MCC, EBU STL, TTML) carry no per-cue style from Maku: the speaker is written where the format has a
+voice field (WebVTT `<v>`), the colours, shadow and highlight are not. Projects saved before these
+fields load unchanged and render as before.
+
+In the Captions panel the style strip has "Shadow" and "Word highlight" controls, and the
+Properties panel of a selected caption has a "This caption's style" section (speaker, colour, size
+scale, "Use track style").
+
 # Part 2: developing FilmCraft
 
 ## 4. Orientation, in this order
