@@ -114,7 +114,7 @@ fn plan_clip(s: &Session, seq: &Sequence, clip: ClipId, point: (f64, f64), spec:
     let mt = it.effect_time_at(t0);
     let size = filmcraft_render::source_size(&s.project, it.item).unwrap_or((seq.settings.width, seq.settings.height));
     let m = filmcraft_render::motion_matrix(seq, it, size, filmcraft_render::source_par(&s.project, it.item), mt);
-    let motion = it.effect("motion");
+    let motion = it.effect("motion").filter(|e| e.enabled);
     let anchor = motion
         .map(|e| e.vec2_at("anchor", mt))
         .filter(|a| a.x.is_finite() && a.y.is_finite())

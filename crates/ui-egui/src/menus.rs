@@ -1123,6 +1123,17 @@ pub fn menu_items(app: &FilmcraftApp) -> Vec<MenuItem> {
     for it in &mut v {
         it.label = app.ui.language.tr(&it.label).to_string();
         match it.id.as_str() {
+            // Mod: show the top undo/redo step's label (e.g. "Undo Claude zoom pass") in Edit ▸ Undo / Redo.
+            "edit.undo" => {
+                if let Some((label, ..)) = app.session.history.undo.last().filter(|(l, ..)| !l.trim().is_empty()) {
+                    it.label = format!("{} {}", it.label, app.ui.language.tr(label));
+                }
+            }
+            "edit.redo" => {
+                if let Some((label, ..)) = app.session.history.redo.last().filter(|(l, ..)| !l.trim().is_empty()) {
+                    it.label = format!("{} {}", it.label, app.ui.language.tr(label));
+                }
+            }
             "source.insert" | "source.overwrite" if crate::panels::script::example_visible(app) => it.enabled = false,
             "app.language.english" => it.checked = Some(app.ui.language == crate::i18n::Language::En),
             "app.language.japanese" => it.checked = Some(app.ui.language == crate::i18n::Language::Ja),

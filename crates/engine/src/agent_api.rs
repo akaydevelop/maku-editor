@@ -87,10 +87,10 @@ impl Session {
             };
             if known {
                 let n = self.revert_to(g.mark);
+                self.state = g.state;
+                self.history.redo = g.redo;
+                self.fix_state();
                 if n > 0 {
-                    self.state = g.state;
-                    self.history.redo = g.redo;
-                    self.fix_state();
                     self.bump_group();
                 }
                 Ok((n, g.label))
