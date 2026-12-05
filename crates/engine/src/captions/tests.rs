@@ -535,3 +535,91 @@ fn caption_style_preset_save_requires_a_persistence_directory() {
     assert!(session.execute("captions.stylePreset.save", json!({"track": "C1", "name": "Temporary"})).is_err());
     assert!(session.caption_style_presets.all().is_empty());
 }
+
+fn two_cues() -> (Session, ClipId, ClipId) {
+    let mut s = demo();
+    s.execute("playhead.set", json!({"seconds": 0.0})).unwrap();
+    let a = s.execute("captions.add", json!({"text": "Hello there", "durationSeconds": 2.0})).unwrap();
+    s.execute("playhead.set", json!({"seconds": 3.0})).unwrap();
+    let b = s.execute("captions.add", json!({"text": "General Kenobi", "durationSeconds": 2.0})).unwrap();
+    (s, ClipId(a["caption"].as_u64().unwrap()), ClipId(b["caption"].as_u64().unwrap()))
+}
+
+fn cue(s: &Session, id: ClipId) -> filmcraft_project::Caption {
+    s.active_sequence().unwrap().find_caption(id).unwrap().1.clone()
+}
+
+#[test]
+fn cue_styles_and_speakers_are_batched_into_one_undo_step() {
+    let (mut s, a, b) = two_cues();
+    let before = s.active_sequence().unwrap().caption_tracks[0].clone();
+    s.execute(
+        "captions.setCueStyle",
+        json!({"items": [
+            {"caption": a.0, "speaker": "Ann", "style": {"color": "#ff0000", "sizeScale": 1.5, "weight": "Bold"}},
+            {"caption": b.0, "speaker": "Bob"}
+        ]}),
+    )
+    .unwrap();
+    assert_eq!(cue(&s, a).speaker.as_deref(), Some("Ann"));
+    let o = cue(&s, a).style_override.unwrap();
+    assert_eq!(o.color, Some([255, 0, 0, 255]));
+    assert_eq!(o.font_style.as_deref(), Some("Bold"));
+    assert!(cue(&s, b).style_override.is_none());
+    // one undo step undoes both items
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().caption_tracks[0], before);
+    // a patch merges; null clears one field, then the whole override
+    s.execute("captions.setCueStyle", json!({"caption": a.0, "style": {"color": "#00ff00", "sizeScale": 2.0}})).unwrap();
+    s.execute("captions.setCueStyle", json!({"caption": a.0, "style": {"sizeScale": null}})).unwrap();
+    let o = cue(&s, a).style_override.unwrap();
+    assert!(o.size_scale.is_none() && o.color.is_some());
+    s.execute("captions.setCueStyle", json!({"captions": [a.0], "style": null})).unwrap();
+    assert!(cue(&s, a).style_override.is_none());
+}
+
+#[test]
+fn speaker_colours_shadow_and_word_highlight_are_track_settings() {
+    let (mut s, a, _) = two_cues();
+    s.execute("captions.setSpeakerColors", json!({"colors": {"Ann": "#00ff00", "Bob": [0, 0, 255]}})).unwrap();
+    s.execute("captions.setSpeakerColors", json!({"colors": {"Bob": null}})).unwrap();
+    s.execute("captions.setShadow", json!({"enabled": true, "offsetX": 5, "opacity": 3.0})).unwrap();
+    s.execute("captions.setStyle", json!({"wordHighlight": {"enabled": true, "color": "#ff0000", "box": true}})).unwrap();
+    let st = s.active_sequence().unwrap().caption_tracks[0].style.clone();
+    assert_eq!(st.speaker_colors.len(), 1);
+    assert!(st.shadow.enabled && st.shadow.opacity <= 1.0 && st.shadow.offset_x == 5.0);
+    assert!(st.word_highlight.enabled && st.word_highlight.box_enabled);
+    s.execute("captions.setCueStyle", json!({"caption": a.0, "speaker": "Ann"})).unwrap();
+    assert_eq!(cue(&s, a).effective_style(&st).color, [0, 255, 0, 255]);
+    let list = s.execute("captions.list", json!({})).unwrap();
+    assert_eq!(list["tracks"][0]["style"]["shadow"]["enabled"], true);
+    assert_eq!(list["tracks"][0]["style"]["speakerColors"]["Ann"], "#00ff00ff");
+}
+
+#[test]
+fn word_times_are_stored_relative_follow_moves_and_reset_on_text_edits() {
+    let (mut s, a, _) = two_cues();
+    let start = cue(&s, a).start;
+    let sec = TICKS_PER_SECOND;
+    let words = json!([{"start": start.0, "end": start.0 + sec}, {"start": start.0 + sec, "end": start.0 + 2 * sec}]);
+    s.execute("captions.setWordTimes", json!({"caption": a.0, "words": words})).unwrap();
+    assert_eq!(cue(&s, a).word_times.len(), 2);
+    assert_eq!(cue(&s, a).word_times[1].start, Tick(sec));
+    s.execute("captions.move", json!({"captions": [a.0], "deltaFrames": 24})).unwrap();
+    assert_eq!(cue(&s, a).word_times.len(), 2, "moving the cue keeps its relative timings");
+    s.execute("captions.setText", json!({"caption": a.0, "text": "Changed words here"})).unwrap();
+    assert!(cue(&s, a).word_times.is_empty());
+    // out of order times are refused
+    let bad = json!([{"start": start.0 + sec, "end": start.0 + sec}, {"start": start.0, "end": start.0}]);
+    assert!(s.execute("captions.setWordTimes", json!({"caption": a.0, "words": bad})).is_err());
+}
+
+#[test]
+fn old_caption_json_loads_without_the_new_fields() {
+    let old = r#"{"id":7,"start":0,"duration":100,"text":"Old","speaker":null,"cue_id":null,"settings":""}"#;
+    let c: filmcraft_project::Caption = serde_json::from_str(old).unwrap();
+    assert!(c.style_override.is_none() && c.word_times.is_empty());
+    let st: filmcraft_project::CaptionStyle = serde_json::from_str(r#"{"size":60.0}"#).unwrap();
+    assert!(!st.shadow.enabled && !st.word_highlight.enabled && st.speaker_colors.is_empty());
+    assert_eq!(c.effective_style(&st), st);
+}
