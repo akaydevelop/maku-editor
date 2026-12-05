@@ -11,6 +11,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
 pub mod aaf_omf;
+pub mod agent_api;
 pub mod anchor;
 pub mod autosave;
 pub mod captions;
@@ -605,6 +606,8 @@ pub struct Session {
     pub browser: media_browser::BrowserState,
     /// Nesting depth of [`Session::execute`] (commands that run other commands).
     exec_depth: u32,
+    /// Undo groups opened with `history.beginGroup`, innermost last (see [`agent_api`]).
+    undo_groups: Vec<agent_api::OpenGroup>,
     /// Id of the outermost command [`Session::execute`] is running, stored with each undo step
     /// it makes.
     pub(crate) command_origin: Option<String>,
@@ -707,6 +710,7 @@ impl Session {
             log: Default::default(),
             browser: Default::default(),
             exec_depth: 0,
+            undo_groups: Vec::new(),
             command_origin: None,
             media_stamps: Default::default(),
             media_scan: None,
@@ -867,6 +871,8 @@ impl Session {
     /// Run a command by id.
     pub fn execute(&mut self, id: &str, params: Value) -> Result<Value> {
         let spec = commands::find(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
+        // Mod: the .fcproj spellings (`keyframes`, `interp`, `source_in`, `id`) are accepted as aliases
+        let params = agent_api::with_aliases(id, params);
         // headless sessions (CLI, MCP, control channel) have no UI frame loop calling
         // `poll_persistence`: apply background mask tracking before each command (#3302)
         if self.exec_depth == 0 && !self.mask_jobs.is_empty() {
@@ -1438,6 +1444,8 @@ const MAX_SUBCLIP_CHAIN: usize = 16;
 
 #[cfg(test)]
 mod aaf_omf_tests;
+#[cfg(test)]
+mod agent_api_tests;
 #[cfg(test)]
 mod anchor_tests;
 #[cfg(test)]

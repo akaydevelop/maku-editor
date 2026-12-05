@@ -4080,7 +4080,7 @@ fn build() -> Vec<CommandSpec> {
             "Edit Keyframes",
             [],
             None,
-            r#"{"clip":id,"effect":str|index,"param":str,"mask":n?,"keys":[{"mediaTime":ticks,"value":any?,"interpolation":str?,"inInfluence":0..1?,"outInfluence":0..1?}],"replace":bool? (the keys replace every keyframe of the parameter; [] clears them),"value":any? (the value when no keyframe is left),"merge":str? (consecutive calls with this key are one undo step)}"#,
+            r#"{"clip":id,"effect":str|index,"param":str,"mask":n?,"keys":[{"mediaTime":ticks (SOURCE-MEDIA time, as sequence.inspect keys[].time: not relative to the clip)|"clipTime":ticks (from the clip's start on the timeline; also clipSeconds/clipFrame; not with mediaTime),"value":any?,"interpolation":str?,"inInfluence":0..1?,"outInfluence":0..1?}],"replace":bool? (the keys replace every keyframe of the parameter; [] clears them),"value":any? (the value when no keyframe is left),"merge":str? (consecutive calls with this key are one undo step)}"#,
             has_seq,
             set_keys
         ),
@@ -4264,22 +4264,29 @@ fn build() -> Vec<CommandSpec> {
         }),
         // ================= Queries =================
         query!("command.list", "List Commands", "{}", |s, _| {
+            // `enabled` = can run right now in this state (an open sequence, a selection…), not "exists" or "works headless"
+            let examples = crate::agent_api::ExampleCtx::new(s);
             Ok(Value::Array(
                 command_specs()
                     .iter()
                     .map(|c| {
                         let all: Vec<&str> = s.shortcuts.for_command(c.id).iter().map(|b| b.keys.as_str()).collect();
-                        json!({"id": c.id, "label": c.label, "menu": c.menu, "shortcut": s.shortcuts.primary(c.id), "shortcuts": all, "defaultShortcut": c.shortcut, "params": c.params, "enabled": (c.enabled)(s).is_ok()})
+                        json!({"id": c.id, "label": c.label, "menu": c.menu, "shortcut": s.shortcuts.primary(c.id), "shortcuts": all, "defaultShortcut": c.shortcut, "params": c.params, "enabled": (c.enabled)(s).is_ok(), "whyDisabled": (c.enabled)(s).err(), "example": examples.example(c.id)})
                     })
                     .collect(),
             ))
         }),
         query!("project.inspect", "Inspect Project", "{}", |s, _| Ok(crate::commands::inspect_project(s))),
-        query!("sequence.inspect", "Inspect Sequence", r#"{"item":id?}"#, |s, p| {
-            let id = item_p(p, "item").or(s.state.active_sequence).ok_or(EngineError::NoSequence)?;
-            let q = s.project.sequence(id).ok_or(EngineError::NoSequence)?;
-            Ok(inspect_sequence(s, id, q))
-        }),
+        query!(
+            "sequence.inspect",
+            "Inspect Sequence",
+            r#"{"item":id?,"tracks":[id|"V1"|"A2"]? (only these tracks),"range":{"start":t,"end":t}? (t: ticks, "timecode", {"seconds"|"frame"|"timecode"}; only clips, transitions and markers overlapping it),"effects":bool=true (false: no effect stacks, `effectCount` instead); filtered replies add clipCount, returned, markerCount, filter"}"#,
+            |s, p| {
+                let id = item_p(p, "item").or(s.state.active_sequence).ok_or(EngineError::NoSequence)?;
+                let q = s.project.sequence(id).ok_or(EngineError::NoSequence)?;
+                crate::agent_api::filter_inspect(q, p, inspect_sequence(s, id, q))
+            }
+        ),
         query!("state.inspect", "Inspect Editor State", "{}", |s, _| Ok(serde_json::to_value(&s.state).unwrap_or_default())),
         query!(
             "effects.list",
@@ -4292,6 +4299,7 @@ fn build() -> Vec<CommandSpec> {
         )),
     ];
     crate::sequence_tools::splice(&mut v);
+    v.extend(crate::agent_api::commands());
     v.extend(crate::anchor::commands());
     v.extend(crate::captions::commands());
     v.extend(crate::premiere::commands());
@@ -4382,8 +4390,10 @@ fn set_keys(s: &mut Session, p: &Value) -> Result<Value> {
     let keys = p.get("keys").and_then(Value::as_array).cloned().unwrap_or_default();
     let replace = bool_p(p, "replace").unwrap_or(false);
     let merge = str_p(p, "merge").map(|m| format!("setKeys:{m}"));
+    let (rate, drop_frame) = (s.sequence_rate(), s.active_sequence().is_some_and(|q| q.settings.drop_frame));
     s.edit_sequence_as("Edit Keyframes", merge.as_deref(), |q, _, _| {
         let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
+        let times = keys.iter().map(|k| crate::agent_api::key_media_time(k, it, rate, drop_frame)).collect::<Result<Vec<_>>>()?;
         let e = match &eff {
             Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
             Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
@@ -4402,8 +4412,7 @@ fn set_keys(s: &mut Session, p: &Value) -> Result<Value> {
             prm.value = prm.keyframes[0].value.clone();
             prm.keyframes.clear();
         }
-        for k in &keys {
-            let t = Tick(k.get("mediaTime").and_then(Value::as_i64).ok_or_else(|| bad(WHAT, "each key needs `mediaTime`"))?);
+        for (k, t) in keys.iter().zip(times) {
             let value = match k.get("value") {
                 Some(v) => json_to_param(&prm.value, v).ok_or_else(|| bad(WHAT, "value has the wrong type"))?,
                 None => prm.value_at(t),

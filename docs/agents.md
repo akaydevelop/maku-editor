@@ -75,13 +75,13 @@ claude mcp add filmcraft -- filmcraft-cli mcp
 
 | Tool | Modes | Purpose |
 |---|---|---|
-| `command_list` | both | every command: id, label, menu, shortcut, params, enabled now (`filter`, `enabled_only`) |
+| `command_list` | both | every command: id, label, menu, shortcut, params, `enabled`, `whyDisabled`, `example` (`filter`, `enabled_only`). `enabled` means "can run right now in this state" (a sequence open, a selection ...), not "exists" or "works headless"; when it is false `whyDisabled` says what is missing. `example` is a ready `{id, params, note?}` for the commands agents use most (it names real ids of the open project) |
 | `command_run` | both | run a command `{id, params}`; edits are undoable |
-| `command_batch` | both | run several commands in order `{steps: [{id, params}], stop_on_error}` → `{completed, failed, results}` |
+| `command_batch` | both | run several commands in order `{steps: [{id, params}], stop_on_error, atomic, undoLabel}` → `{completed, failed, results, failedStep?, rolledBack?, undoSteps?}`. No step-count limit (see below) |
 | `doc_inspect` | both | the project tree and the active sequence in one call (`project_inspect` + `sequence_inspect`) |
 | `render_preview` | both | same as `render_frame` |
 | `project_inspect` | both | bins and items with ids, types, durations; active sequence |
-| `sequence_inspect` | both | the active sequence: tracks, clips (`start` / `end` and `sourceIn` / `sourceOut` in ticks, frames, `speed`, `reverse`: the clip plays its `sourceIn` to `sourceOut` stretch backward, `gainDb`), effects, transitions, markers (name and `comment`), playhead, selection |
+| `sequence_inspect` | both | the active sequence: tracks, clips (`start` / `end` and `sourceIn` / `sourceOut` in ticks, frames, `speed`, `reverse`: the clip plays its `sourceIn` to `sourceOut` stretch backward, `gainDb`), effects, transitions, markers (name and `comment`), playhead, selection. Optional `tracks`, `range`, `effects: false` filters (see below) |
 | `media_import` | both | import files by absolute path (`paths`, an array; optional `bin`, `image_sequence`) |
 | `render_frame` | both | PNG of the program frame at `seconds` (headless renders; bridge screenshots the Program monitor). Read-only: the playhead and selection are left as they were. Parallel bridge calls take turns, so each returns its own frame |
 | `ui_inspect` | bridge | UI state: tool, workspace, panels, zoom, playback, fps |
@@ -118,6 +118,62 @@ driven one app can drive the others.
   `filmcraft://commands` (the command catalog, as `command_list`), both `application/json`. For MCP
   2026-07-28 clients such as current Claude Code, list and read results carry the `ttlMs` and
   `cacheScope` hints that revision requires.
+
+### Big sequences: inspect filters
+
+`sequence_inspect` (also `sequence.inspect`, and `filmcraft-cli inspect sequence`) takes optional filters; with none, the
+reply is exactly the full inspection.
+
+| Param | Meaning | CLI |
+|---|---|---|
+| `tracks` | only these tracks: ids or names `"V1"`, `"A2"` (the 1-based position in `video` / `audio`) or a track's own name; an array or a single one | `--tracks V1,A2` |
+| `range` | `{start, end}`: only clips, transitions and markers overlapping it (`start` inclusive, `end` exclusive). Each bound is ticks, a timecode string, `{"seconds": s}`, `{"frame": n}`, `{"timecode": t}`, or flat `startSeconds`, `endFrame` ...; either may be left out | `--range 10..20` (seconds; `12f` frames; `00:00:10:00` timecode) |
+| `effects` | `false` drops each clip's effect stacks and gives `effectCount` instead | `--no-effects` |
+
+A filtered reply adds `clipCount` (all clips of the sequence), `returned` (clips in this reply),
+`markerCount`, `filter` (what was applied) and, on each returned track, `clipCount`. Example:
+`{"tracks": ["V1"], "range": {"start": {"seconds": 60}, "end": {"seconds": 90}}, "effects": false}`.
+
+### Undo groups and batches
+
+Each edit is its own undo step. To make an agent pass one step, give the batch an `undoLabel`:
+`command_batch {steps, undoLabel: "Claude zoom pass"}`: every edit of the batch collapses into ONE undo
+step with that name (the History panel and `history.list` show it); one Undo takes the whole pass back and
+one Redo brings it back. `atomic: true` makes the batch all or nothing: at the first failing step
+everything the batch did is taken back (project, selection, playhead; the redo steps from before return)
+and the reply has `rolledBack: true` and `failedStep: {index, id, error}`. `atomic` implies stopping at the
+failure. Files already written (`file.save`, exports, imports into the disk) are not taken back.
+
+The same works across calls, and in `filmcraft-cli run` scripts: `history.beginGroup {label?}` starts a
+group, `history.endGroup {revert?}` ends it: the edits since become one undo step called `label` (without a
+label they stay separate steps, which is how `atomic` alone works), or with `revert: true` are all taken
+back. Groups nest: an inner group with a label is one step, and the outer label wins for the whole; an
+`endGroup` with no open group is an error. While a group is open the undo history keeps every step, so a
+group should be closed; a group whose start has left the history (an Undo past it, `history.clear`, another
+project opened) cannot be reverted and collapses nothing.
+
+There is no limit on the number of steps in a `command_batch` call: this server does not cut
+batches at 100 (a limit of that size comes from the client or its tool-call size, not from Maku). A
+batch of thousands of steps works, one engine call per step; use `undoLabel` so it stays one undo step.
+
+### Time bases of keyframes
+
+`effects.setKeys` (and `effects.setKeyframe` / `effects.setInterpolation`, which name a key by `mediaTime`) read the
+keyframe time as **source-media time** in `mediaTime` (the same time `sequence_inspect` shows as
+`keys[].time`), not as a time from the start of the clip: for a clip whose `sourceIn` is not 0, a key at
+the clip's first frame has `mediaTime == sourceIn`. In `effects.setKeys` every key may use `clipTime`
+instead (also `clipSeconds`, `clipFrame`): ticks from the clip's start on the timeline, converted to
+media time by the command (speed, reverse and frame holds included). A key takes one of the two. The
+two give the same key:
+`{"clip": 7, "param": "scale", "keys": [{"clipTime": 254016000000, "value": 120}]}` and
+`{"clip": 7, "param": "scale", "keys": [{"mediaTime": <sourceIn + 254016000000>, "value": 120}]}` (speed 1).
+
+### Names
+
+Agent JSON uses camelCase (`sourceIn`, `clip`, `keys`, `interpolation`); the `.fcproj` file uses snake_case
+(`source_in`, `id`, `keyframes`, `interp`) and does not change. [agent-schema.md](agent-schema.md) maps
+each name between the two, with units. `effects.setKeys` accepts `keyframes`, `interp`, `id` and a key's
+`time` as aliases, `timeline.place` accepts `source_in`.
 
 ### Long exports: progress and cancellation
 

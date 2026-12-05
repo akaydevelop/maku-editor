@@ -76,6 +76,44 @@ pub struct BatchParams {
     /// Stop at the first failing step (default true).
     #[serde(default)]
     pub stop_on_error: Option<bool>,
+    /// On a failing step, take back everything the batch did (project edits, selection, playhead) and
+    /// report which step failed and why. Implies stopping at that step. Default false. Files already
+    /// written (`file.save`, exports) are not taken back.
+    #[serde(default)]
+    pub atomic: Option<bool>,
+    /// Name of ONE undo step that all the batch's edits become (e.g. "Claude zoom pass"), shown in
+    /// Edit > Undo. Without it each edit is its own undo step.
+    #[serde(default, rename = "undoLabel")]
+    pub undo_label: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct InspectParams {
+    /// Only these tracks: ids or names like "V1", "A2" (an array, or one).
+    #[serde(default)]
+    pub tracks: Option<Value>,
+    /// Only clips, transitions and markers overlapping `{start, end}`: ticks, a timecode string, or
+    /// {"seconds"|"frame"|"timecode": ..}; either bound may be left out.
+    #[serde(default)]
+    pub range: Option<Value>,
+    /// false leaves out each clip's effect stacks (it gets `effectCount`). Default true.
+    #[serde(default)]
+    pub effects: Option<bool>,
+}
+
+/// `sequence.inspect` params for a `sequence_inspect` call: only what was given.
+fn inspect_params(p: InspectParams) -> Value {
+    let mut v = json!({});
+    if let Some(t) = p.tracks {
+        v["tracks"] = t;
+    }
+    if let Some(r) = p.range {
+        v["range"] = r;
+    }
+    if let Some(e) = p.effects {
+        v["effects"] = json!(e);
+    }
+    v
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -324,13 +362,26 @@ impl FilmcraftMcp {
 
     #[tool(
         title = "Run several commands",
-        description = "Run several commands in order: {steps: [{id, params?}], stop_on_error?: true}. Returns {completed, failed, results: [{ok, result | error}]}; each edit is its own undo step.",
+        description = "Run several commands in order: {steps: [{id, params?}], stop_on_error?: true, atomic?: false, undoLabel?: str}. No step-count limit. Returns {completed, failed, results: [{ok, result | error}], failedStep?}. Without undoLabel each edit is its own undo step; with it all edits are ONE undo step of that name (Edit > Undo). atomic: true takes everything back when a step fails (rolledBack, failedStep: {index, id, error}).",
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
     )]
     async fn command_batch(&self, Parameters(p): Parameters<BatchParams>) -> Result<CallToolResult, McpError> {
-        let stop = p.stop_on_error.unwrap_or(true);
-        let (mut completed, mut failed, mut results) = (0u32, 0u32, Vec::new());
-        for st in p.steps {
+        let atomic = p.atomic.unwrap_or(false);
+        let stop = atomic || p.stop_on_error.unwrap_or(true);
+        // A group (`history.beginGroup`) makes the batch one undo step and lets a failure take it all
+        // back; it is closed on every path below, so a failed batch never leaves one open.
+        let grouped = atomic || p.undo_label.is_some();
+        if grouped {
+            let mut gp = json!({});
+            if let Some(l) = &p.undo_label {
+                gp["label"] = json!(l);
+            }
+            if let Err(e) = self.run("history.beginGroup", gp).await {
+                return Ok(fail(e));
+            }
+        }
+        let (mut completed, mut failed, mut results, mut first_failure) = (0u32, 0u32, Vec::new(), None);
+        for (i, st) in p.steps.into_iter().enumerate() {
             match self.run(&st.id, st.params.unwrap_or(json!({}))).await {
                 Ok(v) => {
                     completed += 1;
@@ -339,14 +390,32 @@ impl FilmcraftMcp {
                 Err(e) => {
                     failed += 1;
                     results.push(json!({"ok": false, "error": e.to_string()}));
+                    first_failure.get_or_insert_with(|| json!({"index": i, "id": st.id, "error": e.to_string()}));
                     if stop {
                         break;
                     }
                 }
             }
         }
-        let v = json!({"completed": completed, "failed": failed, "results": results});
-        Ok(if failed > 0 { CallToolResult::error(vec![Content::text(v.to_string())]) } else { ok_json(&v) })
+        let mut v = json!({"completed": completed, "failed": failed, "results": results});
+        let rollback = atomic && failed > 0;
+        if grouped {
+            match self.run("history.endGroup", json!({"revert": rollback})).await {
+                Ok(end) => {
+                    if rollback {
+                        v["rolledBack"] = json!(true);
+                    } else if let Some(l) = &p.undo_label {
+                        v["undoLabel"] = json!(l);
+                        v["undoSteps"] = end["collapsed"].clone();
+                    }
+                }
+                Err(e) => v["groupError"] = json!(e.to_string()),
+            }
+        }
+        if let Some(f) = first_failure {
+            v["failedStep"] = f;
+        }
+        Ok(if failed > 0 || v.get("groupError").is_some() { CallToolResult::error(vec![Content::text(v.to_string())]) } else { ok_json(&v) })
     }
 
     #[tool(
@@ -378,11 +447,11 @@ impl FilmcraftMcp {
 
     #[tool(
         title = "Inspect the active sequence",
-        description = "The active sequence as JSON: settings, tracks, clips (ids, start/duration in ticks and frames, effects), transitions, markers, in/out, playhead, selection. 254016000000 ticks = 1 second.",
+        description = "The active sequence as JSON: settings, tracks, clips (ids, start/duration in ticks and frames, effects), transitions, markers, in/out, playhead, selection. 254016000000 ticks = 1 second. Optional filters for big sequences: `tracks` (ids or \"V1\"/\"A2\"), `range` ({start, end}: ticks, timecode or {seconds}), `effects: false`; a filtered reply adds clipCount (all clips), returned and markerCount. Names are listed in docs/agent-schema.md.",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
-    async fn sequence_inspect(&self) -> Result<CallToolResult, McpError> {
-        wrap(self.run("sequence.inspect", json!({})).await)
+    async fn sequence_inspect(&self, Parameters(p): Parameters<InspectParams>) -> Result<CallToolResult, McpError> {
+        wrap(self.run("sequence.inspect", inspect_params(p)).await)
     }
 
     #[tool(
@@ -579,7 +648,7 @@ impl FilmcraftMcp {
     }
 }
 
-const INSTRUCTIONS: &str = "FilmCraft video editor (Premiere Pro-class). Every edit is an engine command: `command_list` to discover ids/params, `command_run` to execute (undoable; `command_batch` runs several). `doc_inspect` (or `project_inspect`/`sequence_inspect`) returns ids you can pass to commands; `render_preview` shows the result. In bridge mode the `ui_*` tools drive the live app: `ui_elements` lists clickable ids, `ui_click`/`ui_drag`/`ui_key` operate it, `ui_screenshot` shows it. Time is in ticks: 254016000000 per second (commands also accept `seconds`, `frame` or `timecode`).";
+const INSTRUCTIONS: &str = "FilmCraft video editor (Premiere Pro-class). Every edit is an engine command: `command_list` to discover ids/params, `command_run` to execute (undoable; `command_batch` runs several). `doc_inspect` (or `project_inspect`/`sequence_inspect`) returns ids you can pass to commands; `render_preview` shows the result. In bridge mode the `ui_*` tools drive the live app: `ui_elements` lists clickable ids, `ui_click`/`ui_drag`/`ui_key` operate it, `ui_screenshot` shows it. Time is in ticks: 254016000000 per second (commands also accept `seconds`, `frame` or `timecode`). Big sequences: filter `sequence_inspect` with `tracks`, `range` and `effects: false`. `command_batch` takes `atomic` (a failing step takes the whole batch back) and `undoLabel` (the whole batch is ONE undo step with that name); `history.beginGroup {label}` / `history.endGroup {revert?}` do the same across several calls. `effects.setKeys` keys take `mediaTime` = SOURCE-MEDIA time (what inspect shows in keys[].time), or `clipTime` = ticks from the clip's start; use clipTime when the clip's sourceIn is not 0. `command_list` shows `enabled` (can run right now in this state: a sequence open, a selection; not whether it works headless), `whyDisabled` and a runnable `example` for the common commands. Agent JSON uses camelCase (sourceIn, clip, keys, interpolation); the .fcproj spellings keyframes, interp, source_in, id are accepted where noted in docs/agent-schema.md.";
 
 /// Resources: the project (as `doc_inspect`) and the command catalog (as `command_list`).
 const DOCUMENT_URI: &str = "filmcraft://document";

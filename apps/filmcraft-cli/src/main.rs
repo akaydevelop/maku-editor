@@ -75,7 +75,10 @@ SUBCOMMANDS
                                 (and before exit) unless its params say \"wait\": false
   commands [filter] [--json]    list commands (id, label, shortcut, params)
   describe <id>                 one command as JSON (menu, shortcut, params, enabled now)
-  inspect [project|sequence]    project tree or active sequence as JSON (default: both)
+  inspect [project|sequence]    project tree or active sequence as JSON (default: both); for the
+                                sequence: --tracks V1,A2 (ids or names), --range START..END (seconds;
+                                `12f` frames, `00:00:10:00` timecode), --no-effects; a filtered
+                                reply adds clipCount, returned and markerCount
   import <file>...              import media into the project
   export <out> [--preset name] [--format f] [--range r] [--start s --end s] [--settings json]
          [--gpu-rendering auto|off]
@@ -455,14 +458,49 @@ async fn cli_run(a: &Args) {
     }
 }
 
+/// One end of `inspect --range`: seconds, `12f` (frames) or a timecode.
+fn range_end(text: &str) -> Value {
+    if text.contains(':') {
+        json!({"timecode": text})
+    } else if let Some(f) = text.strip_suffix('f').and_then(|n| n.parse::<i64>().ok()) {
+        json!({"frame": f})
+    } else {
+        text.parse::<f64>().map_or_else(|_| usage(format!("inspect: `{text}` is not a time (seconds, 12f or a timecode)")), |s| json!({"seconds": s}))
+    }
+}
+
+/// `sequence.inspect` params from `--tracks`, `--range` and `--no-effects`.
+fn inspect_filters(a: &Args) -> Value {
+    let mut p = json!({});
+    if let Some(t) = a.opt("--tracks") {
+        p["tracks"] = json!(t.split(',').map(str::trim).filter(|t| !t.is_empty()).collect::<Vec<_>>());
+    }
+    if let Some(r) = a.opt("--range") {
+        let (start, end) = r.split_once("..").unwrap_or_else(|| usage("inspect: --range START..END"));
+        let mut range = json!({});
+        if !start.is_empty() {
+            range["start"] = range_end(start);
+        }
+        if !end.is_empty() {
+            range["end"] = range_end(end);
+        }
+        p["range"] = range;
+    }
+    if a.flag("--no-effects") {
+        p["effects"] = json!(false);
+    }
+    p
+}
+
 async fn cli_inspect(a: &Args) {
     let mut b = Backend::open(a);
     let what = a.pos(1).unwrap_or("all");
-    let mut get = async |id: &str| b.exec(id, json!({})).await.unwrap_or_else(|e| fail(e));
+    let filters = inspect_filters(a);
+    let mut get = async |id: &str, p: Value| b.exec(id, p).await.unwrap_or_else(|e| fail(e));
     let v = match what {
-        "project" => get("project.inspect").await,
-        "sequence" => get("sequence.inspect").await,
-        "all" => json!({"project": get("project.inspect").await, "sequence": get("sequence.inspect").await}),
+        "project" => get("project.inspect", json!({})).await,
+        "sequence" => get("sequence.inspect", filters).await,
+        "all" => json!({"project": get("project.inspect", json!({})).await, "sequence": get("sequence.inspect", filters).await}),
         other => usage(format!("inspect: unknown `{other}` (project | sequence)")),
     };
     print(a, &v);
