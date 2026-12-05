@@ -12,6 +12,7 @@
 
 pub mod aaf_omf;
 pub mod agent_api;
+pub mod agent_link;
 pub mod anchor;
 pub mod autosave;
 pub mod captions;
@@ -532,6 +533,21 @@ pub enum Event {
     RevealInProject(ItemId),
 }
 
+/// Mod: what a file looked like when this session last wrote or read it (size, modification time).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiskStamp {
+    pub len: u64,
+    pub modified: Option<std::time::SystemTime>,
+}
+
+impl DiskStamp {
+    /// The current stamp of `path`; `None` when it cannot be read (missing, no file system).
+    pub fn of(path: &str) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(Self { len: meta.len(), modified: meta.modified().ok() })
+    }
+}
+
 pub struct Session {
     pub project: Arc<Project>,
     /// Runtime identity of the opened project, stable across edits/undo and renewed on replacement.
@@ -563,6 +579,9 @@ pub struct Session {
     /// Schema version of the file at `path` as found on disk (older = upgraded on load; the first
     /// save over it keeps a backup of the original).
     pub loaded_schema: u32,
+    /// Mod: size and modification time of the project file as this session last wrote or read it,
+    /// so a change by another program can be told from our own save (`file.reloadFromDisk`).
+    pub disk_stamp: Option<DiskStamp>,
     /// Render preview files + render-bar segments (shared with the frontend's frame workers).
     pub previews: Arc<previews::PreviewStore>,
     /// Audio Track Mixer automation pass in progress.
@@ -690,6 +709,7 @@ impl Session {
             prefs_path: None,
             persistence: None,
             loaded_schema: filmcraft_format::SCHEMA_VERSION,
+            disk_stamp: None,
             previews: Arc::new(previews::PreviewStore::temp()),
             mixrec: Default::default(),
             mcrec: Default::default(),
@@ -809,10 +829,14 @@ impl Session {
         let Some(p) = self.persistence.as_mut() else { return };
         for ev in p.drain_events() {
             match ev {
-                autosave::WorkerEvent::SavedProject { path, revision }
-                    if self.path.as_deref() == Some(path.as_str()) && revision > self.saved_revision && revision <= self.revision =>
-                {
-                    self.saved_revision = revision;
+                autosave::WorkerEvent::SavedProject { path, revision, stamp } if self.path.as_deref() == Some(path.as_str()) => {
+                    if revision > self.saved_revision && revision <= self.revision {
+                        self.saved_revision = revision;
+                    }
+                    // Mod: our own autosave write to the project file is not an external change.
+                    if stamp.is_some() {
+                        self.disk_stamp = stamp;
+                    }
                 }
                 autosave::WorkerEvent::Error(m) => {
                     self.log.push(panels::Level::Error, "autosave", m.clone());
@@ -897,7 +921,10 @@ impl Session {
             && spec.journal
             && self.prefs.media_analysis.auto_transcribe
             && self.prefs.media_analysis.auto_transcribe_scope == "sequenceClips"
-            && !matches!(id, "edit.undo" | "edit.redo" | "file.newProject" | "file.openDemoProject" | "file.open" | "file.revert" | "file.recover"))
+            && !matches!(
+                id,
+                "edit.undo" | "edit.redo" | "file.newProject" | "file.openDemoProject" | "file.open" | "file.revert" | "file.reloadFromDisk" | "file.recover"
+            ))
         .then(|| self.project.clone());
         let outermost = self.exec_depth == 0;
         if outermost {

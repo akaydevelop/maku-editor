@@ -115,6 +115,11 @@ impl FilmcraftApp {
             }
         }
         let hint = if !self.ui.status.is_empty() { self.ui.status.clone() } else { self.hint_text() };
+        // Mod: say so while agents can control this window (the port only, never the token)
+        let hint = match self.agents.port {
+            Some(port) => format!("{} · {hint}", tlf!("Agent control on, port {port}", port = port)),
+            None => hint,
+        };
         // the bar goes under the text and the job's controls, so they get their own clicks
         let resp = ui.interact(sb, egui::Id::unique("status-bar"), egui::Sense::click());
         if resp.clicked() {

@@ -250,6 +250,15 @@ impl FilmcraftMcp {
         Ok(Self { backend: Arc::new(Backend::Bridge(Arc::new(BridgeClient::new(addr)?))), render_lock: Arc::default(), tool_router: Self::tool_router() })
     }
 
+    /// Mod: a bridge with the credential given (`--bridge auto`).
+    pub fn bridge_with_token(addr: &str, token: String) -> Result<Self, AutomationError> {
+        Ok(Self {
+            backend: Arc::new(Backend::Bridge(Arc::new(BridgeClient::with_token(addr, token)?))),
+            render_lock: Arc::default(),
+            tool_router: Self::tool_router(),
+        })
+    }
+
     pub async fn serve_stdio(self) -> Result<(), AutomationError> {
         self.serve_io(tokio::io::stdin(), tokio::io::stdout()).await
     }

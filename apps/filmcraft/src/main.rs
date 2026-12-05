@@ -33,7 +33,8 @@ mod audio_in;
 mod build_channel;
 mod build_flavor;
 mod control_server;
-#[cfg(target_os = "linux")]
+// Mod: also built for tests so shell_entry's desktop-entry helpers are exercised on every platform
+#[cfg(any(target_os = "linux", test))]
 mod dev_icon;
 mod file_filters;
 mod graphics;
@@ -46,6 +47,7 @@ mod native_menu;
 mod nightly_session;
 mod process_identity;
 mod profile_root;
+mod shell_entry;
 mod window_raise;
 
 use args::{Cli, Launch};
@@ -166,6 +168,8 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
         report_launch_profile_error(&error.to_string());
         std::process::exit(2);
     }
+    // Mod: a copy with a Start menu entry groups its taskbar button with it
+    shell_entry::apply_process_identity();
     let identity =
         if early.profile.is_nightly() { filmcraft_ui_egui::os_window::LaunchIdentity::NightlyV1 } else { filmcraft_ui_egui::os_window::LaunchIdentity::Stable };
     if let Err(error) = filmcraft_ui_egui::os_window::select_identity(identity) {
@@ -732,6 +736,12 @@ fn app_creator(
         // Settings ▸ Appearance ▸ Appearance Mode ▸ Sync with system on Linux desktops whose
         // compositor reports no theme to winit (no polling: see appearance.rs).
         app.hooks.system_theme = appearance::service();
+        // Mod: Settings ▸ General ▸ "Let agents control this window" (not with `--control`: that
+        // port is already the way in) and the Start menu entry.
+        if control_port.is_none() {
+            app.hooks.agent_control = Some(agent_control_host(data_dir.clone().or_else(default_data_dir)));
+        }
+        app.hooks.start_menu = shell_entry::host();
         app.hooks.raise_without_focus = Some(Box::new(|| {
             window_raise::raise_without_focus();
         }));
@@ -793,6 +803,38 @@ fn app_creator(
         }
         Ok(Box::new(app))
     })
+}
+
+/// Mod: "Let agents control this window": a listener on a free loopback port with a fresh token,
+/// published to `agent-control.json` in the data folder (private to the user) for
+/// `filmcraft-cli mcp --bridge auto`, and withdrawn when turned off or on exit.
+fn agent_control_host(data_dir: Option<std::path::PathBuf>) -> filmcraft_ui_egui::agent_control::Host {
+    use filmcraft_engine::agent_link;
+    let running: std::rc::Rc<std::cell::RefCell<Option<control_server::AgentListener>>> = Default::default();
+    let (start_dir, stop_dir) = (data_dir.clone(), data_dir);
+    let (start_slot, stop_slot) = (running.clone(), running);
+    filmcraft_ui_egui::agent_control::Host {
+        start: Box::new(move |ctx| {
+            let dir = start_dir.clone().ok_or_else(|| "there is no data folder to publish the connection in".to_string())?;
+            let (rx, listener) = control_server::start_agent(ctx.clone())?;
+            let link = agent_link::AgentLink { port: listener.port, token: listener.token.clone(), pid: std::process::id() };
+            if let Err(e) = agent_link::write(&dir, &link) {
+                listener.stop();
+                return Err(format!("could not write {}: {e}", agent_link::path_in(&dir).display()));
+            }
+            let port = listener.port;
+            *start_slot.borrow_mut() = Some(listener);
+            Ok(filmcraft_ui_egui::agent_control::Started { rx, port })
+        }),
+        stop: Box::new(move || {
+            if let Some(listener) = stop_slot.borrow_mut().take() {
+                listener.stop();
+            }
+            if let Some(dir) = &stop_dir {
+                agent_link::remove(dir, std::process::id());
+            }
+        }),
+    }
 }
 
 /// Mod: starts the CEP extension host (Window ▸ Extensions) against the control server at `port`.

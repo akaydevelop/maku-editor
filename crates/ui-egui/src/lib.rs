@@ -47,6 +47,7 @@ macro_rules! tlf {
     };
 }
 
+pub mod agent_control;
 pub mod automation;
 pub mod brand;
 pub mod calc;
@@ -59,6 +60,7 @@ pub mod dock;
 mod dock_ui;
 pub mod exit_hook;
 pub mod extensions;
+pub mod external_change;
 mod legacy_dropdown;
 /// Thumbnail textures kept before the least recently used are freed (each is up to 320 px wide).
 const MAX_THUMB_TEXTURES: usize = 512;
@@ -85,6 +87,7 @@ pub mod scope_worker;
 pub mod scrub;
 mod shuttle;
 pub mod source_playback;
+pub mod start_menu;
 pub mod state;
 pub mod theme;
 mod theme_favorites;
@@ -377,6 +380,12 @@ pub struct FilmcraftApp {
     /// The window runs in a fallback graphics mode (set by the desktop host): a notice with a
     /// button back to the default mode (see [`graphics_notice`]).
     pub graphics_notice: Option<graphics_notice::GraphicsNotice>,
+    /// Mod: "Let agents control this window": the listener's state (see [`agent_control`]).
+    pub(crate) agents: agent_control::State,
+    /// Mod: the project file changed under the window (see [`external_change`]).
+    pub(crate) external_change: external_change::State,
+    /// Mod: the one-time Start menu offer (see [`start_menu`]).
+    pub(crate) start_menu: start_menu::State,
     /// A plain notice the host posts (Nightly session health), shown above the status bar
     /// until dismissed (see [`notices`]). Not a modal: a Launcher start has nobody to dismiss one.
     pub notice: Option<notices::Notice>,

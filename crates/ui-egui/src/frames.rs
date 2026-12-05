@@ -626,6 +626,8 @@ impl FrameServer {
         (c.bytes, c.budget)
     }
 
+    /// Create a frame server with `workers` background threads (`0` spawns no worker threads,
+    /// leaving requested jobs in the queue until pumped or dropped).
     pub fn new(pool: Arc<MediaPool>, services: Arc<dyn Services>, previews: Arc<PreviewStore>, workers: usize) -> Self {
         let shared = Arc::new(Shared {
             queue: Mutex::new(VecDeque::new()),
@@ -636,7 +638,8 @@ impl FrameServer {
             profiling: AtomicBool::new(false),
             records: Mutex::new(Vec::new()),
             render_cost: Mutex::new(0.0),
-            workers: workers.max(1),
+            // Mod: honour 0 workers (used by tests simulating an unconsumed backlog; `playback_plan` clamps to 1).
+            workers,
             stats: Mutex::new(FrameStats::default()),
             raw16: AtomicBool::new(false),
             stop: AtomicBool::new(false),
@@ -644,7 +647,7 @@ impl FrameServer {
         });
         let repaint: Arc<Mutex<Option<Box<dyn Fn() + Send + Sync>>>> = Arc::new(Mutex::new(None));
         #[cfg(not(target_arch = "wasm32"))]
-        for i in 0..workers.max(1) {
+        for i in 0..workers {
             let sh = shared.clone();
             let pool = pool.clone();
             let services = services.clone();

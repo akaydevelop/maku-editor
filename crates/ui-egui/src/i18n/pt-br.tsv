@@ -4445,3 +4445,30 @@
 	Caption Word Times	Tempos das palavras da legenda
 	Caption Drop Shadow	Sombra da legenda
 	Caption Word Highlight	Destaque de palavra da legenda
+	Let agents control this window	Permitir que agentes controlem esta janela
+	Add to Start Menu	Adicionar ao Menu Iniciar
+	Remove from Start Menu	Remover do Menu Iniciar
+	Reload from Disk	Recarregar do disco
+	{name} was changed by another program.	{name} foi alterado por outro programa.
+	Add Maku Editor to the Start menu?	Adicionar o Maku Editor ao Menu Iniciar?
+	Add to Start menu	Adicionar ao Menu Iniciar
+	Agent control off	Controle de agentes desativado
+	Agent control on, port {port}	Controle de agentes ativado, porta {port}
+	Agent control on, port {port}. Run filmcraft-cli mcp --bridge auto to connect.	Controle de agentes ativado, porta {port}. Execute filmcraft-cli mcp --bridge auto para conectar.
+	Agents cannot control this window: {error}	Os agentes não podem controlar esta janela: {error}
+	Apps that allow programs by name, and the taskbar, can then find it.	Programas que autorizam aplicativos pelo nome, e a barra de tarefas, poderão encontrá-lo.
+	Keep my version	Manter minha versão
+	Maku Editor is in the Start menu.	O Maku Editor está no Menu Iniciar.
+	Maku Editor is not in the Start menu.	O Maku Editor não está no Menu Iniciar.
+	Maku Editor was removed from the Start menu.	O Maku Editor foi removido do Menu Iniciar.
+	Not available in this session: it was started with its own control port.	Indisponível nesta sessão: ela foi iniciada com sua própria porta de controle.
+	Reload	Recarregar
+	Reload to see the new version, or keep working on yours.	Recarregue para ver a nova versão ou continue trabalhando na sua.
+	Reloaded {name} from disk.	{name} recarregado do disco.
+	Reloading loads the new version and discards your unsaved changes.	Recarregar abre a nova versão e descarta suas alterações não salvas.
+	Remove from Start menu	Remover do Menu Iniciar
+	Takes effect when you press OK. Agents work in this window with normal undo.	Entra em vigor quando você clicar em OK. Os agentes trabalham nesta janela com desfazer normal.
+	The Start menu entry points at another copy of Maku Editor.	O atalho do Menu Iniciar aponta para outra cópia do Maku Editor.
+	This build cannot add itself to the Start menu.	Esta compilação não pode se adicionar ao Menu Iniciar.
+	This copy of Maku Editor cannot add itself to the Start menu.	Esta cópia do Maku Editor não pode se adicionar ao Menu Iniciar.
+	Update Start menu entry	Atualizar atalho no Menu Iniciar

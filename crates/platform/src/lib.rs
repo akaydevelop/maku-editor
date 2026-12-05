@@ -59,6 +59,10 @@ pub mod videotoolbox;
 #[allow(unsafe_code)]
 pub mod videotoolbox_encode;
 
+/// Mod: the Windows Start menu shortcut.
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+pub mod shortcut;
 pub mod splash;
 
 pub use hybrid::HybridDecoder;

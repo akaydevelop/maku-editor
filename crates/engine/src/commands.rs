@@ -2028,16 +2028,10 @@ fn build() -> Vec<CommandSpec> {
             let path = str_p(p, "path").ok_or_else(|| bad("file.saveCopy", "need `path`"))?.to_string();
             write_project(s, &path, false)
         }),
-        cmd!("file.revert", "Revert", ["File"], None, "{}", has_saved_path, |s, _| {
-            let path = s.path.clone().ok_or_else(|| bad("file.revert", "project was never saved"))?;
-            let keep = s.state.active_sequence;
-            let r = open_project(s, &path)?;
-            if let Some(k) = keep.filter(|k| s.project.sequence(*k).is_some()) {
-                s.state.active_sequence = Some(k);
-                s.state.open_sequences = vec![k];
-            }
-            Ok(r)
-        }),
+        cmd!("file.revert", "Revert", ["File"], None, "{}", has_saved_path, |s, _| reload_from_disk(s, "file.revert")),
+        // Mod: load the project file again after another program changed it (the headless CLI
+        // saved over it); the app's "changed by another program" prompt runs this too.
+        cmd!("file.reloadFromDisk", "Reload from Disk", [], None, "{}", has_saved_path, |s, _| reload_from_disk(s, "file.reloadFromDisk")),
         cmd!("file.open", "Open Project…", ["File"], Some("Cmd+O"), r#"{"path":str}"#, always, |s, p| {
             let path = str_p(p, "path").ok_or_else(|| bad("file.open", "need `path`"))?.to_string();
             open_project(s, &path)
@@ -5523,6 +5517,17 @@ pub fn secs(s: f64) -> Tick {
 /// Copy. The first save over a file upgraded from an older schema keeps the original as
 /// `<name> (schema vN backup).fcproj`.
 /// A project is named after its file (as in Premiere): `/a/b/Trailer v2.fcproj` → `Trailer v2`.
+fn reload_from_disk(s: &mut Session, id: &str) -> Result<Value> {
+    let path = s.path.clone().ok_or_else(|| bad(id, "project was never saved"))?;
+    let keep = s.state.active_sequence;
+    let r = open_project(s, &path)?;
+    if let Some(k) = keep.filter(|k| s.project.sequence(*k).is_some()) {
+        s.state.active_sequence = Some(k);
+        s.state.open_sequences = vec![k];
+    }
+    Ok(r)
+}
+
 fn project_name_for(path: &str) -> Option<String> {
     let stem = std::path::Path::new(path).file_stem()?.to_string_lossy().to_string();
     (!stem.is_empty()).then_some(stem)
@@ -5566,6 +5571,10 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
         s.saved_revision = s.revision;
         s.loaded_schema = filmcraft_format::SCHEMA_VERSION;
     }
+    // Mod: our own write is not "changed by another program".
+    if s.path.as_deref() == Some(path) {
+        s.disk_stamp = crate::DiskStamp::of(path);
+    }
     Ok(json!({"path": path, "bytes": bytes.len(), "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup}))
 }
 
@@ -5601,6 +5610,7 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
     {
         s.previews.set_dir(Some(crate::project_tools::previews_dir_for(&s.project, p, &s.prefs.auto_save.scratch_folders)));
     }
+    s.disk_stamp = path.as_deref().and_then(crate::DiskStamp::of);
     s.path = path;
     s.revision += 1;
     // A recovered project is unsaved: its saved revision is one that never existed.

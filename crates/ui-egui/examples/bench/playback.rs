@@ -645,7 +645,7 @@ fn parse_args() -> Args {
             "--gpu" => a.gpu = true,
             "--seconds" => a.seconds = it.next().and_then(|v| v.parse().ok()).unwrap_or(8.0),
             "--refresh" => a.refresh = it.next().and_then(|v| v.parse().ok()).unwrap_or(60.0),
-            "--workers" => a.workers = it.next().and_then(|v| v.parse().ok()).unwrap_or(a.workers),
+            "--workers" => a.workers = it.next().and_then(|v| v.parse::<usize>().ok()).map(|n| n.max(1)).unwrap_or(a.workers),
             "--repeat" => a.repeat = it.next().and_then(|v| v.parse().ok()).unwrap_or(1),
             "--json" => a.json = it.next(),
             "--help" | "-h" => {
