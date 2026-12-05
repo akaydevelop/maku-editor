@@ -47,7 +47,7 @@ pub fn add_caption(seq: &mut Sequence, track: TrackId, start: Tick, duration: Ti
         return Err(EditError::TooShort);
     }
     let id = ClipId(ctx.alloc());
-    t.captions.push(Caption { id, start, duration: dur, text: text.to_string(), speaker: None, cue_id: None, settings: String::new() });
+    t.captions.push(Caption { id, start, duration: dur, text: text.to_string(), speaker: None, cue_id: None, settings: String::new(), style_override: None, word_times: Vec::new() });
     t.sort();
     Ok(id)
 }
@@ -68,6 +68,8 @@ pub fn split_caption(seq: &mut Sequence, id: ClipId, t: Tick, ctx: &mut EditCtx)
     right.start = t;
     right.duration = c.end() - t;
     right.cue_id = None;
+    right.word_times.clear();
+    c.word_times.clear();
     c.duration = t - c.start;
     tr.captions.push(right);
     tr.sort();
@@ -114,6 +116,7 @@ pub fn merge_captions(seq: &mut Sequence, ids: &[ClipId]) -> Result<ClipId> {
     let c = &mut tr.captions[first];
     c.duration = end - c.start;
     c.text = text.join("\n");
+    c.word_times.clear();
     tr.captions.drain(first + 1..=last);
     Ok(keep)
 }
@@ -124,11 +127,31 @@ pub fn set_caption(seq: &mut Sequence, id: ClipId, text: Option<&str>, speaker: 
     let c = track_mut(seq, tid)?.caption_mut(id).ok_or(EditError::NoItem(id))?;
     if let Some(t) = text {
         c.text = t.replace("\r\n", "\n");
+        c.word_times.clear();
     }
     if let Some(s) = speaker {
         c.speaker = s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     }
     Ok(())
+}
+
+/// Change the style, speaker or word timings of many captions in one edit: `f` runs on each caption
+/// named in `ids` (not its text or times). Fails, changing nothing, when one is missing or on a
+/// locked track.
+pub fn update_captions(seq: &mut Sequence, ids: &[ClipId], f: &mut dyn FnMut(ClipId, &mut Caption)) -> Result<usize> {
+    for id in ids {
+        let tid = owner(seq, *id)?;
+        if seq.caption_track(tid).is_some_and(|t| t.locked) {
+            return Err(EditError::Locked);
+        }
+    }
+    for id in ids {
+        let tid = owner(seq, *id)?;
+        if let Some(c) = track_mut(seq, tid)?.caption_mut(*id) {
+            f(*id, c);
+        }
+    }
+    Ok(ids.len())
 }
 
 /// Set a caption's in and out points directly (Captions panel timecode fields).
@@ -142,6 +165,7 @@ pub fn set_caption_times(seq: &mut Sequence, id: ClipId, start: Tick, end: Tick,
         return Err(EditError::Other("captions would overlap".into()));
     }
     let c = tr.caption_mut(id).ok_or(EditError::NoItem(id))?;
+    c.rebase_word_times(c.start - start);
     c.start = start;
     c.duration = end - start;
     tr.sort();
@@ -165,6 +189,7 @@ pub fn trim_caption(seq: &mut Sequence, id: ClipId, edge: Edge, delta: Tick, ctx
     }
     match edge {
         Edge::In => {
+            c.rebase_word_times(-d);
             c.start += d;
             c.duration -= d;
         }
@@ -269,6 +294,7 @@ fn clear_range(tr: &mut CaptionTrack, a: Tick, b: Tick, min: Tick, ctx: &mut Edi
                 r.id = ClipId(ctx.alloc());
                 r.cue_id = None;
             }
+            r.rebase_word_times(s - b);
             r.start = b;
             r.duration = e - b;
             out.push(r);
@@ -373,7 +399,7 @@ mod tests {
                 text: t.to_string(),
                 speaker: None,
                 cue_id: None,
-                settings: String::new(),
+                settings: String::new(), style_override: None, word_times: Vec::new(),
             });
         }
         seq.caption_tracks.push(tr);
@@ -458,7 +484,7 @@ mod tests {
             text: t.into(),
             speaker: None,
             cue_id: Some("x".into()),
-            settings: String::new(),
+            settings: String::new(), style_override: None, word_times: Vec::new(),
         };
         // across a's tail and all of b; then inside c (c is split around it)
         let ids = overwrite_captions(&mut seq, tid, &[copy(60, 95, "x"), copy(230, 40, "y")], &mut ctx(&mut n)).unwrap();

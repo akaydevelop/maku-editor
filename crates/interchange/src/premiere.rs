@@ -1432,7 +1432,7 @@ impl SequenceImport<'_> {
                 text: item.text.clone().unwrap_or_default(),
                 speaker: None,
                 cue_id: Some(item.object_id.clone()),
-                settings: String::new(),
+                settings: String::new(), style_override: None, word_times: Vec::new(),
             });
         }
         captions.captions.sort_by_key(|c| c.start);

@@ -20,6 +20,8 @@ use filmcraft_time::{Tick, TimeDisplay, format_time};
 use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, time_p, u64_p};
 use crate::{EngineError, Result, Session};
 
+mod cue;
+
 type Run = fn(&mut Session, &Value) -> Result<Value>;
 type Enabled = fn(&Session) -> std::result::Result<(), String>;
 
@@ -159,9 +161,16 @@ fn normalize_style(mut style: CaptionStyle) -> Option<CaptionStyle> {
         || !style.margin.is_finite()
         || !style.line_spacing.is_finite()
         || !style.outline.is_finite()
+        || ![style.shadow.opacity, style.shadow.offset_x, style.shadow.offset_y, style.shadow.blur].iter().all(|v| v.is_finite())
+        || style.speaker_colors.len() > 64
+        || style.speaker_colors.keys().any(|k| k.len() > MAX_STYLE_FONT_BYTES)
     {
         return None;
     }
+    style.shadow.opacity = style.shadow.opacity.clamp(0.0, 1.0);
+    style.shadow.offset_x = style.shadow.offset_x.clamp(-200.0, 200.0);
+    style.shadow.offset_y = style.shadow.offset_y.clamp(-200.0, 200.0);
+    style.shadow.blur = style.shadow.blur.clamp(0.0, 64.0);
     style.size = style.size.clamp(4.0, 400.0);
     style.margin = style.margin.clamp(0.0, 0.45);
     style.line_spacing = style.line_spacing.clamp(0.8, 4.0);
@@ -422,6 +431,8 @@ fn caption_json(s: &Session, c: &filmcraft_project::Caption) -> Value {
         "text": c.text,
         "speaker": c.speaker,
         "settings": c.settings,
+        "styleOverride": c.style_override,
+        "wordTimes": c.word_times.iter().map(|w| json!({"start": (c.start + w.start).0, "end": (c.start + w.end).0})).collect::<Vec<_>>(),
     })
 }
 
@@ -441,6 +452,15 @@ fn track_json(s: &Session, t: &CaptionTrack, index: usize) -> Value {
             "align": format!("{:?}", t.style.align).to_lowercase(), "anchor": format!("{:?}", t.style.anchor).to_lowercase(),
             "margin": t.style.margin, "lineSpacing": t.style.line_spacing, "outline": t.style.outline, "outlineColor": hex(t.style.outline_color),
             "fontStyle": t.style.font_style,
+            "shadow": {
+                "enabled": t.style.shadow.enabled, "color": hex(t.style.shadow.color), "opacity": t.style.shadow.opacity,
+                "offsetX": t.style.shadow.offset_x, "offsetY": t.style.shadow.offset_y, "blur": t.style.shadow.blur,
+            },
+            "wordHighlight": {
+                "enabled": t.style.word_highlight.enabled, "color": hex(t.style.word_highlight.color),
+                "box": t.style.word_highlight.box_enabled, "boxColor": hex(t.style.word_highlight.box_color),
+            },
+            "speakerColors": t.style.speaker_colors.iter().map(|(k, c)| (k.clone(), json!(hex(*c)))).collect::<serde_json::Map<_, _>>(),
         },
         "captions": t.captions.iter().map(|c| caption_json(s, c)).collect::<Vec<_>>(),
     })
@@ -472,6 +492,12 @@ fn delta_p(s: &Session, p: &Value) -> Option<Tick> {
 }
 
 pub fn commands() -> Vec<CommandSpec> {
+    let mut all = base_commands();
+    all.extend(cue::commands());
+    all
+}
+
+fn base_commands() -> Vec<CommandSpec> {
     vec![
         spec(
             "captions.newTrack",
@@ -548,7 +574,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Caption Track Style",
             &[],
             None,
-            r##"{"track":id|"C1","font":str?,"fontStyle":str="SemiBold" (Regular, Medium, Bold…)?,"size":f32?,"color":"#rrggbb[aa]"?,"background":bool?,"backgroundColor":"#rrggbbaa"?,"align":"left|center|right"?,"anchor":"top|middle|bottom"?,"margin":0..0.45 (fraction of frame height)?,"lineSpacing":f32?,"outline":f32?,"outlineColor":str?,"reset":bool?}"##,
+            r##"{"track":id|"C1","font":str?,"fontStyle":str="SemiBold" (Regular, Medium, Bold…)?,"size":f32?,"color":"#rrggbb[aa]"?,"background":bool?,"backgroundColor":"#rrggbbaa"?,"align":"left|center|right"?,"anchor":"top|middle|bottom"?,"margin":0..0.45 (fraction of frame height)?,"lineSpacing":f32?,"outline":f32?,"outlineColor":str?,"shadow":{"enabled":bool?,"color":str?,"opacity":0..1?,"offsetX":px?,"offsetY":px?,"blur":px?}?,"wordHighlight":{"enabled":bool?,"color":str?,"box":bool?,"boxColor":str?}?,"reset":bool?}"##,
             has_caption_track,
             |s, p| {
                 let tid = track_param(s, p).ok_or_else(|| {
@@ -598,6 +624,7 @@ pub fn commands() -> Vec<CommandSpec> {
                     if let Some(v) = f64_p(&p, "lineSpacing") {
                         y.line_spacing = (v as f32).clamp(0.8, 4.0);
                     }
+                    cue::apply_effects("captions.setStyle", y, &p)?;
                     match str_p(&p, "align") {
                         Some("left") => y.align = CaptionAlign::Left,
                         Some("right") => y.align = CaptionAlign::Right,

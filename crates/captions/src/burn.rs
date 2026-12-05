@@ -17,6 +17,7 @@ use filmcraft_text::{ParagraphStyle, TextStyle, layout, render};
 const MAX_OVERLAY_PIXELS: usize = 16 << 20;
 const MAX_CAPTION_SIZE_1080: f32 = 256.0;
 const MAX_OUTLINE_RADIUS: f32 = 64.0;
+const MAX_SHADOW_OFFSET: f32 = 200.0;
 
 /// A rendered caption: premultiplied linear-light RGBA f32 pixels at `(x, y)` in the frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -112,11 +113,155 @@ fn vtt_overrides(settings: &str) -> (Option<f32>, Option<CaptionAlign>) {
     (line, align)
 }
 
-/// Lay out and rasterise one caption for a `w`×`h` frame.
+/// Lay out and rasterise one caption for a `w`×`h` frame (no word highlight: there is no time).
 pub fn render_caption(c: &Caption, style: &CaptionStyle, w: usize, h: usize) -> Option<Overlay> {
+    render_caption_at(c, style, w, h, None)
+}
+
+/// Frame-space geometry of the overlay being drawn: size and the frame position of its corner.
+#[derive(Clone, Copy)]
+struct Region {
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+}
+
+/// Add the (anti-aliased) rectangle `x0..x1` × `y0..y1`, in frame coordinates, to `mask`.
+fn fill_rect(mask: &mut [f32], r: Region, (x0, y0, x1, y1): (f32, f32, f32, f32)) {
+    for y in (y0.floor() as i32).max(r.y)..(y1.ceil() as i32).min(r.y + r.h as i32) {
+        let fy = ((y as f32 + 1.0).min(y1) - (y as f32).max(y0)).clamp(0.0, 1.0);
+        for x in (x0.floor() as i32).max(r.x)..(x1.ceil() as i32).min(r.x + r.w as i32) {
+            let fx = ((x as f32 + 1.0).min(x1) - (x as f32).max(x0)).clamp(0.0, 1.0);
+            let j = (y - r.y) as usize * r.w + (x - r.x) as usize;
+            mask[j] = (mask[j] + fx * fy).min(1.0);
+        }
+    }
+}
+
+/// Draw `text` into `mask` at `x`, `baseline` (frame coordinates).
+fn draw_text(mask: &mut Vec<f32>, r: Region, text: &str, ts: &TextStyle, (x, baseline): (f32, f32)) {
+    let l = layout(text, ts, &ParagraphStyle::default());
+    let mut m = filmcraft_text::Mask { w: r.w, h: r.h, a: std::mem::take(mask) };
+    render::draw(&l, &render::at(x, baseline), &mut m, (r.x, r.y));
+    *mask = m.a;
+}
+
+/// One line drawn word by word for word highlight: the active word goes to `hl`, the others to
+/// `cover`. Returns the active word's horizontal extent when it is on this line.
+struct WordLine<'a> {
+    text: &'a str,
+    ts: &'a TextStyle,
+    x: f32,
+    baseline: f32,
+    /// Index of the line's first word among the caption's words.
+    first: usize,
+    active: Option<usize>,
+}
+
+fn draw_words(l: &WordLine, r: Region, cover: &mut Vec<f32>, hl: &mut Vec<f32>) -> Option<(f32, f32)> {
+    let mut hit = None;
+    let mut prefix = String::new();
+    for (k, word) in l.text.split(' ').filter(|w| !w.is_empty()).enumerate() {
+        if !prefix.is_empty() {
+            prefix.push(' ');
+        }
+        prefix.push_str(word);
+        let ww = filmcraft_text::measure(word, l.ts);
+        let x = l.x + filmcraft_text::measure(&prefix, l.ts) - ww;
+        if l.active == Some(l.first + k) {
+            draw_text(hl, r, word, l.ts, (x, l.baseline));
+            hit = Some((x, x + ww));
+        } else {
+            draw_text(cover, r, word, l.ts, (x, l.baseline));
+        }
+    }
+    hit
+}
+
+/// Resolved drop shadow in frame pixels: `(dx, dy, blur radius)`; None when it is off.
+fn shadow_geometry(style: &CaptionStyle, scale: f32) -> Option<(f32, f32, f32)> {
+    let sh = &style.shadow;
+    if !sh.enabled || sh.color[3] == 0 || sh.opacity.is_nan() || sh.opacity <= 0.0 {
+        return None;
+    }
+    let px = |v: f32, lim: f32| if v.is_finite() { (v * scale).clamp(-lim, lim) } else { 0.0 };
+    Some((px(sh.offset_x, MAX_SHADOW_OFFSET).round(), px(sh.offset_y, MAX_SHADOW_OFFSET).round(), px(sh.blur, MAX_OUTLINE_RADIUS).max(0.0)))
+}
+
+/// Kernel radius of the shadow blur for blur radius `r` (sigma is `r / 2`).
+fn blur_reach(r: f32) -> i32 {
+    (r * 1.5).ceil() as i32
+}
+
+/// The silhouette `m` moved by `(dx, dy)` and blurred with a Gaussian of sigma `r / 2`.
+fn shadow_mask(m: &[f32], w: usize, h: usize, (dx, dy, r): (f32, f32, f32)) -> Vec<f32> {
+    let (dx, dy) = (dx as i32, dy as i32);
+    let mut out = vec![0.0f32; w * h];
+    for y in 0..h as i32 {
+        let sy = y - dy;
+        if sy < 0 || sy >= h as i32 {
+            continue;
+        }
+        for x in 0..w as i32 {
+            let sx = x - dx;
+            if sx >= 0 && sx < w as i32 {
+                out[y as usize * w + x as usize] = m[sy as usize * w + sx as usize];
+            }
+        }
+    }
+    let reach = blur_reach(r);
+    if reach == 0 {
+        return out;
+    }
+    let sigma = (r / 2.0).max(0.01);
+    let mut k: Vec<f32> = (-reach..=reach).map(|i| (-((i * i) as f32) / (2.0 * sigma * sigma)).exp()).collect();
+    let sum: f32 = k.iter().sum();
+    k.iter_mut().for_each(|v| *v /= sum);
+    let mut tmp = vec![0.0f32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = 0.0;
+            for (i, kv) in k.iter().enumerate() {
+                let sx = x as i32 + i as i32 - reach;
+                if sx >= 0 && sx < w as i32 {
+                    acc += kv * out[y * w + sx as usize];
+                }
+            }
+            tmp[y * w + x] = acc;
+        }
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = 0.0;
+            for (i, kv) in k.iter().enumerate() {
+                let sy = y as i32 + i as i32 - reach;
+                if sy >= 0 && sy < h as i32 {
+                    acc += kv * tmp[sy as usize * w + x];
+                }
+            }
+            out[y * w + x] = acc;
+        }
+    }
+    out
+}
+
+/// Coverage layers of one caption, each `ow * oh`.
+struct Layers {
+    bg: Vec<f32>,
+    word_box: Vec<f32>,
+    cover: Vec<f32>,
+    hl: Vec<f32>,
+}
+
+/// Lay out and rasterise one caption for a `w`×`h` frame at timeline time `at`. The cue's style
+/// override and speaker colour are layered over `track_style`; with word highlight on, the word
+/// being spoken at `at` is drawn in the highlight colour (the other words keep the text colour).
+pub fn render_caption_at(c: &Caption, track_style: &CaptionStyle, w: usize, h: usize, at: Option<Tick>) -> Option<Overlay> {
     if w == 0 || h == 0 {
         return None;
     }
+    let style = &c.effective_style(track_style);
     let scale = h as f32 / 1080.0;
     let px = (style.size.clamp(4.0, MAX_CAPTION_SIZE_1080) * scale).clamp(4.0, h as f32);
     let max_w = w as f32 * 0.9;
@@ -157,7 +302,10 @@ pub fn render_caption(c: &Caption, style: &CaptionStyle, w: usize, h: usize) -> 
         })
         .collect();
     let outline = (style.outline * scale).clamp(0.0, MAX_OUTLINE_RADIUS);
-    let grow = outline.ceil() + 1.0;
+    // Mod: the drop shadow widens the overlay by its offset plus its blur reach (0 when off)
+    let shadow = shadow_geometry(style, scale);
+    let shadow_ext = shadow.map_or(0.0, |(dx, dy, r)| dx.abs().max(dy.abs()) + blur_reach(r) as f32);
+    let grow = outline.ceil() + 1.0 + shadow_ext;
     let bx0 = xs.iter().zip(&widths).map(|(x, _)| x - pad_x - grow).fold(f32::MAX, f32::min).floor();
     let bx1 = xs.iter().zip(&widths).map(|(x, lw)| x + lw + pad_x + grow).fold(f32::MIN, f32::max).ceil();
     let by0 = (top - grow).floor();
@@ -169,35 +317,65 @@ pub fn render_caption(c: &Caption, style: &CaptionStyle, w: usize, h: usize) -> 
     if right <= left || bottom <= top {
         return None;
     }
-    let (ox, oy) = (left as i32, top as i32);
-    let (ow, oh) = ((right - left) as usize, (bottom - top) as usize);
+    let region = Region { w: (right - left) as usize, h: (bottom - top) as usize, x: left as i32, y: top as i32 };
+    let (ow, oh) = (region.w, region.h);
     if ow.checked_mul(oh).is_none_or(|pixels| pixels > MAX_OVERLAY_PIXELS) {
         return None;
     }
-    let mut cover = vec![0.0f32; ow * oh];
-    let mut bg = vec![0.0f32; ow * oh];
+    let mut layers = Layers { bg: vec![0.0; ow * oh], word_box: Vec::new(), cover: vec![0.0; ow * oh], hl: Vec::new() };
+    let highlight = &style.word_highlight;
+    if highlight.enabled {
+        layers.hl = vec![0.0; ow * oh];
+        if highlight.box_enabled {
+            layers.word_box = vec![0.0; ow * oh];
+        }
+    }
+    let active = if highlight.enabled { at.and_then(|t| c.active_word(t)) } else { None };
+    let mut first_word = 0;
     for (i, line) in lines.iter().enumerate() {
         let lt = top + lh * i as f32;
         if style.background && style.background_color[3] > 0 {
-            let (x0, x1) = (xs[i] - pad_x, xs[i] + widths[i] + pad_x);
-            let (y0, y1) = (lt, lt + lh);
-            for y in (y0.floor() as i32).max(oy)..(y1.ceil() as i32).min(oy + oh as i32) {
-                let fy = ((y as f32 + 1.0).min(y1) - (y as f32).max(y0)).clamp(0.0, 1.0);
-                for x in (x0.floor() as i32).max(ox)..(x1.ceil() as i32).min(ox + ow as i32) {
-                    let fx = ((x as f32 + 1.0).min(x1) - (x as f32).max(x0)).clamp(0.0, 1.0);
-                    let j = (y - oy) as usize * ow + (x - ox) as usize;
-                    bg[j] = (bg[j] + fx * fy).min(1.0);
-                }
-            }
+            fill_rect(&mut layers.bg, region, (xs[i] - pad_x, lt, xs[i] + widths[i] + pad_x, lt + lh));
         }
-        let baseline = lt + (lh - (asc + desc)) / 2.0 + asc;
-        let l = layout(line, &ts, &ParagraphStyle::default());
-        let mut m = filmcraft_text::Mask { w: ow, h: oh, a: std::mem::take(&mut cover) };
-        render::draw(&l, &render::at(xs[i], baseline.round()), &mut m, (ox, oy));
-        cover = m.a;
+        let baseline = (lt + (lh - (asc + desc)) / 2.0 + asc).round();
+        if highlight.enabled {
+            let wl = WordLine { text: line, ts: &ts, x: xs[i], baseline, first: first_word, active };
+            if let Some((x0, x1)) = draw_words(&wl, region, &mut layers.cover, &mut layers.hl)
+                && !layers.word_box.is_empty()
+            {
+                let pad = (px * 0.12).round();
+                fill_rect(&mut layers.word_box, region, (x0 - pad, lt, x1 + pad, lt + lh));
+            }
+            first_word += line.split(' ').filter(|w| !w.is_empty()).count();
+        } else {
+            draw_text(&mut layers.cover, region, line, &ts, (xs[i], baseline));
+        }
     }
-    let stroke = if outline > 0.0 { dilate(&cover, ow, oh, outline) } else { Vec::new() };
+    Some(compose(&layers, style, region, outline, shadow))
+}
+
+/// Composite the coverage layers into the premultiplied linear-light overlay.
+fn compose(layers: &Layers, style: &CaptionStyle, r: Region, outline: f32, shadow: Option<(f32, f32, f32)>) -> Overlay {
+    let (ow, oh) = (r.w, r.h);
+    let Layers { bg, word_box, cover, hl } = layers;
+    // everything drawn as text: the stroke and the shadow follow its union
+    let text_union: Vec<f32>;
+    let text: &[f32] = if hl.is_empty() {
+        cover
+    } else {
+        text_union = cover.iter().zip(hl).map(|(a, b)| a.max(*b)).collect();
+        &text_union
+    };
+    let stroke = if outline > 0.0 { dilate(text, ow, oh, outline) } else { Vec::new() };
+    let shade = shadow.map(|g| {
+        let silhouette: Vec<f32> = if stroke.is_empty() { text.to_vec() } else { stroke.iter().zip(text).map(|(a, b)| a.max(*b)).collect() };
+        shadow_mask(&silhouette, ow, oh, g)
+    });
+    let sh = &style.shadow;
+    let sc = lin(sh.color);
+    let sop = sh.opacity.clamp(0.0, 1.0);
     let (tc, bc, oc) = (lin(style.color), lin(style.background_color), lin(style.outline_color));
+    let (hc, hb) = (lin(style.word_highlight.color), lin(style.word_highlight.box_color));
     let mut out = vec![0.0f32; ow * oh * 4];
     for j in 0..ow * oh {
         let mut p = [0.0f32; 4];
@@ -209,13 +387,22 @@ pub fn render_caption(c: &Caption, style: &CaptionStyle, w: usize, h: usize) -> 
             }
         };
         over(&mut p, bc, bg[j]);
+        if let Some(b) = word_box.get(j) {
+            over(&mut p, hb, *b);
+        }
+        if let Some(s) = &shade {
+            over(&mut p, sc, s[j] * sop);
+        }
         if !stroke.is_empty() {
             over(&mut p, oc, stroke[j]);
         }
         over(&mut p, tc, cover[j]);
+        if let Some(a) = hl.get(j) {
+            over(&mut p, hc, *a);
+        }
         out[j * 4..j * 4 + 4].copy_from_slice(&p);
     }
-    Some(Overlay { x: ox, y: oy, w: ow, h: oh, px: out })
+    Overlay { x: r.x, y: r.y, w: ow, h: oh, px: out }
 }
 
 /// Upper bound on outline work for one caption: covered source pixels times disc offsets.
@@ -276,7 +463,7 @@ pub fn track_overlay(track: &CaptionTrack, t: Tick, w: usize, h: usize) -> Optio
         return None;
     }
     let c = track.caption_at(t)?;
-    render_caption(c, &track.style, w, h)
+    render_caption_at(c, &track.style, w, h, Some(t))
 }
 
 /// Overlays of every visible caption track of a sequence at `t`, bottom track first.
@@ -290,7 +477,7 @@ mod tests {
     use filmcraft_project::{CaptionFormat, ClipId, TrackId};
 
     fn cap(text: &str) -> Caption {
-        Caption { id: ClipId(1), start: Tick(0), duration: Tick(100), text: text.into(), speaker: None, cue_id: None, settings: String::new() }
+        Caption { id: ClipId(1), start: Tick(0), duration: Tick(100), text: text.into(), speaker: None, cue_id: None, settings: String::new(), style_override: None, word_times: Vec::new() }
     }
 
     #[test]
@@ -615,6 +802,127 @@ mod tests {
         // a style the family lacks falls back to the nearest weight, like graphic text
         let missing = CaptionStyle { font_style: "No Such Style".into(), ..Default::default() };
         assert!(render_caption(&cap("Hello world"), &missing, 1920, 1080).is_some());
+    }
+
+    fn track_with(cues: Vec<Caption>, style: CaptionStyle) -> CaptionTrack {
+        let mut t = CaptionTrack::new(TrackId(1), "S".into(), CaptionFormat::Subtitle);
+        t.style = style;
+        t.captions = cues;
+        t
+    }
+
+    fn cue_at(id: u64, start_s: i64, text: &str) -> Caption {
+        let sec = filmcraft_time::TICKS_PER_SECOND;
+        Caption { id: ClipId(id), start: Tick(start_s * sec), duration: Tick(3 * sec), ..cap(text) }
+    }
+
+    fn plain_style() -> CaptionStyle {
+        CaptionStyle { background: false, ..Default::default() }
+    }
+
+    fn count(o: &Overlay, f: impl Fn(&[f32]) -> bool) -> usize {
+        o.px.chunks(4).filter(|p| f(p)).count()
+    }
+
+    fn is_red(p: &[f32]) -> bool {
+        p[3] > 0.95 && p[0] > 0.5 && p[1] < 0.1 && p[2] < 0.1
+    }
+
+    fn is_white(p: &[f32]) -> bool {
+        p[3] > 0.95 && p[0] > 0.9 && p[1] > 0.9 && p[2] > 0.9
+    }
+
+    #[test]
+    fn a_cue_override_colours_only_its_cue() {
+        let sec = filmcraft_time::TICKS_PER_SECOND;
+        let mut red = cue_at(1, 0, "Override cue");
+        red.style_override = Some(filmcraft_project::CaptionOverride { color: Some([255, 0, 0, 255]), ..Default::default() });
+        let t = track_with(vec![red, cue_at(2, 4, "Track cue")], plain_style());
+        let a = track_overlay(&t, Tick(sec), 1280, 720).unwrap();
+        let b = track_overlay(&t, Tick(5 * sec), 1280, 720).unwrap();
+        assert!(count(&a, is_red) > 200 && count(&a, is_white) == 0);
+        assert!(count(&b, is_white) > 200 && count(&b, is_red) == 0);
+    }
+
+    #[test]
+    fn a_speaker_colour_applies_to_that_speakers_cues_only() {
+        let sec = filmcraft_time::TICKS_PER_SECOND;
+        let mut ann = cue_at(1, 0, "Ann talking");
+        ann.speaker = Some("Ann".into());
+        let mut bob = cue_at(2, 4, "Bob talking");
+        bob.speaker = Some("Bob".into());
+        let mut st = plain_style();
+        st.speaker_colors.insert("Ann".into(), [255, 0, 0, 255]);
+        let t = track_with(vec![ann, bob], st);
+        assert!(count(&track_overlay(&t, Tick(sec), 1280, 720).unwrap(), is_red) > 200);
+        let bob = track_overlay(&t, Tick(5 * sec), 1280, 720).unwrap();
+        assert!(count(&bob, is_white) > 200 && count(&bob, is_red) == 0);
+    }
+
+    /// Visibly dark pixels that are not text: only a shadow (or a box) makes them.
+    fn dark_pixels(o: &Overlay) -> usize {
+        count(o, |p| p[3] > 0.3 && p[0] < 0.05)
+    }
+
+    #[test]
+    fn a_drop_shadow_darkens_pixels_beside_the_glyphs_only_when_on() {
+        let off = render_caption(&cap("Shadow"), &plain_style(), 1920, 1080).unwrap();
+        assert_eq!(dark_pixels(&off), 0);
+        let mut st = plain_style();
+        st.shadow.enabled = true;
+        st.shadow.blur = 0.0;
+        st.shadow.offset_x = 8.0;
+        st.shadow.offset_y = 8.0;
+        let on = render_caption(&cap("Shadow"), &st, 1920, 1080).unwrap();
+        assert!(dark_pixels(&on) > 100, "{}", dark_pixels(&on));
+        // the text itself is still drawn on top
+        assert!(count(&on, is_white) > 200);
+        // a soft shadow reaches further than the hard one
+        st.shadow.blur = 8.0;
+        let soft = render_caption(&cap("Shadow"), &st, 1920, 1080).unwrap();
+        assert!(soft.w > on.w && soft.h > on.h);
+    }
+
+    fn red_centre(o: &Overlay) -> Option<f32> {
+        let (mut sum, mut n) = (0.0, 0);
+        for (i, p) in o.px.chunks(4).enumerate() {
+            if is_red(p) {
+                sum += (i % o.w) as f32 + o.x as f32;
+                n += 1;
+            }
+        }
+        (n > 0).then(|| sum / n as f32)
+    }
+
+    #[test]
+    fn word_highlight_colours_the_word_being_spoken() {
+        let sec = filmcraft_time::TICKS_PER_SECOND;
+        let mut st = plain_style();
+        st.word_highlight.enabled = true;
+        st.word_highlight.color = [255, 0, 0, 255];
+        let mut c = cue_at(1, 0, "alpha bravo charlie");
+        let span = |a: i64, b: i64| filmcraft_project::WordSpan { start: Tick(a * sec / 2), end: Tick(b * sec / 2) };
+        c.word_times = vec![span(0, 2), span(2, 4), span(4, 6)];
+        let t = track_with(vec![c.clone()], st.clone());
+        let at = |s: f64| track_overlay(&t, Tick((s * sec as f64) as i64), 1280, 720).unwrap();
+        let (first, second, third) = (at(0.5), at(1.5), at(2.5));
+        let (x1, x2, x3) = (red_centre(&first).unwrap(), red_centre(&second).unwrap(), red_centre(&third).unwrap());
+        assert!(x1 < x2 && x2 < x3, "{x1} {x2} {x3}");
+        // the other words keep the text colour
+        for o in [&first, &second, &third] {
+            assert!(count(o, is_white) > 200);
+        }
+        // off: nothing red
+        let mut off = st.clone();
+        off.word_highlight.enabled = false;
+        let t_off = track_with(vec![c.clone()], off);
+        assert!(red_centre(&track_overlay(&t_off, Tick(sec), 1280, 720).unwrap()).is_none());
+        // without word times the words are spread over the cue: the highlight still moves along
+        c.word_times.clear();
+        let t = track_with(vec![c], st);
+        let early = red_centre(&track_overlay(&t, Tick(sec / 10), 1280, 720).unwrap()).unwrap();
+        let late = red_centre(&track_overlay(&t, Tick(29 * sec / 10), 1280, 720).unwrap()).unwrap();
+        assert!(early < late, "{early} {late}");
     }
 
     #[test]

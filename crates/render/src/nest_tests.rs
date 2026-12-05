@@ -218,7 +218,7 @@ fn captions_inside_a_nest_are_part_of_its_picture() {
         text: "NESTED".into(),
         speaker: None,
         cue_id: None,
-        settings: String::new(),
+        settings: String::new(), style_override: None, word_times: Vec::new(),
     });
     r.p.sequence_mut(inner).unwrap().caption_tracks.push(track);
     let outer = r.seq("outer", 640, 360, FrameRate::FPS_24);
@@ -253,7 +253,7 @@ fn captions_inside_a_nest_are_part_of_its_picture() {
         text: "OUTER".into(),
         speaker: None,
         cue_id: None,
-        settings: String::new(),
+        settings: String::new(), style_override: None, word_times: Vec::new(),
     });
     r.p.sequence_mut(outer).unwrap().caption_tracks.push(outer_track);
     assert!(worst(&r.frame(outer, t), &with) < 0.01, "outer captions are only drawn when asked for");
@@ -398,7 +398,7 @@ fn a_transformed_nest_keeps_captions_at_its_held_source_time() {
         text: "HELD".into(),
         speaker: None,
         cue_id: None,
-        settings: String::new(),
+        settings: String::new(), style_override: None, word_times: Vec::new(),
     });
     r.p.sequence_mut(inner).unwrap().caption_tracks.push(captions);
     let clip = r.clip(outer, nest);

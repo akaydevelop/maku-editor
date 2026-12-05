@@ -8,6 +8,8 @@
 //! Caption text is kept as written (lines separated by `\n`, inline `<i>`/`<b>`/`<u>` tags and
 //! WebVTT cue settings preserved) so files round-trip; renderers strip markup for display.
 
+use std::collections::BTreeMap;
+
 use filmcraft_time::{Tick, TimeRange};
 use serde::{Deserialize, Serialize};
 
@@ -96,6 +98,115 @@ pub struct CaptionStyle {
     /// Font style within the family (`Regular`, `Medium`, `SemiBold`, `Bold Italic`…), resolved
     /// like graphic text: the nearest weight when the family has no face of that name.
     pub font_style: String,
+    /// Drop shadow behind the text (Mod: off by default, so existing projects look the same).
+    pub shadow: CaptionShadow,
+    /// Word highlight: the word being spoken is drawn in its own colour (Mod: off by default).
+    pub word_highlight: WordHighlight,
+    /// Text colour per speaker name (matched against [`Caption::speaker`]), so one track can show
+    /// each speaker in their own colour. A cue's own override still wins.
+    pub speaker_colors: BTreeMap<String, [u8; 4]>,
+}
+
+/// Drop shadow of caption text. Sizes are pixels in a 1080-line frame (scaled with the frame).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CaptionShadow {
+    pub enabled: bool,
+    /// Shadow colour (its alpha multiplies `opacity`).
+    pub color: [u8; 4],
+    /// 0..=1.
+    pub opacity: f32,
+    pub offset_x: f32,
+    pub offset_y: f32,
+    /// Softness: Gaussian blur radius (0 = hard edge).
+    pub blur: f32,
+}
+
+impl Default for CaptionShadow {
+    fn default() -> Self {
+        Self { enabled: false, color: [0, 0, 0, 255], opacity: 0.7, offset_x: 3.0, offset_y: 3.0, blur: 4.0 }
+    }
+}
+
+/// Word-by-word highlight of caption text ("word highlight").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WordHighlight {
+    pub enabled: bool,
+    /// Colour of the word being spoken.
+    pub color: [u8; 4],
+    /// Draw a box behind the word being spoken.
+    pub box_enabled: bool,
+    pub box_color: [u8; 4],
+}
+
+impl Default for WordHighlight {
+    fn default() -> Self {
+        Self { enabled: false, color: [255, 214, 10, 255], box_enabled: false, box_color: [0, 0, 0, 200] }
+    }
+}
+
+/// A cue's own style, layered over its track style. Unset fields use the track (or speaker) style.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CaptionOverride {
+    /// Text colour.
+    pub color: Option<[u8; 4]>,
+    /// Background box colour.
+    pub background_color: Option<[u8; 4]>,
+    pub background: Option<bool>,
+    pub font: Option<String>,
+    /// Font style / weight within the family (`Bold`, `Regular`…).
+    pub font_style: Option<String>,
+    /// Multiplies the track font size.
+    pub size_scale: Option<f32>,
+    pub anchor: Option<CaptionAnchor>,
+    pub margin: Option<f32>,
+    pub align: Option<CaptionAlign>,
+}
+
+impl CaptionOverride {
+    /// True when no field is set.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+    /// Layer the set fields over `style`.
+    pub fn apply(&self, style: &mut CaptionStyle) {
+        if let Some(v) = self.color {
+            style.color = v;
+        }
+        if let Some(v) = self.background_color {
+            style.background_color = v;
+        }
+        if let Some(v) = self.background {
+            style.background = v;
+        }
+        if let Some(v) = &self.font {
+            style.font = v.clone();
+        }
+        if let Some(v) = &self.font_style {
+            style.font_style = v.clone();
+        }
+        if let Some(v) = self.size_scale.filter(|v| v.is_finite() && *v > 0.0) {
+            style.size *= v;
+        }
+        if let Some(v) = self.anchor {
+            style.anchor = v;
+        }
+        if let Some(v) = self.margin.filter(|v| v.is_finite()) {
+            style.margin = v;
+        }
+        if let Some(v) = self.align {
+            style.align = v;
+        }
+    }
+}
+
+/// Time span of one spoken word of a cue, relative to the cue's start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WordSpan {
+    pub start: Tick,
+    pub end: Tick,
 }
 
 impl Default for CaptionStyle {
@@ -113,6 +224,9 @@ impl Default for CaptionStyle {
             outline: 0.0,
             outline_color: [0, 0, 0, 255],
             font_style: "SemiBold".into(),
+            shadow: CaptionShadow::default(),
+            word_highlight: WordHighlight::default(),
+            speaker_colors: BTreeMap::new(),
         }
     }
 }
@@ -135,9 +249,58 @@ pub struct Caption {
     /// WebVTT cue settings (`line:90% align:start`…), kept verbatim.
     #[serde(default)]
     pub settings: String,
+    /// Style layered over the track style for this cue only.
+    #[serde(default)]
+    pub style_override: Option<CaptionOverride>,
+    /// Word timings (relative to the cue start), one span per whitespace-separated word of the
+    /// plain text. Empty, or a different count than the words: the words are spread over the cue
+    /// by character count.
+    #[serde(default)]
+    pub word_times: Vec<WordSpan>,
 }
 
 impl Caption {
+    /// The track style with this cue's speaker colour and style override layered on.
+    pub fn effective_style(&self, track: &CaptionStyle) -> CaptionStyle {
+        let mut st = track.clone();
+        if let Some(c) = self.speaker.as_deref().and_then(|s| track.speaker_colors.get(s.trim())) {
+            st.color = *c;
+        }
+        if let Some(o) = &self.style_override {
+            o.apply(&mut st);
+        }
+        st
+    }
+    /// Whitespace-separated words of the plain text, in drawing order.
+    pub fn words(&self) -> Vec<String> {
+        self.plain_lines().iter().flat_map(|l| l.trim().split(' ').filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>()).collect()
+    }
+    /// The index of the word being spoken at `t` (sequence ticks), if any. Uses [`Self::word_times`]
+    /// when there is one span per word; otherwise spreads the words over the cue by character count.
+    pub fn active_word(&self, t: Tick) -> Option<usize> {
+        let words = self.words();
+        if words.is_empty() || t < self.start || t >= self.end() {
+            return None;
+        }
+        let rel = t - self.start;
+        if self.word_times.len() == words.len() {
+            return self.word_times.iter().position(|w| w.start <= rel && rel < w.end);
+        }
+        let total: usize = words.iter().map(|w| w.chars().count()).sum::<usize>().max(1);
+        let pos = (rel.0 as i128 * total as i128 / self.duration.0.max(1) as i128) as usize;
+        let mut acc = 0;
+        words.iter().position(|w| {
+            acc += w.chars().count();
+            pos < acc
+        })
+    }
+    /// Shift stored word times by `delta` (the cue start moved by `-delta`).
+    pub fn rebase_word_times(&mut self, delta: Tick) {
+        for w in &mut self.word_times {
+            w.start = (w.start + delta).max(Tick::ZERO);
+            w.end = (w.end + delta).max(Tick::ZERO);
+        }
+    }
     pub fn end(&self) -> Tick {
         self.start + self.duration
     }
@@ -343,7 +506,7 @@ mod tests {
                 text: format!("c{i}"),
                 speaker: None,
                 cue_id: None,
-                settings: String::new(),
+                settings: String::new(), style_override: None, word_times: Vec::new(),
             });
         }
         assert_eq!(t.caption_at(Tick(120)).unwrap().text, "c1");
@@ -364,7 +527,7 @@ mod tests {
                 text: String::new(),
                 speaker: None,
                 cue_id: None,
-                settings: String::new(),
+                settings: String::new(), style_override: None, word_times: Vec::new(),
             });
         }
         let result = std::panic::catch_unwind(|| track.check());

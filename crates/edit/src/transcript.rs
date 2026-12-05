@@ -357,6 +357,8 @@ pub struct CaptionBlock {
     pub speaker: Option<String>,
     /// The word index range it shows.
     pub words: std::ops::Range<usize>,
+    /// Spoken time of each word (sequence ticks, as in the transcript), for word highlight.
+    pub word_times: Vec<(Tick, Tick)>,
 }
 
 /// Lay words out as caption blocks: words fill lines of at most `max_chars` (a longer single word
@@ -420,12 +422,13 @@ pub fn caption_blocks(words: &[SeqWord], rules: &CaptionRules, rate: FrameRate) 
                 text_lines.push(w.text.clone());
             }
         }
+        let word_times: Vec<(Tick, Tick)> = words[g.clone()].iter().map(|w| (w.start, w.end)).collect();
         let start = rate.snap(words[g.start].start);
         let mut end = rate.snap(words[g.end - 1].end);
         if end < words[g.end - 1].end {
             end += fd;
         }
-        out.push(CaptionBlock { start, end: end.max(start + fd), text: text_lines.join("\n"), speaker: words[g.start].speaker.clone(), words: g });
+        out.push(CaptionBlock { start, end: end.max(start + fd), text: text_lines.join("\n"), speaker: words[g.start].speaker.clone(), words: g, word_times });
     }
     // no overlaps, minimum duration (into the silence after a block, never over the next one)
     for i in 0..out.len() {
@@ -465,6 +468,12 @@ pub fn blocks_to_captions(blocks: &[CaptionBlock], ctx: &mut EditCtx) -> Vec<Cap
             speaker: b.speaker.clone(),
             cue_id: None,
             settings: String::new(),
+            style_override: None,
+            word_times: b
+                .word_times
+                .iter()
+                .map(|&(s, e)| filmcraft_project::WordSpan { start: (s - b.start).max(Tick::ZERO), end: (e - b.start).max(Tick::ZERO) })
+                .collect(),
         })
         .collect()
 }
