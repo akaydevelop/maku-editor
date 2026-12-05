@@ -46,6 +46,25 @@ fn h264(size: Option<(u32, u32)>, kbps: u32, max_kbps: u32) -> ExportSettings {
     }
 }
 
+/// Name of the built-in review-copy preset.
+pub const REVIEW_PROXY: &str = "Review proxy (540p)";
+
+/// Short names that find a built-in preset (compared like preset names, [`preset_key`]).
+const ALIASES: &[(&str, &str)] = &[("review", REVIEW_PROXY), ("reviewproxy", REVIEW_PROXY), ("proxy540", REVIEW_PROXY)];
+
+/// Mod: a small review copy to send for feedback or to watch while editing: H.264 at 540 lines
+/// (the width follows the sequence), 30 fps, about 2 Mbps, AAC 128 kbps stereo, the index at the
+/// front of the file so it streams.
+fn review_proxy() -> ExportSettings {
+    ExportSettings {
+        frame_height: Some(540),
+        frame_rate: Some(FrameRate::new(30, 1)),
+        faststart: Some(true),
+        audio: AudioSettings { codec: AudioCodec::Aac, sample_rate: Some(48_000), channels: 2, bitrate_kbps: 128, bits: 16, ..Default::default() },
+        ..h264(None, 2_000, 2_500)
+    }
+}
+
 /// Integrated loudness of the short-form presets: the level the video platforms play speech and
 /// music at, so they neither turn the export down nor squash it.
 pub const SHORT_FORM_LUFS: f64 = -14.0;
@@ -128,6 +147,12 @@ pub fn builtin_presets() -> Vec<ExportPreset> {
         p("Match Source – Adaptive Medium Bitrate", ms, "H.264 at the sequence's frame size and rate; 0.1 bits per pixel", adaptive(0.1)),
         p("Match Source – Adaptive Low Bitrate", ms, "H.264 at the sequence's frame size and rate; 0.05 bits per pixel", adaptive(0.05)),
         p("High Quality 1080p HD", web, "H.264 1920×1080, VBR 1 pass, 20 Mbps target, AAC 320 kbps", h264(Some((1920, 1080)), 20_000, 24_000)),
+        p(
+            REVIEW_PROXY,
+            web,
+            "H.264 at 540 lines, 30 fps, VBR 1 pass, about 2 Mbps, AAC 128 kbps stereo, index at the front for streaming; a small copy for review (short name: review)",
+            review_proxy(),
+        ),
         p("High Quality 2160p 4K", web, "H.264 3840×2160, VBR 1 pass, 60 Mbps target, AAC 320 kbps", h264(Some((3840, 2160)), 60_000, 72_000)),
         p("YouTube 1080p Full HD", web, "H.264 1920×1080 for video sharing sites, VBR 1 pass, 16 Mbps", h264(Some((1920, 1080)), 16_000, 20_000)),
         p("YouTube 2160p 4K Ultra HD", web, "H.264 3840×2160 for video sharing sites, VBR 1 pass, 45 Mbps", h264(Some((3840, 2160)), 45_000, 54_000)),
@@ -252,6 +277,9 @@ pub fn builtin_presets() -> Vec<ExportPreset> {
 
 /// A built-in preset by name ([`preset_key`] comparison).
 pub fn find_builtin(name: &str) -> Option<ExportPreset> {
-    let k = preset_key(name);
+    let mut k = preset_key(name);
+    if let Some((_, target)) = ALIASES.iter().find(|(alias, _)| *alias == k) {
+        k = preset_key(target);
+    }
     builtin_presets().into_iter().find(|p| preset_key(&p.name) == k)
 }

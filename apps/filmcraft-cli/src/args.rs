@@ -23,6 +23,12 @@ const VALUED: &[&str] = &[
     "--data-dir",
     "--settings",
     "--gpu-rendering",
+    "--sequence",
+    "--fps",
+    "--bitrate",
+    "--crf",
+    "--height",
+    "--progress",
 ];
 
 #[derive(Debug, Default)]

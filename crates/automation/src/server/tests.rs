@@ -15,7 +15,7 @@ async fn headless_commands_and_render() {
     let m = FilmcraftMcp::headless(s);
     let v = m.run("sequence.addEditAllTracks", json!({"seconds": 2.0})).await.unwrap();
     assert!(v["cuts"].as_u64().unwrap() >= 2);
-    let r = m.render_frame(Parameters(RenderParams { seconds: Some(1.0), max_side: Some(320) })).await.unwrap();
+    let r = m.render_frame(Parameters(RenderParams { seconds: Some(1.0), max_side: Some(320), ..Default::default() })).await.unwrap();
     assert_ne!(r.is_error, Some(true));
 }
 
@@ -29,11 +29,11 @@ async fn rendering_at_a_time_does_not_move_the_playhead() {
     m.run("playhead.set", json!({"seconds": 1.0})).await.unwrap();
     let before = m.run("sequence.inspect", json!({})).await.unwrap();
     let png = |r: CallToolResult| serde_json::to_string(&r.content).unwrap();
-    let at_playhead = png(m.render_frame(Parameters(RenderParams { seconds: None, max_side: Some(64) })).await.unwrap());
+    let at_playhead = png(m.render_frame(Parameters(RenderParams { seconds: None, max_side: Some(64), ..Default::default() })).await.unwrap());
     for seconds in [5.0, 8.0] {
-        let r = m.render_frame(Parameters(RenderParams { seconds: Some(seconds), max_side: Some(64) })).await.unwrap();
+        let r = m.render_frame(Parameters(RenderParams { seconds: Some(seconds), max_side: Some(64), ..Default::default() })).await.unwrap();
         assert_ne!(png(r), at_playhead, "renders the frame at {seconds} s");
-        m.render_preview(Parameters(RenderParams { seconds: Some(seconds), max_side: Some(64) })).await.unwrap();
+        m.render_preview(Parameters(RenderParams { seconds: Some(seconds), max_side: Some(64), ..Default::default() })).await.unwrap();
     }
     let after = m.run("sequence.inspect", json!({})).await.unwrap();
     assert_eq!(after["playhead"], before["playhead"]);
@@ -329,7 +329,7 @@ async fn a_poisoned_session_lock_keeps_serving() {
     .join();
     let v = m.run("sequence.inspect", json!({})).await.unwrap();
     assert!(v.is_object(), "{v}");
-    let r = m.render_frame(Parameters(RenderParams { seconds: Some(0.5), max_side: Some(64) })).await.unwrap();
+    let r = m.render_frame(Parameters(RenderParams { seconds: Some(0.5), max_side: Some(64), ..Default::default() })).await.unwrap();
     assert_ne!(r.is_error, Some(true));
 }
 
@@ -447,7 +447,7 @@ async fn parallel_bridge_render_frames_each_return_their_own_frame() {
         }
     });
     let m = FilmcraftMcp::bridge(&addr).unwrap();
-    let call = |seconds: f64| m.render_frame(Parameters(RenderParams { seconds: Some(seconds), max_side: Some(640) }));
+    let call = |seconds: f64| m.render_frame(Parameters(RenderParams { seconds: Some(seconds), max_side: Some(640), ..Default::default() }));
     let results = tokio::join!(call(5.0), call(20.0), call(35.0), call(50.0));
     for (res, want) in [(results.0, 5u8), (results.1, 20), (results.2, 35), (results.3, 50)] {
         let v = serde_json::to_value(res.unwrap()).unwrap();
@@ -501,4 +501,38 @@ async fn failed_output_stops_the_reader() {
     tx.write_all(b"x\n").await.unwrap(); // `tx` stays open: only a failed output can end the server
     let ended = tokio::time::timeout(std::time::Duration::from_secs(30), server).await;
     assert!(ended.is_ok(), "the server kept reading after its output failed");
+}
+
+#[tokio::test]
+async fn render_frame_and_preview_accept_a_sequence_without_opening_it() {
+    use base64::Engine as _;
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let first = s.state.active_sequence.unwrap();
+    // Create a tall vertical sequence so its rendered dimensions clearly differ from the widescreen active one.
+    s.execute("file.newSequence", json!({"name": "Vertical Short", "width": 360, "height": 640, "fps": 30})).unwrap();
+    s.execute("sequence.open", json!({"item": first.0})).unwrap();
+    let m = FilmcraftMcp::headless(s);
+    let before = m.run("project.inspect", json!({})).await.unwrap();
+
+    let dims = |r: CallToolResult| {
+        assert_ne!(r.is_error, Some(true), "{r:?}");
+        let v = serde_json::to_value(r).unwrap();
+        let png = base64::engine::general_purpose::STANDARD.decode(v["content"][0]["data"].as_str().unwrap()).unwrap();
+        let img = image::load_from_memory(&png).unwrap();
+        (img.width(), img.height())
+    };
+    let (w, h) =
+        dims(m.render_frame(Parameters(RenderParams { sequence: Some(json!("Vertical Short")), seconds: Some(0.0), max_side: Some(160) })).await.unwrap());
+    assert!(h > w, "rendered the vertical sequence without opening it: {w}x{h}");
+    let (pw, ph) =
+        dims(m.render_preview(Parameters(RenderParams { sequence: Some(json!("vertical short")), seconds: Some(0.0), max_side: Some(160) })).await.unwrap());
+    assert_eq!((pw, ph), (w, h));
+
+    let missing = m.render_frame(Parameters(RenderParams { sequence: Some(json!("No Such Cut")), ..Default::default() })).await.unwrap();
+    assert_eq!(missing.is_error, Some(true));
+    assert!(serde_json::to_string(&missing.content).unwrap().contains("Vertical Short"));
+
+    let after = m.run("project.inspect", json!({})).await.unwrap();
+    assert_eq!(after["activeSequence"], before["activeSequence"], "active sequence unchanged");
 }

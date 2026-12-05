@@ -83,7 +83,7 @@ claude mcp add filmcraft -- filmcraft-cli mcp
 | `project_inspect` | both | bins and items with ids, types, durations; active sequence |
 | `sequence_inspect` | both | the active sequence: tracks, clips (`start` / `end` and `sourceIn` / `sourceOut` in ticks, frames, `speed`, `reverse`: the clip plays its `sourceIn` to `sourceOut` stretch backward, `gainDb`), effects, transitions, markers (name and `comment`), playhead, selection |
 | `media_import` | both | import files by absolute path (`paths`, an array; optional `bin`, `image_sequence`) |
-| `render_frame` | both | PNG of the program frame at `seconds` (headless renders; bridge screenshots the Program monitor). Read-only: the playhead and selection are left as they were. Parallel bridge calls take turns, so each returns its own frame |
+| `render_frame` | both | PNG of the program frame at `seconds` (headless renders; bridge screenshots the Program monitor). Read-only: the playhead and selection are left as they were. Parallel bridge calls take turns, so each returns its own frame. `sequence` (an id or a name) renders that sequence instead of the active one without opening it; a name that several sequences carry, or none, is an error that lists them (in bridge mode the app exports the one frame as a still) |
 | `ui_inspect` | bridge | UI state: tool, workspace, panels, zoom, playback, fps |
 | `ui_elements` | bridge | on-screen interactive elements with id, label and rect (`prefix` filter) |
 | `ui_click` | bridge | click by `id` or `x`,`y`; `button`, `count`, `modifiers` |
@@ -118,6 +118,38 @@ driven one app can drive the others.
   `filmcraft://commands` (the command catalog, as `command_list`), both `application/json`. For MCP
   2026-07-28 clients such as current Claude Code, list and read results carry the `ttlMs` and
   `cacheScope` hints that revision requires.
+
+### Render and export for review copies
+
+- **Which sequence.** `file.exportMedia`, `export.queue.add` (`sequence`, and `sequences` for several),
+  `export.resolve`, `export.quick`, the MCP `render_frame` / `render_preview` and `filmcraft-cli export` /
+  `render` (`--sequence`) take an id or a name. The sequence is rendered where it is: the project, its
+  dirty flag and the active sequence stay as they were. A name matches exactly, else ignoring case; a
+  name several sequences carry, or none, is an error that lists the candidates.
+- **Encoder options** (JSON params and CLI): `height` / `--height n` (picture height; the width follows
+  the sequence's aspect, both even; not with `scale`), `fps` / `--fps n` (frame-rate conversion),
+  `bitrate` / `--bitrate 2M|2500k|bits per second`, `crf` / `--crf 0-51`, and `quality` /
+  `--quality 0-100`: give one of those three. For H.264 `quality` selects constant quality
+  (CRF = 51 - 0.36 x quality, so 90 is CRF 18.6, 100 is CRF 15). Before this, `quality` only reached
+  JPEG and Motion-JPEG: an H.264 export always used the 20 Mbps default (59 minutes at 540p: 8.9 GB).
+  H.265 and AV1 have no constant-quality mode: `quality` / `crf` are an error there, use `bitrate`.
+  `faststart` / `--faststart` / `--no-faststart` puts the index (`moov`) before the media; MP4 does by
+  default, QuickTime does only when asked.
+- **Settings the export cannot use** (`bitrate` on ProRes, `quality` on a format without one, `height`
+  on an audio export, `faststart` outside MP4/QuickTime, ...) come back in `warnings`, and the CLI
+  prints them on stderr. Which encoder ran, and why a hardware encoder declined, is in the result's
+  `encoder` and `warnings`. Software H.264 and NVENC honour bitrate and constant quality; AMD AMF and
+  VideoToolbox honour bitrate and decline constant quality, so the software encoder runs and says so.
+- **Review proxy.** The built-in preset `Review proxy (540p)` (short name `review`): H.264, 540 lines,
+  30 fps, VBR about 2 Mbps (max 2.5), AAC 128 kbps stereo, faststart. It is in `export --list-presets`
+  and the Export screen.
+- **CLI progress.** `filmcraft-cli export` follows the export job and prints, to stderr and at most once
+  a second, `export 42%  frame 1234/2950  0:12 elapsed  ~0:17 left` (from the job's own counters).
+  `--progress json` prints JSON lines on stdout instead: `{"event":"progress","percent":42.0,"done":1234,
+  "total":2950,"unit":"frames","elapsedSeconds":12.3,"etaSeconds":17.0,"status":"..."}` (and `item` /
+  `items` for `--queue`), a last one at 100 %, then the export's result object as the **last line**, with
+  `"event":"result"` added (or `{"event":"error","message":...}` and exit status 1). `--quiet` (or
+  `--progress off`) prints no progress; the result is then the usual pretty JSON.
 
 ### Long exports: progress and cancellation
 
@@ -255,6 +287,8 @@ filmcraft-cli --project p.fcproj --save import a.mov b.wav
 filmcraft-cli --project p.fcproj export out.mp4  # format from the extension; waits for the job
 filmcraft-cli --project p.fcproj export out --preset "YouTube 1080p Full HD" --start 0 --end 10
 filmcraft-cli export --list-presets prores       # built-in + user presets (--data-dir for another library)
+filmcraft-cli --project p.fcproj export short.mp4 --sequence "Short 1" --preset review   # one sequence, small review copy
+filmcraft-cli --project p.fcproj export out.mp4 --height 540 --fps 30 --bitrate 2M --progress json
 filmcraft-cli --project p.fcproj exec export.queue.add preset="Apple ProRes 422 HQ" path=renders/ start=true wait=true
 echo '{"id":"file.newBin","params":{"name":"Selects"}}' | filmcraft-cli --project p.fcproj --save run -
 filmcraft-cli --bridge 127.0.0.1:9886 exec window.workspace.color   # the running app

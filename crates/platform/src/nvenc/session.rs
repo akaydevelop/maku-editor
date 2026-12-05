@@ -174,6 +174,8 @@ pub struct Params {
     pub sar: Option<(u32, u32)>,
     /// B-frames between references (0 or 1).
     pub bframes: u32,
+    /// Constant quality (0..=51, fractions kept to 1/256): VBR steered by the target quality.
+    pub crf: Option<f32>,
 }
 
 /// An input buffer locked for writing: NV12 (or P010) rows go to `data` at `pitch` bytes per row, the
@@ -381,6 +383,18 @@ impl Session {
             // a one-second buffer, the usual for streaming-style rate control
             rc.vbvBufferSize = rc.maxBitRate;
             rc.vbvInitialDelay = rc.vbvBufferSize;
+            if let Some(crf) = p.crf {
+                // Mod: constant quality. Variable bitrate with a target quality (a QP, fractions in
+                // the LSB byte) and no average: the picture sets the bitrate. 0 would mean "auto".
+                let q = (f64::from(crf.clamp(1.0, 51.0)) * 256.0).round() as u32;
+                rc.rateControlMode = NV_ENC_PARAMS_RC_VBR;
+                rc.averageBitRate = 0;
+                rc.maxBitRate = 0;
+                rc.vbvBufferSize = 0;
+                rc.vbvInitialDelay = 0;
+                rc.targetQuality = (q >> 8).min(51) as u8;
+                rc.targetQualityLSB = (q & 0xff) as u8;
+            }
             match p.codec {
                 Codec::H264 => {
                     let h = &mut cfg.encodeCodecConfig.h264Config;
