@@ -541,6 +541,9 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
         ui.add_sized(vec2(70.0, 22.0), egui::Label::new(egui::RichText::new(tl!("Duration")).size(12.0).color(t.text_dim)));
         ui.label(egui::RichText::new(tc(c.duration)).font(Tokens::mono(11.5)).color(t.text));
     });
+    if let Some(track) = seq.caption_tracks.get(track_idx) {
+        cue_style_section(app, &mut bui, c, track, &mut actions);
+    }
     run(app, ui, actions);
 }
 
@@ -778,9 +781,143 @@ fn style_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, track_idx: us
                 actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "anchor": name})));
             }
         }
+        effects_controls(app, ui, tr.id.0, &st, actions);
     });
     caption_style_preset_save_dialog(app, child.ctx(), actions);
     child.min_rect().height()
+}
+
+fn srgba(c: [u8; 4]) -> Color32 {
+    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
+}
+
+/// A colour button that calls `push` when the colour changes.
+fn style_color_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, (id, label): (&str, &str), cur: [u8; 4], push: &mut dyn FnMut([u8; 4])) {
+    let mut col = srgba(cur);
+    let resp = egui::color_picker::color_edit_button_srgba(ui, &mut col, egui::color_picker::Alpha::Opaque);
+    let resp = crate::widgets::accessible_name(resp, label);
+    app.auto.add(id, resp.rect, label);
+    if resp.changed() {
+        push(col.to_srgba_unmultiplied());
+    }
+}
+
+/// A number field for a caption style value, pushed when the edit ends.
+fn style_number(app: &mut FilmcraftApp, ui: &mut egui::Ui, (id, label): (&str, &str), value: f32, (lo, hi): (f32, f32), push: &mut dyn FnMut(f32)) {
+    let mut v = value;
+    let resp = ui.add(crate::widgets::number_drag(&mut v).range(lo..=hi).speed(0.25));
+    let resp = crate::widgets::accessible_name(resp, label);
+    app.auto.add(id, resp.rect, label);
+    let escaped = resp.drag_stopped() && crate::framework::escape_pressed(ui.ctx());
+    if !escaped && (resp.drag_stopped() || (resp.changed() && !resp.dragged())) {
+        push(v);
+    }
+}
+
+/// Mod: the drop shadow and word highlight controls of the caption style strip.
+fn effects_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, track: u64, st: &filmcraft_project::CaptionStyle, actions: &mut Vec<(String, Value)>) {
+    let mut on = st.shadow.enabled;
+    let resp = ui.checkbox(&mut on, tl!("Shadow")).on_hover_text(tl!("Draw a drop shadow behind the caption text"));
+    app.auto.add("text.captions.style.shadow", resp.rect, "Caption drop shadow");
+    if resp.changed() {
+        actions.push(("captions.setStyle".into(), json!({"track": track, "shadow": {"enabled": on}})));
+    }
+    if st.shadow.enabled {
+        let mut push = |key: &'static str, v: Value| actions.push(("captions.setStyle".into(), json!({"track": track, "shadow": {key: v}})));
+        style_color_button(app, ui, ("text.captions.style.shadow.color", tl!("Shadow colour")), st.shadow.color, &mut |c| push("color", json!(c)));
+        style_number(app, ui, ("text.captions.style.shadow.opacity", tl!("Shadow opacity")), st.shadow.opacity, (0.0, 1.0), &mut |v| push("opacity", json!(v)));
+        style_number(app, ui, ("text.captions.style.shadow.offsetX", tl!("Shadow offset X")), st.shadow.offset_x, (-200.0, 200.0), &mut |v| {
+            push("offsetX", json!(v))
+        });
+        style_number(app, ui, ("text.captions.style.shadow.offsetY", tl!("Shadow offset Y")), st.shadow.offset_y, (-200.0, 200.0), &mut |v| {
+            push("offsetY", json!(v))
+        });
+        style_number(app, ui, ("text.captions.style.shadow.blur", tl!("Shadow softness")), st.shadow.blur, (0.0, 64.0), &mut |v| push("blur", json!(v)));
+    }
+    let mut hl = st.word_highlight.enabled;
+    let resp = ui.checkbox(&mut hl, tl!("Word highlight")).on_hover_text(tl!(
+        "Draw the word being spoken in the highlight colour. Cues without word timings spread their words over the cue by character count."
+    ));
+    app.auto.add("text.captions.style.wordHighlight", resp.rect, "Word highlight");
+    if resp.changed() {
+        actions.push(("captions.setStyle".into(), json!({"track": track, "wordHighlight": {"enabled": hl}})));
+    }
+    if st.word_highlight.enabled {
+        let mut push = |key: &'static str, v: Value| actions.push(("captions.setStyle".into(), json!({"track": track, "wordHighlight": {key: v}})));
+        style_color_button(app, ui, ("text.captions.style.wordHighlight.color", tl!("Highlight colour")), st.word_highlight.color, &mut |c| {
+            push("color", json!(c))
+        });
+        let mut boxed = st.word_highlight.box_enabled;
+        let resp = ui.checkbox(&mut boxed, tl!("Highlight box"));
+        app.auto.add("text.captions.style.wordHighlight.box", resp.rect, "Highlight box");
+        if resp.changed() {
+            push("box", json!(boxed));
+        }
+        if st.word_highlight.box_enabled {
+            style_color_button(app, ui, ("text.captions.style.wordHighlight.boxColor", tl!("Highlight box colour")), st.word_highlight.box_color, &mut |c| {
+                push("boxColor", json!(c))
+            });
+        }
+    }
+}
+
+/// Mod: the per-cue override section of the caption Properties panel: speaker, text colour (the
+/// track's, or the speaker's, until set) and size scale, with a button to drop the override.
+fn cue_style_section(
+    app: &mut FilmcraftApp,
+    ui: &mut egui::Ui,
+    c: &filmcraft_project::Caption,
+    track: &filmcraft_project::CaptionTrack,
+    actions: &mut Vec<(String, Value)>,
+) {
+    let t = app.tokens;
+    ui.add_space(8.0);
+    ui.label(egui::RichText::new(tl!("This caption's style")).size(12.0).color(t.text_dim));
+    let id = c.id.0;
+    ui.horizontal(|ui| {
+        ui.add_sized(vec2(70.0, 22.0), egui::Label::new(egui::RichText::new(tl!("Speaker")).size(12.0).color(t.text_dim)));
+        let key = egui::Id::unique(("props-cap-speaker", id));
+        let cur = c.speaker.clone().unwrap_or_default();
+        let mut buf = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| cur.clone());
+        let resp = crate::widgets::accessible_name(
+            ui.add(egui::TextEdit::singleline(&mut buf).id(key.with("te")).desired_width(110.0).font(Tokens::ui(12.0))),
+            tl!("Speaker"),
+        );
+        app.auto.add("properties.caption.speaker", resp.rect, &cur);
+        if resp.has_focus() {
+            ui.data_mut(|d| d.insert_temp(key, buf.clone()));
+        } else {
+            ui.data_mut(|d| d.remove::<String>(key));
+        }
+        if resp.lost_focus() && buf != cur {
+            let speaker = if buf.trim().is_empty() { Value::Null } else { json!(buf.trim()) };
+            actions.push(("captions.setCueStyle".into(), json!({"caption": id, "speaker": speaker})));
+        }
+    });
+    let eff = c.effective_style(&track.style);
+    let o = c.style_override.clone().unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.add_sized(vec2(70.0, 22.0), egui::Label::new(egui::RichText::new(tl!("Colour")).size(12.0).color(t.text_dim)));
+        style_color_button(app, ui, ("properties.caption.color", tl!("Caption colour")), eff.color, &mut |col| {
+            actions.push(("captions.setCueStyle".into(), json!({"caption": id, "style": {"color": col}})));
+        });
+        let mut scale = o.size_scale.unwrap_or(1.0);
+        ui.label(egui::RichText::new(tl!("Size")).size(12.0).color(t.text_dim));
+        let resp =
+            crate::widgets::accessible_name(ui.add(crate::widgets::number_drag(&mut scale).range(0.25..=4.0).speed(0.01).prefix("× ")), tl!("Size scale"));
+        app.auto.add("properties.caption.sizeScale", resp.rect, "Size scale");
+        let escaped = resp.drag_stopped() && crate::framework::escape_pressed(ui.ctx());
+        if !escaped && (resp.drag_stopped() || (resp.changed() && !resp.dragged())) {
+            actions.push(("captions.setCueStyle".into(), json!({"caption": id, "style": {"sizeScale": scale}})));
+        }
+    });
+    if !o.is_empty() {
+        let resp = ui.button(tl!("Use track style"));
+        app.auto.add("properties.caption.clearStyle", resp.rect, "Use track style");
+        if resp.clicked() {
+            actions.push(("captions.setCueStyle".into(), json!({"caption": id, "style": Value::Null})));
+        }
+    }
 }
 
 fn caption_style_actions_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, track: u64, actions: &mut Vec<(String, Value)>) {

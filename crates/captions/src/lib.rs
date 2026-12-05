@@ -55,6 +55,8 @@ pub fn track_from_document(doc: &Document, id: TrackId, name: &str, format: Capt
             speaker: c.speaker.clone(),
             cue_id: c.id.clone(),
             settings: c.settings.clone(),
+            style_override: None,
+            word_times: Vec::new(),
         })
         .collect();
     t.sort();

@@ -1433,6 +1433,8 @@ impl SequenceImport<'_> {
                 speaker: None,
                 cue_id: Some(item.object_id.clone()),
                 settings: String::new(),
+                style_override: None,
+                word_times: Vec::new(),
             });
         }
         captions.captions.sort_by_key(|c| c.start);

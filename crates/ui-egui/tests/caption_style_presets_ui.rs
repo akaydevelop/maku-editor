@@ -104,3 +104,30 @@ fn caption_style_menu_copies_and_saves_reusable_styles() {
     d.frames(3);
     assert_eq!(d.size(track), 42.0, "saved style can be applied again");
 }
+
+#[test]
+fn caption_style_strip_turns_the_shadow_and_word_highlight_on_and_off() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    let track = d.ok("engine.execute", json!({"command": "captions.newTrack", "params": {"format": "Subtitle"}}))["track"].as_u64().unwrap();
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.tab.Captions"}));
+    d.frames(3);
+    let style = |d: &mut Driver| {
+        let r = d.ok("engine.execute", json!({"command": "captions.list", "params": {}}));
+        r["tracks"].as_array().unwrap().iter().find(|t| t["id"] == json!(track)).expect("track")["style"].clone()
+    };
+    let before = style(&mut d);
+    assert_eq!(before["shadow"]["enabled"], json!(false), "new tracks have no shadow");
+    assert_eq!(before["wordHighlight"]["enabled"], json!(false));
+    d.ok("ui.click", json!({"id": "text.captions.style.shadow"}));
+    d.frames(3);
+    assert_eq!(style(&mut d)["shadow"]["enabled"], json!(true));
+    assert!(d.ids("text.captions.style.shadow.").iter().any(|id| id == "text.captions.style.shadow.blur"), "shadow controls appear once it is on");
+    d.ok("ui.click", json!({"id": "text.captions.style.wordHighlight"}));
+    d.frames(3);
+    assert_eq!(style(&mut d)["wordHighlight"]["enabled"], json!(true));
+    d.ok("ui.click", json!({"id": "text.captions.style.shadow"}));
+    d.frames(3);
+    assert_eq!(style(&mut d)["shadow"]["enabled"], json!(false));
+}
