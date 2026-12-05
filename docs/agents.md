@@ -175,6 +175,46 @@ Agent JSON uses camelCase (`sourceIn`, `clip`, `keys`, `interpolation`); the `.f
 each name between the two, with units. `effects.setKeys` accepts `keyframes`, `interp`, `id` and a key's
 `time` as aliases, `timeline.place` accepts `source_in`.
 
+### Editing primitives: punch-in, fonts, chapter list
+
+Three commands replace long hand-written sequences. Run them with `command_run`.
+
+**`motion.punchIn`** pushes in on clips with a handful of eased keys instead of a key every few
+frames. It writes Motion Scale keys at the start and end of the move (and of the move back out),
+plus Position keys that make `point` stay at the same place in the frame while the picture grows;
+a centred point needs no Position keys. At most 4 keys per property per clip, one undo step for all
+clips. Times are seconds from each clip's start; `scale` is a factor on the clip's current Scale.
+`easeIn` is the curve of the zoom in, `easeOut` of the zoom back out; each is `"linear"`,
+`"easeIn"`, `"easeOut"`, `"easeInOut"` (default) or a cubic-bezier `[x1, y1, x2, y2]` (CSS order).
+Keys already inside the move are replaced. Reversed clips and audio clips are skipped and listed
+under `skipped`.
+
+```json
+{"command":"motion.punchIn","params":{"clips":[41,42,43],"point":{"x":0.62,"y":0.4},"scale":1.3,
+ "at":0,"duration":0.4,"out":true,"hold":1.5,"easeIn":"easeOut","easeOut":[0.4,0,0.2,1]}}
+```
+
+A single segment between existing keys can also be reshaped with `keyframes.setEasing`.
+
+**`fonts.list`** lists the font families the text and caption renderers can use. Each entry has
+`family`, `styles`, `weights`, `source` (`bundled`, `craftFonts` from `CRAFT_FONTS_DIR`, `system` or
+`user`), `path` for font files on disk, and per-style `faces`. `query` filters by part of the name;
+`system:false` skips scanning the system folders.
+
+```json
+{"command":"fonts.list","params":{"query":"dm sans","system":false}}
+```
+
+**`markers.exportChapters`** returns (and with `path`, writes) the chapter list as `0:00 Title` lines
+(`M:SS`, and `H:MM:SS` from one hour on). It uses the markers of kind Chapter; with none, every
+marker that has a name (`markerKind` picks another kind, or `any`). Lines are sorted by time. If the
+first chapter is not at 0:00 the result carries a warning rather than inventing one; `startTitle`
+adds a 0:00 line. The Markers menu has Export Chapter List….
+
+```json
+{"command":"markers.exportChapters","params":{"path":"C:/out/chapters.txt","startTitle":"Intro"}}
+```
+
 ### Long exports: progress and cancellation
 
 `command_run {"id": "file.exportMedia", "params": {…, "wait": true}}` in headless mode blocks until

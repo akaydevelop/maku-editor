@@ -176,6 +176,17 @@ impl Keyframe {
     }
 }
 
+/// Shape the segment from `a` to `b` as the cubic-bezier `[x1, y1, x2, y2]` (CSS order, in the
+/// segment's normalised time and value): `[0, 0, 1, 1]` is linear, `[0.42, 0, 0.58, 1]` eases
+/// in and out. `a` becomes a Bezier key; the handles live on `a` (outgoing) and `b` (incoming).
+pub fn ease_segment(a: &mut Keyframe, b: &mut Keyframe, [x1, y1, x2, y2]: [f64; 4]) {
+    a.interp = Interpolation::Bezier;
+    a.out_influence = x1.max(0.01);
+    a.out_y = y1;
+    b.in_influence = (1.0 - x2).max(0.01);
+    b.in_y = 1.0 - y2;
+}
+
 /// A (possibly animated) parameter.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Param {
@@ -459,6 +470,24 @@ mod tests {
             assert!(v >= last - 1e-9);
             last = v;
         }
+    }
+
+    #[test]
+    fn ease_segment_shapes_the_segment_and_leaves_other_segments_alone() {
+        let mut p = Param::new(ParamValue::Float(0.0));
+        p.toggle_animation(Tick(0));
+        p.set_at(Tick(1000), ParamValue::Float(100.0));
+        p.set_at(Tick(2000), ParamValue::Float(200.0));
+        let linear = p.f64_at(Tick(250));
+        let (a, rest) = p.keyframes.split_at_mut(1);
+        ease_segment(&mut a[0], &mut rest[0], [0.42, 0.0, 0.58, 1.0]);
+        let eased = p.f64_at(Tick(250));
+        assert!(eased < linear, "ease-in starts slower than linear: {eased} vs {linear}");
+        assert!((p.f64_at(Tick(500)) - 50.0).abs() < 1.0, "symmetric curve passes through the middle");
+        assert!((p.f64_at(Tick(1500)) - 150.0).abs() < 1e-6, "the next segment stays linear");
+        let (a, rest) = p.keyframes.split_at_mut(1);
+        ease_segment(&mut a[0], &mut rest[0], [0.0, 0.0, 1.0, 1.0]);
+        assert!((p.f64_at(Tick(250)) - linear).abs() < 1.0, "[0,0,1,1] is linear");
     }
 
     #[test]

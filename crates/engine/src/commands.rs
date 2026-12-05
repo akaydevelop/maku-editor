@@ -4301,6 +4301,8 @@ fn build() -> Vec<CommandSpec> {
     crate::sequence_tools::splice(&mut v);
     v.extend(crate::agent_api::commands());
     v.extend(crate::anchor::commands());
+    v.extend(crate::punch_in::commands());
+    v.extend(crate::chapter_list::commands());
     v.extend(crate::captions::commands());
     v.extend(crate::premiere::commands());
     v.extend(crate::settings::commands());

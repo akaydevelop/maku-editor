@@ -171,11 +171,7 @@ pub(crate) fn set_easing(s: &mut Session, p: &Value) -> Result<Value> {
             for i in eased_segments(&times, selected) {
                 let (a, b) = param.keyframes.split_at_mut(i + 1);
                 let (a, b) = (&mut a[i], &mut b[0]);
-                a.interp = filmcraft_project::Interpolation::Bezier;
-                a.out_influence = x1.max(0.01);
-                a.out_y = y1;
-                b.in_influence = (1.0 - x2).max(0.01);
-                b.in_y = 1.0 - y2;
+                filmcraft_project::ease_segment(a, b, [x1, y1, x2, y2]);
                 count += 1;
             }
         }
