@@ -733,17 +733,13 @@ async fn cli_mcp(a: &Args) {
 }
 
 fn relevant_queue_items<'a>(result: &'a Value) -> Vec<&'a Value> {
-    let added: Option<Vec<&Value>> = result.get("added").and_then(Value::as_array).map(|a| a.iter().collect());
-    result
-        .get("items")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|i| match &added {
-            Some(ids) => i.get("id").is_some_and(|id| ids.contains(&id)),
-            None => true,
-        })
-        .collect()
+    let items: Vec<&Value> = result.get("items").and_then(Value::as_array).into_iter().flatten().collect();
+    if let Some(ids) = result.get("added").and_then(Value::as_array)
+        && items.iter().any(|i| i.get("id").is_some())
+    {
+        return items.into_iter().filter(|i| i.get("id").is_some_and(|id| ids.contains(id))).collect();
+    }
+    items
 }
 
 /// The files an export wrote, from its result: `path` of a direct export, or each queued item's

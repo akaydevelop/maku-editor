@@ -1031,6 +1031,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
 pub(super) const FILMCRAFT_MOTION: &[&str] = &["Maku Effects", "Motion"];
 pub(super) const FILMCRAFT_LOOK: &[&str] = &["Maku Effects", "Look"];
 pub(super) const FILMCRAFT_DISTORT: &[&str] = &["Maku Effects", "Distort"];
+pub(super) const FILMCRAFT_KEYING: &[&str] = &["Maku Effects", "Keying"];
 
 /// Bounce+ curve shapes.
 pub const BOUNCE_TYPES: &[&str] = &["Spring", "Bounce Back", "Ball Drop"];
@@ -1243,7 +1244,7 @@ fn filmcraft_motion() -> Vec<EffectDef> {
         video(
             "roto_matte",
             "Roto Matte",
-            KEYING,
+            FILMCRAFT_KEYING,
             vec![
                 ch("view_mode", "View Mode", &["Composite", "Alpha Matte", "Ruby Overlay", "Boundary"], 0),
                 grp(ch("brush_mode", "Brush Tool", &["Foreground (+)", "Background (−)", "Refine Edge"], 0), "Brush"),
