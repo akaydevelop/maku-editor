@@ -31,6 +31,7 @@ pub mod plan;
 pub mod planar;
 pub mod preview;
 pub mod remix;
+pub mod roto;
 pub mod scene;
 mod stretch;
 pub mod track;

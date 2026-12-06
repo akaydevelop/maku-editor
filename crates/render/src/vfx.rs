@@ -530,6 +530,7 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) -> bool {
         "fc_displace" => craft::displace(img, e, cx),
         "fc_turbulence" => craft::turbulence(img, e, cx),
         "planar_tracker" => crate::planar::render_effect(img, e, cx),
+        "roto_matte" => crate::roto::render_effect(img, e, cx),
         "spacer" => distort::spacer(img, e, cx),
         "clone" => distort::clone_fx(img, e, cx),
         "auto_align" => distort::auto_align(img, e, cx),

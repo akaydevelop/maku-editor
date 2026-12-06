@@ -3876,3 +3876,32 @@
 	Affine	Afín
 	Position, Scale, Rotation & Shear	Posición, escala, rotación y cizallamiento
 	Perspective (Planar)	Perspectiva (planar)
+	+ FG	+ FG
+	− BG	− BG
+	Paint Foreground (+) on Program Monitor (Alt flips to BG)	Pintar primer plano (+) en el monitor de programa (Alt alterna a fondo)
+	Paint Background (−) on Program Monitor	Pintar fondo (−) en el monitor de programa
+	Paint Refine Edge brush for hair / soft edges	Pintar pincel de refinamiento de borde para cabello / bordes suaves
+	{count} strokes	{count} trazos
+	Propagating {done}/{total}…	Propagando {done}/{total}…
+	<< Back	<< Atrás
+	Fwd >>	Adel. >>
+	To Mask	A máscara
+	Propagate matte backward using optical flow	Propagar mate hacia atrás mediante flujo óptico
+	Propagate matte forward using optical flow	Propagar mate hacia adelante mediante flujo óptico
+	Clear strokes on current frame	Borrar trazos del fotograma actual
+	Convert matte to editable Bézier Opacity mask	Convertir mate en máscara de opacidad Bézier editable
+	Roto Matte	Mate Roto
+	View Mode	Modo de vista
+	Alpha Matte	Mate alfa
+	Ruby Overlay	Superposición rubí
+	Boundary	Contorno
+	Brush Tool	Herramienta pincel
+	Foreground (+)	Primer plano (+)
+	Background (−)	Fondo (−)
+	Refine Edge	Refinar borde
+	Brush Radius	Radio del pincel
+	Shift Edge	Desplazar borde
+	Edge Refine Radius	Radio de refinamiento de borde
+	Decontaminate Edge Colors	Descontaminar colores de borde
+	Invert Matte	Invertir mate
+	Roto Strokes	Trazos Roto

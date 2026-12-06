@@ -433,7 +433,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 if e.effect == "planar_tracker" {
                     crate::panels::planar_overlay::effect_controls_rows(app, bui, body, &lanes, clip, idx, e, &mut actions);
                 }
+                if e.effect == "roto_matte" {
+                    crate::panels::roto_overlay::effect_controls_rows(app, bui, body, &lanes, clip, idx, e, &mut actions);
+                }
                 for pd in &def.params {
+                    // Internal JSON stroke store for roto_matte is edited interactively on the Program Monitor.
+                    if e.effect == "roto_matte" && pd.id == "strokes" {
+                        continue;
+                    }
                     let mut rows = |bui: &mut egui::Ui| {
                         param_row(app, bui, body, clip, idx, e, None, pd, mt_now, &mut actions, &lanes, &lx, it, &mut keys);
                         if app.ui.expanded_fx.contains(&graph_key(clip, idx, pd.id))

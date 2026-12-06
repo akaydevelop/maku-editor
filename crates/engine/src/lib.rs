@@ -68,6 +68,7 @@ pub mod quick_tools;
 pub mod raw_settings;
 pub mod relink;
 pub mod remix;
+pub mod roto;
 pub mod scene_detect;
 pub mod scopes;
 pub mod script_commands;
@@ -614,6 +615,8 @@ pub struct Session {
     pub mask_jobs: Vec<masks::PendingTrack>,
     /// Mod: Planar tracking jobs whose surface and mask keyframes are still being written.
     pub planar_jobs: Vec<planar::PendingPlanarTrack>,
+    /// Mod: Assisted Roto-Matte optical-flow propagation jobs.
+    pub roto_jobs: Vec<roto::PendingRoto>,
     /// Scene Edit Detection jobs whose results are applied when they finish.
     pub scene_jobs: Vec<scene_detect::PendingScene>,
     /// Effect presets (built-in + the user's, persisted in the data directory).
@@ -732,6 +735,7 @@ impl Session {
             media_jobs: Vec::new(),
             mask_jobs: Vec::new(),
             planar_jobs: Vec::new(),
+            roto_jobs: Vec::new(),
             scene_jobs: Vec::new(),
             presets: Default::default(),
             caption_style_presets: Default::default(),
@@ -835,6 +839,7 @@ impl Session {
         proxies::poll(self);
         masks::poll(self);
         planar::poll(self);
+        roto::poll(self);
         scene_detect::poll(self);
         export_tools::pump_queue(self, false);
         panels::log_jobs(self);
@@ -918,6 +923,9 @@ impl Session {
         }
         if self.exec_depth == 0 && !self.planar_jobs.is_empty() {
             planar::poll(self);
+        }
+        if self.exec_depth == 0 && !self.roto_jobs.is_empty() {
+            roto::poll(self);
         }
         let journal = spec.journal && !commands::reports_only(id, &params);
         if self.exec_depth == 0 && journal && self.trim_play.active() {

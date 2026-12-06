@@ -1240,6 +1240,23 @@ fn filmcraft_motion() -> Vec<EffectDef> {
                 grp(b("show_grid", "Show Planar Grid", true), "Display"),
             ],
         ),
+        video(
+            "roto_matte",
+            "Roto Matte",
+            KEYING,
+            vec![
+                ch("view_mode", "View Mode", &["Composite", "Alpha Matte", "Ruby Overlay", "Boundary"], 0),
+                grp(ch("brush_mode", "Brush Tool", &["Foreground (+)", "Background (−)", "Refine Edge"], 0), "Brush"),
+                grp(fs("brush_radius", "Brush Radius", 18.0, (2.0, 200.0), (4.0, 80.0), "px", 0), "Brush"),
+                grp(px("feather", "Feather", 1.5, 100.0, 25.0), "Matte"),
+                grp(fs("shift_edge", "Shift Edge", 0.0, (-50.0, 50.0), (-20.0, 20.0), "px", 1), "Matte"),
+                grp(pct("contrast", "Contrast", 0.0), "Matte"),
+                grp(px("edge_radius", "Edge Refine Radius", 6.0, 40.0, 20.0), "Matte"),
+                grp(b("decontaminate", "Decontaminate Edge Colors", false), "Matte"),
+                grp(b("invert", "Invert Matte", false), "Matte"),
+                txt("strokes", "Roto Strokes"),
+            ],
+        ),
     ]
 }
 

@@ -51,6 +51,7 @@ pub mod project_views;
 pub mod quick_tools;
 pub mod reference;
 pub mod remix;
+pub mod roto_overlay;
 pub mod scopes;
 pub mod script;
 pub mod sequence_settings;

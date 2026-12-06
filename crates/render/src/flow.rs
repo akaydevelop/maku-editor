@@ -162,7 +162,7 @@ fn pyramid(g: Gray) -> Vec<Gray> {
 }
 
 /// Sum of `src` over a (2r+1)² window at every pixel (truncated at the borders).
-fn box_sum<const N: usize>(w: usize, h: usize, src: &[[f32; N]], r: usize) -> Vec<[f32; N]> {
+pub(crate) fn box_sum<const N: usize>(w: usize, h: usize, src: &[[f32; N]], r: usize) -> Vec<[f32; N]> {
     if w == 0 || h == 0 || src.len() != w * h {
         return vec![[0.0; N]; src.len()];
     }
@@ -327,6 +327,16 @@ fn dense_flow(pa: &[Gray], pb: &[Gray]) -> Option<Flow> {
         flow = Some(median3(&f));
     }
     flow
+}
+
+/// Mod: Dense optical flow vectors `[dx, dy]` mapping pixels in `a` to matching locations in `b`.
+pub(crate) fn dense_flow_gray(a: &Gray, b: &Gray) -> Option<Vec<[f32; 2]>> {
+    if a.w == 0 || a.h == 0 || (a.w, a.h) != (b.w, b.h) {
+        return None;
+    }
+    let pa = pyramid(a.clone());
+    let pb = pyramid(b.clone());
+    dense_flow(&pa, &pb).map(|f| f.uv)
 }
 
 /// The flow (in the 0 → 1 direction) of the surface seen at each pixel at time `t`, by forward

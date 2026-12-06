@@ -769,6 +769,7 @@ pub fn discard_jobs(s: &mut Session) {
         }
     }
     crate::planar::discard_jobs(s);
+    crate::roto::discard_jobs(s);
 }
 
 /// Write newly tracked paths as Mask Path keyframes (one merged undo step per tracking job) and
