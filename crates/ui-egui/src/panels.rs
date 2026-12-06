@@ -43,6 +43,7 @@ pub mod multicam;
 pub mod notebook;
 pub mod notes;
 pub mod panel_state;
+pub mod planar_overlay;
 pub mod presets;
 pub mod project;
 pub mod project_dialogs;

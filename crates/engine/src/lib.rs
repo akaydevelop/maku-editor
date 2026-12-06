@@ -54,6 +54,7 @@ mod palette;
 pub mod panels;
 pub mod paste_media;
 pub mod perf;
+pub mod planar;
 mod premiere;
 pub mod presets;
 pub mod previews;
@@ -611,6 +612,8 @@ pub struct Session {
     pub media_jobs: Vec<proxies::PendingJob>,
     /// Mask tracking jobs whose keyframes are still being written.
     pub mask_jobs: Vec<masks::PendingTrack>,
+    /// Mod: Planar tracking jobs whose surface and mask keyframes are still being written.
+    pub planar_jobs: Vec<planar::PendingPlanarTrack>,
     /// Scene Edit Detection jobs whose results are applied when they finish.
     pub scene_jobs: Vec<scene_detect::PendingScene>,
     /// Effect presets (built-in + the user's, persisted in the data directory).
@@ -728,6 +731,7 @@ impl Session {
             offline: Default::default(),
             media_jobs: Vec::new(),
             mask_jobs: Vec::new(),
+            planar_jobs: Vec::new(),
             scene_jobs: Vec::new(),
             presets: Default::default(),
             caption_style_presets: Default::default(),
@@ -830,6 +834,7 @@ impl Session {
     pub fn poll_persistence(&mut self) {
         proxies::poll(self);
         masks::poll(self);
+        planar::poll(self);
         scene_detect::poll(self);
         export_tools::pump_queue(self, false);
         panels::log_jobs(self);
@@ -910,6 +915,9 @@ impl Session {
         // `poll_persistence`: apply background mask tracking before each command (#3302)
         if self.exec_depth == 0 && !self.mask_jobs.is_empty() {
             masks::poll(self);
+        }
+        if self.exec_depth == 0 && !self.planar_jobs.is_empty() {
+            planar::poll(self);
         }
         let journal = spec.journal && !commands::reports_only(id, &params);
         if self.exec_depth == 0 && journal && self.trim_play.active() {

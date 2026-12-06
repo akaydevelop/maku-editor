@@ -75,6 +75,10 @@ pub fn auto_point(effect: &str, param: &str) -> Option<(f64, f64)> {
         ("four_color_gradient", "p2") => (0.75, 0.25),
         ("four_color_gradient", "p3") => (0.25, 0.75),
         ("four_color_gradient", "p4") => (0.75, 0.75),
+        ("planar_tracker", "surface_tl") => (0.25, 0.25),
+        ("planar_tracker", "surface_tr") => (0.75, 0.25),
+        ("planar_tracker", "surface_br") => (0.75, 0.75),
+        ("planar_tracker", "surface_bl") => (0.25, 0.75),
         _ => return None,
     })
 }
@@ -1216,6 +1220,24 @@ fn filmcraft_motion() -> Vec<EffectDef> {
                 ch("pinning", "Pinning", &["None", "Pin All Edges", "Pin Vertical Edges", "Pin Horizontal Edges"], 0),
                 ch("edges", "Edges", EDGE_MODES, 1),
                 seed(),
+            ],
+        ),
+        video(
+            "planar_tracker",
+            "Planar Tracker",
+            FILMCRAFT_DISTORT,
+            vec![
+                ch("motion_model", "Motion Model", &["Perspective", "Affine", "Position, Scale & Rotation", "Position & Rotation", "Position"], 0),
+                ch("output_mode", "Output Mode", &["Track Only", "Corner Pin Insert", "Stabilize", "Unwarp / Flatten"], 0),
+                grp(pt("surface_tl", "Surface Top Left", f64::NAN, f64::NAN), "Planar Surface"),
+                grp(pt("surface_tr", "Surface Top Right", f64::NAN, f64::NAN), "Planar Surface"),
+                grp(pt("surface_br", "Surface Bottom Right", f64::NAN, f64::NAN), "Planar Surface"),
+                grp(pt("surface_bl", "Surface Bottom Left", f64::NAN, f64::NAN), "Planar Surface"),
+                grp(ch("insert_layer", "Insert Layer", TRACK_CHOICES, 0), "Insert"),
+                grp(pct("insert_opacity", "Insert Opacity", 100.0), "Insert"),
+                grp(b("clip_to_masks", "Clip Insert to Masks", false), "Insert"),
+                grp(b("show_surface", "Show Planar Surface", true), "Display"),
+                grp(b("show_grid", "Show Planar Grid", true), "Display"),
             ],
         ),
     ]

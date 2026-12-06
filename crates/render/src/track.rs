@@ -389,7 +389,7 @@ pub struct Step {
 
 /// A frame prepared for tracking (its pyramid).
 pub struct Prepared {
-    levels: Vec<Gray>,
+    pub(crate) levels: Vec<Gray>,
 }
 
 impl Prepared {
@@ -399,6 +399,13 @@ impl Prepared {
     pub fn base(&self) -> &Gray {
         &self.levels[0]
     }
+}
+
+pub(crate) fn klt_track_pair(a: &Prepared, b: &Prepared, p: [f32; 2]) -> Option<([f32; 2], [f32; 2])> {
+    let q = lk(&a.levels, &b.levels, p)?;
+    let back = lk(&b.levels, &a.levels, q)?;
+    let fb = ((back[0] - p[0]).powi(2) + (back[1] - p[1]).powi(2)).sqrt();
+    (fb < FB_MAX).then_some((p, q))
 }
 
 /// Track the picture inside `region` (polygon in frame pixels) from `a` to `b`.

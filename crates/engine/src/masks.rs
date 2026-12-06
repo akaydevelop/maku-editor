@@ -9,7 +9,7 @@
 //! address `path` / `feather` / `opacity` / `expansion`. Every edit is one undo step (`merge`: a
 //! key folds a continuous drag into one step).
 
-use filmcraft_geom::{Affine, Vec2};
+use filmcraft_geom::{Affine, Homography, Vec2};
 use filmcraft_project::{ClipId, EffectInstance, Mask, MaskMode, MaskPath, MaskVertex, ParamValue, TrackKind, TrackMethod};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
@@ -689,17 +689,33 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
                         break;
                     };
                     let region: Vec<Vec2> = path.flatten(0.5).into_iter().map(|q| q * k_prev).collect();
-                    let Some(st) = filmcraft_render::track::track_step(&prev, &next, &region, method) else {
-                        err = Some(format!("lost track after {} frame(s): not enough detail inside the mask", step - 1));
-                        break;
+                    let inliers = match method {
+                        TrackMethod::Affine | TrackMethod::Perspective => {
+                            let Some(st) = filmcraft_render::planar::track_planar_step(&prev, &next, &[], Some(&region), method) else {
+                                err = Some(format!("lost track after {} frame(s): not enough detail inside the mask", step - 1));
+                                break;
+                            };
+                            let h_clip = Homography::from_affine(&Affine::scale(1.0 / k, 1.0 / k))
+                                .then_apply(&st.homography)
+                                .then_apply(&Homography::from_affine(&Affine::scale(k_prev, k_prev)));
+                            path = path.transformed_homography(&h_clip);
+                            st.inliers
+                        }
+                        _ => {
+                            let Some(st) = filmcraft_render::track::track_step(&prev, &next, &region, method) else {
+                                err = Some(format!("lost track after {} frame(s): not enough detail inside the mask", step - 1));
+                                break;
+                            };
+                            // frame pixels → clip pixels
+                            let m = Affine::scale(1.0 / k, 1.0 / k).then_apply(&st.transform).then_apply(&Affine::scale(k_prev, k_prev));
+                            path = path.transformed(&m);
+                            st.inliers
+                        }
                     };
-                    // frame pixels → clip pixels
-                    let m = Affine::scale(1.0 / k, 1.0 / k).then_apply(&st.transform).then_apply(&Affine::scale(k_prev, k_prev));
-                    path = path.transformed(&m);
                     lock(&out).push((t, path.clone()));
                     done += 1;
                     prog.done.store(done, Ordering::Relaxed);
-                    *lock(&prog.status) = format!("Frame {step} of {steps} · {} features", st.inliers);
+                    *lock(&prog.status) = format!("Frame {step} of {steps} · {inliers} features");
                     prev = next;
                     k_prev = k;
                 }
@@ -752,6 +768,7 @@ pub fn discard_jobs(s: &mut Session) {
             j.progress.cancel.store(true, Ordering::Relaxed);
         }
     }
+    crate::planar::discard_jobs(s);
 }
 
 /// Write newly tracked paths as Mask Path keyframes (one merged undo step per tracking job) and

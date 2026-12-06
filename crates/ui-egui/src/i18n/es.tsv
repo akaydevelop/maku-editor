@@ -3844,3 +3844,35 @@
 	Show legacy / obsolete effects in results	Mostrar efectos heredados / obsoletos en los resultados
 	Default duration for Adjustment Layer / Color Matte / Text	Duración predeterminada para Capa de ajuste / Mate de color / Texto
 	Maku Effects	Efectos de Maku
+	Tracking {done}/{total}…	Rastreando {done}/{total}…
+	Track backward	Rastrear hacia atrás
+	Track 1 frame backward	Rastrear 1 fotograma atrás
+	Track 1 frame forward	Rastrear 1 fotograma adelante
+	Track forward	Rastrear hacia adelante
+	Expand Surface	Expandir superficie
+	Fit planar surface to full frame	Ajustar superficie planar al fotograma completo
+	+ Search Mask	+ Máscara de búsqueda
+	Add polygon search spline to Planar Tracker	Añadir spline poligonal de búsqueda al Rastreador Planar
+	Bake Corner Pin	Hornear Esquinas
+	Bake planar track to Corner Pin keyframes	Convertir rastreo planar en fotogramas clave de Corner Pin
+	Bake Motion	Hornear Movimiento
+	Bake planar track to Motion Position/Scale/Rotation	Convertir rastreo planar en Posición/Escala/Rotación de Movimiento
+	Planar Tracker	Rastreador Planar
+	Motion Model	Modelo de movimiento
+	Output Mode	Modo de salida
+	Planar Surface	Superficie planar
+	Surface Top Left	Superficie superior izquierda
+	Surface Top Right	Superficie superior derecha
+	Surface Bottom Right	Superficie inferior derecha
+	Surface Bottom Left	Superficie inferior izquierda
+	Insert Layer	Capa de inserción
+	Insert Opacity	Opacidad de inserción
+	Clip Insert to Masks	Recortar inserción a máscaras
+	Show Planar Surface	Mostrar superficie planar
+	Show Planar Grid	Mostrar cuadrícula planar
+	Track Only	Solo rastrear
+	Corner Pin Insert	Inserción Corner Pin
+	Unwarp / Flatten	Aplanar / Desdoblar
+	Affine	Afín
+	Position, Scale, Rotation & Shear	Posición, escala, rotación y cizallamiento
+	Perspective (Planar)	Perspectiva (planar)

@@ -430,6 +430,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 if crate::panels::audio_fx_editor::has_editor(&e.effect) {
                     custom_setup_row(app, bui, body, &lanes, clip, idx, &e.effect);
                 }
+                if e.effect == "planar_tracker" {
+                    crate::panels::planar_overlay::effect_controls_rows(app, bui, body, &lanes, clip, idx, e, &mut actions);
+                }
                 for pd in &def.params {
                     let mut rows = |bui: &mut egui::Ui| {
                         param_row(app, bui, body, clip, idx, e, None, pd, mt_now, &mut actions, &lanes, &lx, it, &mut keys);

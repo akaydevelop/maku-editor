@@ -179,6 +179,27 @@ impl MaskPath {
         }
     }
 
+    /// The path with every vertex projected through homography `h`, transporting Bézier tangents
+    /// by `h.jacobian_at(v.p)` so curves deform accurately under perspective.
+    pub fn transformed_homography(&self, h: &filmcraft_geom::Homography) -> Self {
+        let map_tangent = |j: [[f64; 2]; 2], t: Vec2| Vec2::new(j[0][0] * t.x + j[0][1] * t.y, j[1][0] * t.x + j[1][1] * t.y);
+        Self {
+            vertices: self
+                .vertices
+                .iter()
+                .map(|v| {
+                    let p = h.apply(v.p).unwrap_or(v.p);
+                    let (t_in, t_out) = match h.jacobian_at(v.p) {
+                        Some(j) => (map_tangent(j, v.t_in), map_tangent(j, v.t_out)),
+                        None => (v.t_in, v.t_out),
+                    };
+                    MaskVertex { p, t_in, t_out }
+                })
+                .collect(),
+            closed: self.closed,
+        }
+    }
+
     /// Mean of the vertex positions.
     pub fn centroid(&self) -> Vec2 {
         if self.vertices.is_empty() {
@@ -345,29 +366,41 @@ impl MaskMode {
     }
 }
 
-/// Mask tracking method (Premiere's wrench menu next to the tracking buttons).
+/// Mask tracking method (Premiere's wrench menu + Affine & Planar Perspective tracking).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrackMethod {
     Position,
     PositionRotation,
     #[default]
     PositionScaleRotation,
+    Affine,
+    Perspective,
 }
 
 impl TrackMethod {
-    pub const ALL: [TrackMethod; 3] = [TrackMethod::Position, TrackMethod::PositionRotation, TrackMethod::PositionScaleRotation];
+    pub const ALL: [TrackMethod; 5] = [
+        TrackMethod::Position,
+        TrackMethod::PositionRotation,
+        TrackMethod::PositionScaleRotation,
+        TrackMethod::Affine,
+        TrackMethod::Perspective,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             TrackMethod::Position => "Position",
             TrackMethod::PositionRotation => "Position & Rotation",
             TrackMethod::PositionScaleRotation => "Position, Scale & Rotation",
+            TrackMethod::Affine => "Position, Scale, Rotation & Shear",
+            TrackMethod::Perspective => "Perspective (Planar)",
         }
     }
     pub fn from_name(s: &str) -> Option<Self> {
-        match s.to_ascii_lowercase().replace([' ', '_', '-', '&', ','], "").as_str() {
+        match s.to_ascii_lowercase().replace([' ', '_', '-', '&', ',', '(', ')'], "").as_str() {
             "position" => Some(TrackMethod::Position),
             "positionrotation" => Some(TrackMethod::PositionRotation),
             "positionscalerotation" => Some(TrackMethod::PositionScaleRotation),
+            "affine" | "shear" | "positionscalerotationshear" => Some(TrackMethod::Affine),
+            "perspective" | "planar" | "perspectiveplanar" | "homography" => Some(TrackMethod::Perspective),
             _ => None,
         }
     }

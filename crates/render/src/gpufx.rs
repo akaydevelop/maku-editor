@@ -531,6 +531,7 @@ pub const GPU_EFFECTS: &[&str] = &[
     "fc_glow",
     "fc_displace",
     "fc_turbulence",
+    "planar_tracker",
 ];
 
 fn affine_finite(m: &Affine) -> bool {
@@ -1103,6 +1104,7 @@ impl FxOp {
                 let b2 = gaussian_boxes(w, h, (glow.radius * 1.0 * 0.5).max(0.5), (glow.radius * 1.0 * 0.5).max(0.5));
                 FxOp::CraftGlow { glow, boxes: [b0, b1, b2] }
             }
+            "planar_tracker" => crate::planar::eval_planar_gpu(e, cx, w, h)?,
             _ => return None,
         })
     }
