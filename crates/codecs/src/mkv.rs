@@ -1183,7 +1183,8 @@ mod open_progress_tests {
         let payload: Arc<[u8]> = (0..600_000u32).map(|i| (i.wrapping_mul(31) & 0xFF) as u8).collect::<Vec<_>>().into();
         let reader: filmcraft_media::SharedReader = Arc::new(filmcraft_media::reader::MemReader(payload.clone()));
         let src = super::ReadAheadSrc::new(reader);
-        assert_eq!(src.len(), payload.len() as u64);
+        let total = u64::try_from(<[u8]>::len(&payload)).unwrap();
+        assert_eq!(src.len(), total);
 
         // Sequential reads across buffer boundaries.
         let mut buf = vec![0u8; 70_000];
@@ -1195,10 +1196,10 @@ mod open_progress_tests {
         let mut small = [0u8; 64];
         src.read_at(12, &mut small).unwrap();
         assert_eq!(&small[..], &payload[12..76]);
-        let tail_off = payload.len() as u64 - 64;
+        let tail_off = total - 64;
         src.read_at(tail_off, &mut small).unwrap();
         assert_eq!(&small[..], &payload[tail_off as usize..]);
         // Past EOF fails cleanly.
-        assert!(src.read_at(payload.len() as u64 - 10, &mut small).is_err());
+        assert!(src.read_at(total - 10, &mut small).is_err());
     }
 }
