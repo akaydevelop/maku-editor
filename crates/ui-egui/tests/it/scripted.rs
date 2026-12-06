@@ -88,7 +88,7 @@ fn insert_from_source_ripples_the_sequence() {
     let item = first_media_item(&project).unwrap_or_else(|| panic!("no media item in {project}"));
     let dur0 = d.sequence()["duration"].as_i64().unwrap();
     d.exec("source.open", json!({"item": item}));
-    let rate = &d.sequence()["settings"]["frame_rate"];
+    let rate = &d.sequence()["settings"]["frameRate"];
     let (num, den) = (rate["num"].as_i64().unwrap(), rate["den"].as_i64().unwrap());
     let tick = |f: i64| f * 254_016_000_000 * den / num;
     d.exec("project.setMarks", json!({"item": item, "in": tick(24), "out": tick(47)}));
@@ -249,7 +249,7 @@ fn trim_monitor_buttons_and_dynamic_jkl_trimming() {
     }
     let (clip, cut) = first_cut(&mut d);
     let fd = {
-        let rate = &d.sequence()["settings"]["frame_rate"];
+        let rate = &d.sequence()["settings"]["frameRate"];
         254_016_000_000 * rate["den"].as_i64().unwrap() / rate["num"].as_i64().unwrap()
     };
     // Selecting an edit point turns the Program monitor into the Trim Monitor.
@@ -551,7 +551,7 @@ fn eyedropper_picks_a_key_color_on_a_selected_clip() {
 fn engine_execute_never_opens_a_parameter_dialog() {
     let mut d = Driver::demo();
     let r = d.exec("sequence.settings", json!({}));
-    assert!(r["settings"]["width"].is_u64() && r["settings"]["frame_rate"].is_object(), "the settings, not a dialog: {r}");
+    assert!(r["settings"]["width"].is_u64() && r["settings"]["frameRate"].is_object(), "the settings, not a dialog: {r}");
     assert!(d.inspect()["dialog"].is_null(), "no dialog opened");
     // malformed parameters are the engine's to refuse, not a request for the settings
     let v = d.call("engine.execute", json!({"command": "sequence.settings", "params": []}));
@@ -563,7 +563,7 @@ fn engine_execute_never_opens_a_parameter_dialog() {
     // with parameters it applies, as before
     let r = d.exec("sequence.settings", json!({"maxRenderQuality": true}));
     assert!(r["scaledClips"].is_u64(), "{r}");
-    assert_eq!(d.sequence()["settings"]["max_render_quality"], json!(true));
+    assert_eq!(d.sequence()["settings"]["maxRenderQuality"], json!(true));
     // the menu form still opens the dialog
     let r = d.ok("ui.menu.invoke", json!({"id": "sequence.settings"}));
     assert_eq!(r["dialog"], json!("sequenceSettings"), "{r}");

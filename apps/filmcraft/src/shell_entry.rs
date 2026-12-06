@@ -107,6 +107,7 @@ pub fn remove_in(place: &Place) -> Result<Status, String> {
 }
 
 /// Whether two paths name the same program (Windows paths ignore case and may differ in `\\?\`).
+#[cfg(target_os = "windows")]
 fn same_program(a: &Path, b: &Path) -> bool {
     let plain = |p: &Path| {
         let canonical = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());

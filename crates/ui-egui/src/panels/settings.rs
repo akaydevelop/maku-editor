@@ -800,7 +800,7 @@ fn custom(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft, name: &str
             if app.hooks.agent_control.is_none() {
                 note(ui, &t, tl!("Not available in this session: it was started with its own control port."));
             } else if let Some(port) = app.agent_control_port() {
-                note(ui, &t, &tlf!("Agent control on, port {port}. Run filmcraft-cli mcp --bridge auto to connect.", port = port));
+                note(ui, &t, &tlf!("Agent control on, port {port}. Run maku-editor-cli mcp --bridge auto to connect.", port = port));
             } else if let Some(error) = app.agent_control_error() {
                 note(ui, &t, &tlf!("Agents cannot control this window: {error}", error = error));
             } else {

@@ -7,13 +7,13 @@ FilmCraft from an agent. Part 2 covers developing FilmCraft as an agent.
 
 ## 1. MCP server
 
-`filmcraft-cli mcp` serves MCP on stdio. It has two modes:
+`maku-editor-cli mcp` serves MCP on stdio. It has two modes:
 
 | Mode | Command | What it drives |
 |---|---|---|
-| Headless | `filmcraft-cli mcp --demo` or `--project p.fcproj` (neither = empty project) | an in-process engine session, no window |
-| Bridge (recommended) | `filmcraft-cli mcp --bridge auto` | the desktop app you already have open, once you turn on **Let agents control this window** |
-| Bridge, fixed port | `filmcraft-cli mcp --bridge 127.0.0.1:9886` | an app started with `filmcraft --control 9886` and `FILMCRAFT_CONTROL_TOKEN` |
+| Headless | `maku-editor-cli mcp --demo` or `--project p.fcproj` (neither = empty project) | an in-process engine session, no window |
+| Bridge (recommended) | `maku-editor-cli mcp --bridge auto` | the desktop app you already have open, once you turn on **Let agents control this window** |
+| Bridge, fixed port | `maku-editor-cli mcp --bridge 127.0.0.1:9886` | an app started with `filmcraft --control 9886` and `FILMCRAFT_CONTROL_TOKEN` |
 
 ### The recommended way: the window you have open
 
@@ -24,11 +24,11 @@ edit then goes through the normal commands, shows up at once, and can be undone 
 2. Settings ▸ General ▸ turn on **Let agents control this window** and press OK. The status bar
    says "Agent control on, port N". The setting is off by default and is remembered; turn it off
    to close the door again.
-3. Run `filmcraft-cli mcp --bridge auto` (every `filmcraft-cli` command takes `--bridge auto`).
+3. Run `maku-editor-cli mcp --bridge auto` (every `maku-editor-cli` command takes `--bridge auto`).
 
 While the setting is on, the app listens on a free port on 127.0.0.1 with a fresh random token and
 writes `{port, token, pid}` to `agent-control.json` in its data folder (`--data-dir`, or the
-default one; the folder `filmcraft-cli` also uses unless you pass `--data-dir`). The file is
+default one; the folder `maku-editor-cli` also uses unless you pass `--data-dir`). The file is
 readable only by your user (mode 0600 on Linux and macOS; in your private profile folder on
 Windows) and is deleted when the setting is turned off or the app closes. The token is never put
 in a log, a command line or the window. `--bridge auto` reads that file, checks that the port
@@ -36,7 +36,7 @@ answers, and says what to do when it does not ("open the app and turn on ..."). 
 `--control` is already listening, so the setting does nothing there.
 
 If a program changes the project file under an open window anyway (for example a headless
-`filmcraft-cli --project` save), the window shows "<name> was changed by another program." with
+`maku-editor-cli --project` save), the window shows "<name> was changed by another program." with
 **Reload** and **Keep my version** (it says when reloading discards unsaved changes). Agents can run
 `file.reloadFromDisk` for the same thing; it replaces the open project and clears its undo history,
 like Revert.
@@ -92,19 +92,19 @@ returns `{"removed": true}` or `{"removed": false}` (no keyframe sat exactly at 
 
 ### From an installed release
 
-The release packages ship `filmcraft-cli` alongside the desktop app, so no build is needed:
+The release packages ship `maku-editor-cli` alongside the desktop app, so no build is needed:
 
 | Install | CLI |
 |---|---|
-| Windows (MSI) | `%LOCALAPPDATA%\Programs\ArtCraft\FilmCraft\filmcraft-cli.exe` by default (`C:\Program Files\ArtCraft\FilmCraft\filmcraft-cli.exe` for an all-users install, under `Program Files (x86)` instead for the 32-bit build, or wherever you installed it otherwise), not on `PATH` |
+| Windows (MSI) | `%LOCALAPPDATA%\Programs\ArtCraft\FilmCraft\maku-editor-cli.exe` by default (`C:\Program Files\ArtCraft\FilmCraft\maku-editor-cli.exe` for an all-users install, under `Program Files (x86)` instead for the 32-bit build, or wherever you installed it otherwise), not on `PATH` |
 | Linux (deb, rpm) | `/usr/bin/filmcraft-cli` |
 | macOS | the separate `filmcraft-cli-<version>-macos-<arch>.zip` release asset (the `.app` holds only the desktop app) |
 
 ```sh
 # Windows (PowerShell), default install folder
-claude mcp add filmcraft -- "$env:LOCALAPPDATA\Programs\ArtCraft\FilmCraft\filmcraft-cli.exe" mcp
+claude mcp add filmcraft -- "$env:LOCALAPPDATA\Programs\ArtCraft\FilmCraft\maku-editor-cli.exe" mcp
 # Linux, or macOS with the CLI unzipped onto PATH
-claude mcp add filmcraft -- filmcraft-cli mcp
+claude mcp add filmcraft -- maku-editor-cli mcp
 ```
 
 ### Tools
@@ -157,7 +157,7 @@ driven one app can drive the others.
 
 ### Big sequences: inspect filters
 
-`sequence_inspect` (also `sequence.inspect`, and `filmcraft-cli inspect sequence`) takes optional filters; with none, the
+`sequence_inspect` (also `sequence.inspect`, and `maku-editor-cli inspect sequence`) takes optional filters; with none, the
 reply is exactly the full inspection.
 
 | Param | Meaning | CLI |
@@ -180,7 +180,7 @@ everything the batch did is taken back (project, selection, playhead; the redo s
 and the reply has `rolledBack: true` and `failedStep: {index, id, error}`. `atomic` implies stopping at the
 failure. Files already written (`file.save`, exports, imports into the disk) are not taken back.
 
-The same works across calls, and in `filmcraft-cli run` scripts: `history.beginGroup {label?}` starts a
+The same works across calls, and in `maku-editor-cli run` scripts: `history.beginGroup {label?}` starts a
 group, `history.endGroup {revert?}` ends it: the edits since become one undo step called `label` (without a
 label they stay separate steps, which is how `atomic` alone works), or with `revert: true` are all taken
 back. Groups nest: an inner group with a label is one step, and the outer label wins for the whole; an
@@ -254,7 +254,7 @@ adds a 0:00 line. The Markers menu has Export Chapter List….
 ### Render and export for review copies
 
 - **Which sequence.** `file.exportMedia`, `export.queue.add` (`sequence`, and `sequences` for several),
-  `export.resolve`, `export.quick`, the MCP `render_frame` / `render_preview` and `filmcraft-cli export` /
+  `export.resolve`, `export.quick`, the MCP `render_frame` / `render_preview` and `maku-editor-cli export` /
   `render` (`--sequence`) take an id or a name. The sequence is rendered where it is: the project, its
   dirty flag and the active sequence stay as they were. A name matches exactly, else ignoring case; a
   name several sequences carry, or none, is an error that lists the candidates.
@@ -275,7 +275,7 @@ adds a 0:00 line. The Markers menu has Export Chapter List….
 - **Review proxy.** The built-in preset `Review proxy (540p)` (short name `review`): H.264, 540 lines,
   30 fps, VBR about 2 Mbps (max 2.5), AAC 128 kbps stereo, faststart. It is in `export --list-presets`
   and the Export screen.
-- **CLI progress.** `filmcraft-cli export` follows the export job and prints, to stderr and at most once
+- **CLI progress.** `maku-editor-cli export` follows the export job and prints, to stderr and at most once
   a second, `export 42%  frame 1234/2950  0:12 elapsed  ~0:17 left` (from the job's own counters).
   `--progress json` prints JSON lines on stdout instead: `{"event":"progress","percent":42.0,"done":1234,
   "total":2950,"unit":"frames","elapsedSeconds":12.3,"etaSeconds":17.0,"status":"..."}` (and `item` /
@@ -314,13 +314,13 @@ progress and stop it:
   name the first still as `path`, the name `file.import` takes for the sequence, and the two commands
   add `lastPath`, the last still, and `basePath`, the name the stills are numbered from (a cancelled
   long export's clean-up removes only the stills numbered from `basePath` with the digits of
-  `lastPath`, up to it). `filmcraft-cli export` prints the first and the last.
+  `lastPath`, up to it). `maku-editor-cli export` prints the first and the last.
 - `file.exportMedia`, `export.quick`, `export.resolve` and `export.queue.add` also return `warnings` (an array of
   strings, empty when none). If the default or explicitly selected In/Out range covers one
   sequence frame and at least one mark is set, the warning suggests `range: "entire"` (#3364).
   The export still succeeds, including with `wait: true` over MCP or the bridge. Explicit custom,
   work-area and entire-sequence ranges are unchanged and do not warn. Queue additions collect
-  warnings from the newly added ranges. `filmcraft-cli export` (including `--queue`)
+  warnings from the newly added ranges. `maku-editor-cli export` (including `--queue`)
   also prints the warning on stderr and suggests `--range entire`; the warning does not change
   the exit status. Frame counts here use the sequence rate, even when the export rate differs.
 - A finished export's `result` (`file.exportMedia` with `wait: true`, its job in `jobs.list`, each
@@ -330,10 +330,10 @@ progress and stop it:
   no driver…) the software encoder runs, and `result.warnings` says so with the reason when there is
   one, e.g. `hardware encoding declined (NVENC: two-pass VBR); the software H.264 encoder ran`. The
   app logs the same line as a warning and shows it in Events after the job's "Finished" line, and
-  `filmcraft-cli export` (with or without `--queue`) prints it on stderr.
+  `maku-editor-cli export` (with or without `--queue`) prints it on stderr.
 - Bridge mode works the same way: the export runs as an app job (the app stays responsive and shows
   "Exporting… NN%" in its status bar) and the call returns when it is written, however long it
-  takes. `filmcraft-cli --bridge … exec file.exportMedia … wait=true` blocks the same way.
+  takes. `maku-editor-cli --bridge … exec file.exportMedia … wait=true` blocks the same way.
 
 ## 2. Control channel
 
@@ -396,34 +396,34 @@ Notes:
 - `timeline.move` takes linked partners along while Linked Selection is on: moving a picture
   clip moves its sound by the same offset (pass `"linked": false` to move only the listed clips).
   It returns `{"moved": [ids]}`, every clip that moved.
-- Without a window, `filmcraft-cli run script.jsonl` (lines of `{"id":"…","params":{…}}`) runs the
+- Without a window, `maku-editor-cli run script.jsonl` (lines of `{"id":"…","params":{…}}`) runs the
   same commands headlessly. See §2b for the rest of the CLI.
 
 ## 2b. Command-line interface
 
 Every command is also one shell call away. Options go anywhere; output is JSON; exit status is 0 on
-success, 1 when a command fails and 2 on a usage error. `filmcraft-cli help`, `filmcraft-cli --help`
-and `filmcraft-cli -h` print the reference and exit successfully.
-If the reader of stdout closes the pipe early (`filmcraft-cli commands | head`), the CLI drops the rest
+success, 1 when a command fails and 2 on a usage error. `maku-editor-cli help`, `maku-editor-cli --help`
+and `maku-editor-cli -h` print the reference and exit successfully.
+If the reader of stdout closes the pipe early (`maku-editor-cli commands | head`), the CLI drops the rest
 of its output but still finishes the work, saves included, and the exit status still reports
 failures; any other stdout write error is reported and makes the status 1.
 
 ```sh
-filmcraft-cli commands razor                     # find ids (add --json for machine output)
-filmcraft-cli describe timeline.razor            # one command: menu, shortcut, params, enabled now
-filmcraft-cli --demo inspect sequence            # project / sequence as JSON
-filmcraft-cli --project p.fcproj --save exec timeline.razor seconds=3.5
-filmcraft-cli --project p.fcproj exec effects.apply '{"effect":"Gaussian Blur"}'
-filmcraft-cli --project p.fcproj exec markers.exportCsv path=review.csv
-filmcraft-cli --project p.fcproj --save import a.mov b.wav
-filmcraft-cli --project p.fcproj export out.mp4  # format from the extension; waits for the job
-filmcraft-cli --project p.fcproj export out --preset "YouTube 1080p Full HD" --start 0 --end 10
-filmcraft-cli export --list-presets prores       # built-in + user presets (--data-dir for another library)
-filmcraft-cli --project p.fcproj export short.mp4 --sequence "Short 1" --preset review   # one sequence, small review copy
-filmcraft-cli --project p.fcproj export out.mp4 --height 540 --fps 30 --bitrate 2M --progress json
-filmcraft-cli --project p.fcproj exec export.queue.add preset="Apple ProRes 422 HQ" path=renders/ start=true wait=true
-echo '{"id":"file.newBin","params":{"name":"Selects"}}' | filmcraft-cli --project p.fcproj --save run -
-filmcraft-cli --bridge 127.0.0.1:9886 exec window.workspace.color   # the running app
+maku-editor-cli commands razor                     # find ids (add --json for machine output)
+maku-editor-cli describe timeline.razor            # one command: menu, shortcut, params, enabled now
+maku-editor-cli --demo inspect sequence            # project / sequence as JSON
+maku-editor-cli --project p.fcproj --save exec timeline.razor seconds=3.5
+maku-editor-cli --project p.fcproj exec effects.apply '{"effect":"Gaussian Blur"}'
+maku-editor-cli --project p.fcproj exec markers.exportCsv path=review.csv
+maku-editor-cli --project p.fcproj --save import a.mov b.wav
+maku-editor-cli --project p.fcproj export out.mp4  # format from the extension; waits for the job
+maku-editor-cli --project p.fcproj export out --preset "YouTube 1080p Full HD" --start 0 --end 10
+maku-editor-cli export --list-presets prores       # built-in + user presets (--data-dir for another library)
+maku-editor-cli --project p.fcproj export short.mp4 --sequence "Short 1" --preset review   # one sequence, small review copy
+maku-editor-cli --project p.fcproj export out.mp4 --height 540 --fps 30 --bitrate 2M --progress json
+maku-editor-cli --project p.fcproj exec export.queue.add preset="Apple ProRes 422 HQ" path=renders/ start=true wait=true
+echo '{"id":"file.newBin","params":{"name":"Selects"}}' | maku-editor-cli --project p.fcproj --save run -
+maku-editor-cli --bridge 127.0.0.1:9886 exec window.workspace.color   # the running app
 ```
 
 `key=value` values are parsed as JSON when they can be (`3.5`, `true`, `[1,2]`), otherwise taken as

@@ -1,10 +1,10 @@
 //! FilmCraft headless CLI: every engine command is one shell call away, for scripts and AI agents.
 //!
-//! Run `filmcraft-cli help` for the full reference (also in docs/agents.md).
+//! Run `maku-editor-cli help` for the full reference (also in docs/agents.md).
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
-/// `println!` that doesn't panic when stdout is closed (`filmcraft-cli commands | head`) with
+/// `println!` that doesn't panic when stdout is closed (`maku-editor-cli commands | head`) with
 /// "failed printing to stdout: Broken pipe (os error 32)". Once stdout has failed, later output is
 /// dropped and the work goes on: see `stdout_failed`.
 macro_rules! outln {
@@ -58,15 +58,15 @@ fn stdout_failed(e: std::io::Error) {
     if STDOUT_GONE.swap(true, Ordering::Relaxed) || e.kind() == std::io::ErrorKind::BrokenPipe {
         return;
     }
-    diag(format_args!("filmcraft-cli: can't write to stdout: {e}"));
+    diag(format_args!("maku-editor-cli: can't write to stdout: {e}"));
     STDOUT_ERROR.store(true, Ordering::Relaxed);
 }
 
 const HELP: &str = "\
-filmcraft-cli: drive FilmCraft from the shell (headless engine, or the live app with --bridge)
+maku-editor-cli: drive Maku Editor from the shell (headless engine, or the live app with --bridge)
 
 USAGE
-  filmcraft-cli [OPTIONS] <SUBCOMMAND> [ARGS]
+  maku-editor-cli [OPTIONS] <SUBCOMMAND> [ARGS]
 
 SUBCOMMANDS
   exec <id> [key=value ...]     run one command; prints its result as JSON
@@ -160,7 +160,7 @@ fn diag(msg: std::fmt::Arguments) {
 }
 
 fn usage(msg: impl std::fmt::Display) -> ! {
-    diag(format_args!("filmcraft-cli: {msg}\nRun `filmcraft-cli help` for usage."));
+    diag(format_args!("maku-editor-cli: {msg}\nRun `maku-editor-cli help` for usage."));
     std::process::exit(2)
 }
 
@@ -184,7 +184,7 @@ async fn write_file(path: impl Into<std::path::PathBuf>, data: Vec<u8>) -> std::
 }
 
 fn fail(msg: impl std::fmt::Display) -> ! {
-    diag(format_args!("filmcraft-cli: {msg}"));
+    diag(format_args!("maku-editor-cli: {msg}"));
     std::process::exit(1)
 }
 
@@ -378,12 +378,12 @@ fn desktop_launch_profile_argument(arg: &str) -> bool {
 async fn cli() {
     let raw: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     if let Some(found) = raw.iter().find(|arg| desktop_launch_profile_argument(arg)) {
-        eprintln!("filmcraft-cli: {found} belongs to the FilmCraft desktop app's Launcher profile; the CLI has no launch profile");
+        eprintln!("maku-editor-cli: {found} belongs to the FilmCraft desktop app's Launcher profile; the CLI has no launch profile");
         std::process::exit(2);
     }
     // `std::env::args` panics on an argument that is not Unicode (a Linux file name in Latin-1)
     let a = Args::parse(raw);
-    // `--help` anywhere (`filmcraft-cli --help`, `filmcraft-cli export --help`) prints the reference:
+    // `--help` anywhere (`maku-editor-cli --help`, `maku-editor-cli export --help`) prints the reference:
     // the parser takes it as a flag option, so it never reaches the subcommand match.
     if a.flag("--help") {
         out!("{HELP}");
@@ -391,7 +391,7 @@ async fn cli() {
     }
     // `--version` anywhere and `-V` as the subcommand, also after global options (`--demo --version`, #710).
     if a.wants_version() {
-        outln!("filmcraft-cli {}", env!("CARGO_PKG_VERSION"));
+        outln!("maku-editor-cli {}", filmcraft_engine::MAKU_VERSION);
         return;
     }
     register_hardware_decoders();
@@ -399,7 +399,7 @@ async fn cli() {
     let Some(cmd) = a.pos(0) else { usage("missing subcommand") };
     match cmd {
         "help" | "-h" => out!("{HELP}"),
-        "version" => outln!("filmcraft-cli {}", env!("CARGO_PKG_VERSION")),
+        "version" => outln!("maku-editor-cli {}", filmcraft_engine::MAKU_VERSION),
         "probe" => cli_probe(&a).await,
         "bench-decode" => cli_bench_decode(&a).await,
         "commands" | "describe" => cli_commands(&a, cmd).await,
@@ -446,7 +446,7 @@ async fn cli_commands(a: &Args, cmd: &str) {
         let id = a.pos(1).unwrap_or_else(|| usage("describe <id>"));
         match list.iter().find(|c| c["id"] == id) {
             Some(c) => print(a, c),
-            None => fail(format!("unknown command `{id}` (try `filmcraft-cli commands {id}`)")),
+            None => fail(format!("unknown command `{id}` (try `maku-editor-cli commands {id}`)")),
         }
         return;
     }
@@ -665,10 +665,10 @@ async fn cli_export(a: &Args) {
             let written = written_paths(&v, out).join(", ");
             for warning in v.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
                 let hint = if warning == filmcraft_engine::export_tools::SINGLE_FRAME_WARNING { " (CLI: --range entire)" } else { "" };
-                diag(format_args!("filmcraft-cli: warning: {warning}{hint}"));
+                diag(format_args!("maku-editor-cli: warning: {warning}{hint}"));
             }
             for warning in export_warnings(&v) {
-                diag(format_args!("filmcraft-cli: warning: {warning}"));
+                diag(format_args!("maku-editor-cli: warning: {warning}"));
             }
             check_offline(a, &offline_media(&v), &format!("export: {written}"));
             diag(format_args!("exported {written} in {:.1}s", t0.elapsed().as_secs_f64()));
@@ -781,7 +781,7 @@ fn export_warnings(result: &Value) -> Vec<&str> {
 /// One stderr line per offline item that rendered as placeholder frames (#1054).
 fn offline_warning(offline: &[Value]) -> String {
     let s = |o: &Value, k: &str| o.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    let mut msg = format!("filmcraft-cli: warning: {} offline media item(s) rendered as placeholder frames:", offline.len());
+    let mut msg = format!("maku-editor-cli: warning: {} offline media item(s) rendered as placeholder frames:", offline.len());
     for o in offline {
         let id = o.get("item").and_then(Value::as_u64).map(|i| i.to_string()).unwrap_or_default();
         msg.push_str(&format!("\n  item {id} {} ({}): {}", s(o, "name"), s(o, "status"), s(o, "path")));

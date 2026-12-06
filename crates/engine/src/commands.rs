@@ -2887,7 +2887,7 @@ fn build() -> Vec<CommandSpec> {
                 // undo step (#1540)
                 if reports_only(CMD, p) {
                     let q = s.project.sequence(id).ok_or(EngineError::NoSequence)?;
-                    return Ok(json!({"settings": q.settings}));
+                    return Ok(json!({"settings": crate::agent_api::settings_json(&q.settings)}));
                 }
                 if !p.is_object() {
                     return Err(bad(CMD, "`params` must be an object"));
@@ -5489,7 +5489,7 @@ pub fn inspect_sequence(s: &Session, id: ItemId, q: &filmcraft_project::Sequence
     json!({
         "id": id.0,
         "name": s.project.item(id).map(|i| i.name.clone()),
-        "settings": q.settings,
+        "settings": crate::agent_api::settings_json(&q.settings),
         "duration": q.duration().0,
         "durationFrames": f1 - f0,
         "playhead": s.state.playheads.get(&id).map(|t| t.0),

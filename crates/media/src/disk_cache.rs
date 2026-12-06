@@ -144,11 +144,7 @@ fn sanitize_key(key: &str) -> Option<String> {
     if key.is_empty() || key.len() > 160 {
         return None;
     }
-    if key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) && !key.contains("..") {
-        Some(key.to_string())
-    } else {
-        None
-    }
+    if key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) && !key.contains("..") { Some(key.to_string()) } else { None }
 }
 
 fn real_dir(dir: &Path) -> bool {

@@ -1,4 +1,4 @@
-//! Mod: the file that lets `filmcraft-cli mcp --bridge auto` find the running app.
+//! Mod: the file that lets `maku-editor-cli mcp --bridge auto` find the running app.
 //!
 //! When Settings ▸ General ▸ "Let agents control this window" is on, the app listens on a free
 //! loopback port with a fresh random token and writes `{port, token, pid}` to

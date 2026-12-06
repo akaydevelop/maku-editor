@@ -402,7 +402,7 @@ fn time_zoom_bar_zooms_and_scrolls_the_monitor_ruler() {
     let mut d = Driver::demo();
     let seq = d.exec("sequence.inspect", json!({}));
     let duration = num(&seq["duration"]);
-    let rate = &seq["settings"]["frame_rate"];
+    let rate = &seq["settings"]["frameRate"];
     let frames = duration * num(&rate["num"]) / num(&rate["den"]) / 254_016_000_000.0;
     let track = d.rect("program.zoomBar.track");
     assert!((d.rect("program.zoomBar")[2] - track[2]).abs() < 0.5, "the whole sequence at first");

@@ -10,6 +10,12 @@
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
+/// Mod: Maku Editor's own release number. Its updates come from the fork's releases
+/// (`maku-editor-<version>` tags), numbered apart from upstream FilmCraft's (the workspace
+/// version), so an upstream merge never makes the updater offer or skip a Maku release. Bump it for
+/// each release; the release workflow refuses a tag that doesn't match it.
+pub const MAKU_VERSION: &str = "1.2.0";
+
 pub mod aaf_omf;
 pub mod agent_api;
 pub mod agent_link;

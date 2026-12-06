@@ -1,7 +1,7 @@
 # Mod: Maku Editor releases on the fork (akaydevelop/maku-editor), Windows and Linux only.
 #
 # Push a tag `maku-editor-<version>` (the version must equal `MAKU_VERSION` in
-# crates/ui-egui/src/lib.rs). The workflow builds both platforms and publishes a GitHub release
+# crates/engine/src/lib.rs). The workflow builds both platforms and publishes a GitHub release
 # with the asset names Maku Editor's updater looks for:
 #   maku-editor-<version>-windows-x64-portable.zip
 #   maku-editor-<version>-linux-x86_64.tar.gz
@@ -38,9 +38,9 @@ jobs:
         run: |
           tag="${GITHUB_REF_NAME}"
           version="${tag#maku-editor-}"
-          code=$(sed -n 's/^pub const MAKU_VERSION: &str = "\(.*\)";/\1/p' crates/ui-egui/src/lib.rs)
+          code=$(sed -n 's/^pub const MAKU_VERSION: &str = "\(.*\)";/\1/p' crates/engine/src/lib.rs)
           if [ "$version" != "$code" ]; then
-            echo "::error::Tag $tag does not match MAKU_VERSION \"$code\" in crates/ui-egui/src/lib.rs"
+            echo "::error::Tag $tag does not match MAKU_VERSION \"$code\" in crates/engine/src/lib.rs"
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -53,14 +53,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Build
-        run: cargo build --release --locked -p filmcraft
+        run: cargo build --release --locked -p filmcraft -p filmcraft-cli
       - name: Package (portable zip)
         shell: pwsh
         run: |
           $v = "${{ needs.version.outputs.version }}"
           $out = "dist\maku-editor"
           New-Item -ItemType Directory -Force $out | Out-Null
-          Copy-Item target\release\maku-editor.exe -Destination $out
+          Copy-Item target\release\maku-editor.exe, target\release\maku-editor-cli.exe -Destination $out
           Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE -Destination $out
           Compress-Archive -Path "$out\*" -DestinationPath "dist\maku-editor-$v-windows-x64-portable.zip"
       - uses: actions/upload-artifact@v4
@@ -84,13 +84,13 @@ jobs:
             libgtk-3-dev libxdo-dev
       - uses: dtolnay/rust-toolchain@stable
       - name: Build
-        run: cargo build --release --locked -p filmcraft
+        run: cargo build --release --locked -p filmcraft -p filmcraft-cli
       - name: Package (tar.gz)
         run: |
           v="${{ needs.version.outputs.version }}"
           out="dist/maku-editor-$v-linux-x86_64"
           mkdir -p "$out"
-          cp target/release/maku-editor "$out/"
+          cp target/release/maku-editor target/release/maku-editor-cli "$out/"
           cp assets/app-icon/hicolor/256x256/apps/ai.storyteller.filmcraft.png "$out/maku-editor.png"
           cp README.md "$out/"
           for f in LICENSE-MIT LICENSE-APACHE; do [ -f "$f" ] && cp "$f" "$out/"; done
@@ -122,7 +122,7 @@ jobs:
           cat > notes.md <<EOF
           Maku Editor $v, a personal fork of FilmCraft.
 
-          - **Windows (x64):** unzip \`maku-editor-$v-windows-x64-portable.zip\` and run \`maku-editor.exe\`.
+          - **Windows (x64):** unzip \`maku-editor-$v-windows-x64-portable.zip\` and run \`maku-editor.exe\`. \`maku-editor-cli.exe\` is the command-line tool and MCP server for agents.
           - **Linux (x86_64):** extract \`maku-editor-$v-linux-x86_64.tar.gz\` and run \`maku-editor\`.
 
           Builds are not code-signed. Maku Editor checks this repository (not stock FilmCraft's) for updates.

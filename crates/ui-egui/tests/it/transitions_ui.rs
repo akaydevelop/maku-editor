@@ -88,7 +88,7 @@ impl Driver {
 
     fn rate(&mut self) -> (i64, i64) {
         let q = self.exec("sequence.inspect", json!({}));
-        (q["settings"]["frame_rate"]["num"].as_i64().unwrap(), q["settings"]["frame_rate"]["den"].as_i64().unwrap())
+        (q["settings"]["frameRate"]["num"].as_i64().unwrap(), q["settings"]["frameRate"]["den"].as_i64().unwrap())
     }
 }
 

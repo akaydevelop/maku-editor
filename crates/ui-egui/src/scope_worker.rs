@@ -104,6 +104,15 @@ impl ScopeWorker {
         st.pending.contains_key(slot) || st.running.contains_key(slot)
     }
 
+    /// Drop queued scope jobs and cached results (e.g. when switching projects) so pending jobs
+    /// release the previous project's media pool immediately.
+    pub fn clear(&self) {
+        let mut st = self.state();
+        st.pending.clear();
+        st.done.clear();
+        st.failed.clear();
+    }
+
     fn has_thread(&self) -> bool {
         // the worker thread holds the only other reference
         Arc::strong_count(&self.shared) > 1
@@ -311,5 +320,29 @@ mod tests {
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
             "the queued job must be dropped without running"
         );
+    }
+
+    #[test]
+    fn clear_drops_queued_scope_jobs_and_cached_results() {
+        let w = ScopeWorker::new();
+        let ctx = egui::Context::default();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        w.submit(&ctx, "block", 1, move || {
+            let _ = rx.recv_timeout(Duration::from_secs(5));
+            None
+        });
+        while !w.busy("block") || w.state().pending.contains_key("block") {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let held = Arc::new(());
+        let weak = Arc::downgrade(&held);
+        w.submit(&ctx, "sig", 1, move || {
+            let _keep = held;
+            None
+        });
+        assert_eq!(weak.strong_count(), 1);
+        w.clear();
+        assert_eq!(weak.strong_count(), 0, "clear() must drop pending scope jobs immediately");
+        let _ = tx.send(());
     }
 }

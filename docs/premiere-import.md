@@ -8,12 +8,12 @@ New code is MIT OR Apache-2.0.
 
 ```sh
 # Substitute your project and NEW destination. A rendered preview is not required.
-filmcraft-cli --save-as /path/to/episode.fcproj exec premiere.import \
+maku-editor-cli --save-as /path/to/episode.fcproj exec premiere.import \
   '{"path":"/path/to/source.prproj","destination":"/path/to/episode-media","mediaMode":"link"}'
 ```
 
 The same JSON command works through MCP `command_run` or the desktop control channel.
-File → Import and `filmcraft-cli import source.prproj` also dispatch to this importer. Their
+File → Import and `maku-editor-cli import source.prproj` also dispatch to this importer. Their
 default is linked media and a new `source.filmcraft-import-N` directory beside the source project.
 File → Import says in the status line how many warnings the import reported, and the first.
 Use the explicit command for a custom destination, copied media or frame rate. An existing
@@ -48,7 +48,7 @@ available import-time hashes, source tree and warnings independently of timeline
 For an explicit, potentially expensive inspection of current media, use:
 
 ```sh
-filmcraft-cli --project /path/to/episode.fcproj exec premiere.hashMedia '{"import":"/path/to/episode-media"}'
+maku-editor-cli --project /path/to/episode.fcproj exec premiere.hashMedia '{"import":"/path/to/episode-media"}'
 ```
 
 `import` is the import's `destination` as `premiere.import` returned it (or the `source.prproj`

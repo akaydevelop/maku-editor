@@ -4454,7 +4454,7 @@
 	Add to Start menu	Adicionar ao Menu Iniciar
 	Agent control off	Controle de agentes desativado
 	Agent control on, port {port}	Controle de agentes ativado, porta {port}
-	Agent control on, port {port}. Run filmcraft-cli mcp --bridge auto to connect.	Controle de agentes ativado, porta {port}. Execute filmcraft-cli mcp --bridge auto para conectar.
+	Agent control on, port {port}. Run maku-editor-cli mcp --bridge auto to connect.	Controle de agentes ativado, porta {port}. Execute maku-editor-cli mcp --bridge auto para conectar.
 	Agents cannot control this window: {error}	Os agentes não podem controlar esta janela: {error}
 	Apps that allow programs by name, and the taskbar, can then find it.	Programas que autorizam aplicativos pelo nome, e a barra de tarefas, poderão encontrá-lo.
 	Keep my version	Manter minha versão
@@ -4472,3 +4472,10 @@
 	This build cannot add itself to the Start menu.	Esta compilação não pode se adicionar ao Menu Iniciar.
 	This copy of Maku Editor cannot add itself to the Start menu.	Esta cópia do Maku Editor não pode se adicionar ao Menu Iniciar.
 	Update Start menu entry	Atualizar atalho no Menu Iniciar
+	Export Chapter List…	Exportar lista de capítulos…
+	Punch In	Aproximar (punch-in)
+	Begin Undo Group	Iniciar grupo de desfazer
+	End Undo Group	Encerrar grupo de desfazer
+	Inspect Sequence	Inspecionar sequência
+	List Fonts	Listar fontes
+	Not now	Agora não

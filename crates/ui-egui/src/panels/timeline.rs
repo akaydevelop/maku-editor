@@ -103,8 +103,12 @@ pub struct TlState {
     snap_x: Option<f32>,
     pub peaks: Arc<Mutex<HashMap<PeakKey, Arc<Vec<(f32, f32)>>>>>,
     peaks_pending: Arc<Mutex<Vec<PeakKey>>>,
-    /// Flipped on project change so long waveform scans from a closed project stop promptly.
+    /// Flipped on project change (and on drop) so long waveform scans stop promptly.
     peaks_cancel: Arc<std::sync::atomic::AtomicBool>,
+    /// Bounded per-instance waveform scan workers (lazy-started; purged on project switch / drop).
+    peak_pool: waveforms::WaveformPool,
+    /// Bounded per-instance high-detail zoomed waveform worker (lazy-started; purged on reset / drop).
+    detail_pool: waveforms::WaveformPool,
     /// High-resolution PCM windows cached for zoomed-in waveforms (visible range + padding).
     detail_audio: Arc<Mutex<HashMap<PeakKey, waveforms::DetailWindow>>>,
     detail_pending: Arc<Mutex<Vec<PeakKey>>>,
@@ -112,6 +116,10 @@ pub struct TlState {
     /// the content key (see [`sequence_audio_key`]) the cached peaks of each sequence were made
     /// from, and the key worked out for the session revision last seen.
     seq_peak_keys: Arc<Mutex<HashMap<ItemId, u64>>>,
+    /// In-flight nested-sequence peak jobs: `ItemId -> content key` currently queued/mixing.
+    seq_peaks_pending: Arc<Mutex<HashMap<ItemId, u64>>>,
+    /// Per-sequence cancel flags so editing a nest immediately preempts its older mix job.
+    seq_peak_cancels: HashMap<ItemId, Arc<std::sync::atomic::AtomicBool>>,
     seq_keys_seen: HashMap<ItemId, (u64, u64)>,
     /// Source peak of each cached peak list (keyed by the list's address), for the waveform
     /// display gain: scanning the whole source per clip per frame cost more than drawing.
@@ -129,21 +137,40 @@ pub struct TlState {
 
 impl TlState {
     /// Forget cached waveform peaks: they are keyed by item id, and ids repeat across projects
-    /// (opening another project would otherwise show the old project's waveforms). Peak jobs
-    /// still running finish into the old maps and are dropped.
+    /// (opening another project would otherwise show the old project's waveforms). Queued peak
+    /// jobs are purged immediately so they release the previous project's media pool; any job
+    /// already running stops at its next cancel check and drops its output.
     pub fn reset_media_caches(&mut self) {
-        self.peaks_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.peaks_cancel.store(true, std::sync::atomic::Ordering::Release);
+        for c in self.seq_peak_cancels.values() {
+            c.store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.seq_peak_cancels.clear();
+        self.peak_pool.clear();
+        self.detail_pool.clear();
         self.peaks_cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.peaks = Default::default();
         self.peaks_pending = Default::default();
         self.detail_audio = Default::default();
         self.detail_pending = Default::default();
         self.seq_peak_keys = Default::default();
+        self.seq_peaks_pending = Default::default();
         self.seq_keys_seen.clear();
         self.peak_max.clear();
         self.duplicates = None;
         self.duplicates_pending = None;
         self.duplicates_done = Default::default();
+    }
+}
+
+impl Drop for TlState {
+    fn drop(&mut self) {
+        self.peaks_cancel.store(true, std::sync::atomic::Ordering::Release);
+        for c in self.seq_peak_cancels.values() {
+            c.store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.peak_pool.shutdown();
+        self.detail_pool.shutdown();
     }
 }
 

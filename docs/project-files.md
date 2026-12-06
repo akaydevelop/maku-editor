@@ -161,7 +161,7 @@ A crash, `kill -9` or power cut at any point leaves either the complete old file
 one. If a step fails, the temp file is removed and the old file is untouched.
 
 Atomic writes keep the file whole, but they don't merge: of two sessions that opened the same project,
-the one that saves last replaces what the other saved. `filmcraft-cli --save` runs take turns on a lock
+the one that saves last replaces what the other saved. `maku-editor-cli --save` runs take turns on a lock
 to avoid that ([agents.md](agents.md)); the desktop app and `mcp` sessions don't.
 
 ## Commands

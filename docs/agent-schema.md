@@ -87,7 +87,7 @@ times in ticks, `seconds` or `durationSeconds`.
 | Inspect | Meaning |
 |---|---|
 | `id`, `name` | the sequence's project item |
-| `settings` | frame size, rate, sample rate, drop frame ... |
+| `settings` | camelCase, the names `sequence.settings` takes: `width`, `height`, `frameRate {num, den}`, `fps` (number), `sampleRate`, `dropFrame`, `maxRenderQuality`, `color {workingSpace…}` ... (the .fcproj file itself stays snake_case) |
 | `duration`, `durationFrames` | length |
 | `playhead`, `in`, `out` | playhead and In / Out marks, ticks (`null` when unset) |
 | `selection` | selected clip ids |

@@ -3,56 +3,134 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::layout::Layout;
 use super::{Align2, Arc, Color32, FilmcraftApp, ItemId, Rect, Tick, Tokens, TrackItem, pos2, vec2};
 
-/// Small bounded background pool for waveform scanning so opening a project with many audio clips
-/// never spawns unbounded threads or blocks the UI thread.
+/// Small bounded per-instance background pool for waveform scanning so opening a project with many
+/// audio clips never spawns unbounded threads or blocks the UI thread, while resetting or closing
+/// a project immediately drops queued closures (and their `Arc<MediaPool>` references).
 #[cfg(not(target_arch = "wasm32"))]
-struct WaveformPool {
-    queue: Arc<(std::sync::Mutex<std::collections::VecDeque<Box<dyn FnOnce() + Send>>>, std::sync::Condvar)>,
+struct QueuedJob {
+    key: Option<super::PeakKey>,
+    job: Box<dyn FnOnce() + Send>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct PoolState {
+    queue: std::collections::VecDeque<QueuedJob>,
+    stop: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct PoolShared {
+    state: std::sync::Mutex<PoolState>,
+    cv: std::sync::Condvar,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub(super) struct WaveformPool {
+    shared: Option<Arc<PoolShared>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl WaveformPool {
-    fn new(name: &'static str, workers: usize) -> Self {
-        let queue: Arc<(std::sync::Mutex<std::collections::VecDeque<Box<dyn FnOnce() + Send>>>, std::sync::Condvar)> =
-            Arc::new((std::sync::Mutex::new(std::collections::VecDeque::new()), std::sync::Condvar::new()));
-        for i in 0..workers {
-            let q = queue.clone();
-            let _ = std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || {
-                loop {
-                    let job = {
-                        let (lock, cv) = &*q;
-                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                        while guard.is_empty() {
-                            guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+    fn ensure_started(&mut self, name: &'static str, workers: usize) -> &Arc<PoolShared> {
+        self.shared.get_or_insert_with(|| {
+            let shared = Arc::new(PoolShared { state: std::sync::Mutex::new(PoolState::default()), cv: std::sync::Condvar::new() });
+            for i in 0..workers {
+                let sh = shared.clone();
+                let _ = std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || {
+                    loop {
+                        let job = {
+                            let mut guard = sh.state.lock().unwrap_or_else(|e| e.into_inner());
+                            while !guard.stop && guard.queue.is_empty() {
+                                guard = sh.cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                            }
+                            if guard.stop {
+                                break;
+                            }
+                            guard.queue.pop_front()
+                        };
+                        if let Some(QueuedJob { job, .. }) = job {
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
                         }
-                        guard.pop_front()
-                    };
-                    if let Some(job) = job {
-                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                    }
+                });
+            }
+            shared
+        })
+    }
+
+    fn submit(&mut self, name: &'static str, workers: usize, key: Option<super::PeakKey>, front: bool, job: impl FnOnce() + Send + 'static) {
+        let shared = self.ensure_started(name, workers);
+        let mut replaced = Vec::new();
+        {
+            let mut guard = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.stop {
+                return;
+            }
+            if let Some(k) = key {
+                let mut i = 0;
+                while i < guard.queue.len() {
+                    if guard.queue[i].key == Some(k) {
+                        if let Some(old) = guard.queue.remove(i) {
+                            replaced.push(old);
+                        }
+                    } else {
+                        i += 1;
                     }
                 }
-            });
+            }
+            let item = QueuedJob { key, job: Box::new(job) };
+            if front {
+                guard.queue.push_front(item);
+            } else {
+                guard.queue.push_back(item);
+            }
+            shared.cv.notify_one();
         }
-        Self { queue }
+        // Drop superseded jobs (and any captured Arc<MediaPool>) outside the mutex.
+        drop(replaced);
     }
 
-    fn submit(&self, job: impl FnOnce() + Send + 'static) {
-        let (lock, cv) = &*self.queue;
-        lock.lock().unwrap_or_else(|e| e.into_inner()).push_back(Box::new(job));
-        cv.notify_one();
+    /// Purge all not-yet-started jobs so their captured `Arc<MediaPool>` / `Arc<Project>` clones
+    /// are dropped immediately on project switch.
+    pub(super) fn clear(&self) {
+        let Some(shared) = &self.shared else { return };
+        let dropped = {
+            let mut guard = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut guard.queue)
+        };
+        drop(dropped);
+    }
+
+    /// Purge queued jobs and stop the worker threads.
+    pub(super) fn shutdown(&mut self) {
+        let Some(shared) = self.shared.take() else { return };
+        let dropped = {
+            let mut guard = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.stop = true;
+            std::mem::take(&mut guard.queue)
+        };
+        shared.cv.notify_all();
+        drop(dropped);
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn enqueue_peak_job(job: impl FnOnce() + Send + 'static) {
-    static POOL: std::sync::OnceLock<WaveformPool> = std::sync::OnceLock::new();
-    POOL.get_or_init(|| WaveformPool::new("filmcraft-peaks", 2)).submit(job);
+impl Drop for WaveformPool {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn enqueue_detail_job(job: impl FnOnce() + Send + 'static) {
-    static POOL: std::sync::OnceLock<WaveformPool> = std::sync::OnceLock::new();
-    POOL.get_or_init(|| WaveformPool::new("filmcraft-peaks-detail", 1)).submit(job);
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+pub(super) struct WaveformPool;
+
+#[cfg(target_arch = "wasm32")]
+impl WaveformPool {
+    pub(super) fn clear(&self) {}
+    pub(super) fn shutdown(&mut self) {}
 }
 
 const OVERVIEW_SPP: f64 = 256.0;
@@ -262,14 +340,14 @@ fn request_detail_samples(app: &mut FilmcraftApp, ctx: &egui::Context, item: Ite
         let provider = app.session.media.provider(project.clone(), app.session.services.clone());
         let cancel = app.tl.peaks_cancel.clone();
         let run = move || {
-            if !cancel.load(Ordering::Relaxed) {
+            if !cancel.load(Ordering::Acquire) {
                 let samples = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let seq = project.sequence(item)?;
                     let buf = filmcraft_render::audio::mix_sequence(&project, seq, req_start, req_len, &provider);
                     Some(buf.channels.into_iter().next().unwrap_or_default())
                 }));
                 if let Ok(Some(samples)) = samples
-                    && !cancel.load(Ordering::Relaxed)
+                    && !cancel.load(Ordering::Acquire)
                 {
                     detail_map
                         .lock()
@@ -281,7 +359,7 @@ fn request_detail_samples(app: &mut FilmcraftApp, ctx: &egui::Context, item: Ite
             pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|i| *i != pkey);
         };
         #[cfg(not(target_arch = "wasm32"))]
-        enqueue_detail_job(run);
+        app.tl.detail_pool.submit("filmcraft-peaks-detail", 1, Some(pkey), true, run);
         #[cfg(target_arch = "wasm32")]
         run();
     } else if app.session.project.resolve_media(item).is_some() {
@@ -292,13 +370,13 @@ fn request_detail_samples(app: &mut FilmcraftApp, ctx: &egui::Context, item: Ite
         let services = app.session.services.clone();
         let cancel = app.tl.peaks_cancel.clone();
         let run = move || {
-            if !cancel.load(Ordering::Relaxed)
+            if !cancel.load(Ordering::Acquire)
                 && let Some(src) = pool.source_for(&project, item, &*services)
-                && !cancel.load(Ordering::Relaxed)
+                && !cancel.load(Ordering::Acquire)
                 && let Ok(buf) = src.audio_stream(stream, req_start, req_len, sr)
             {
                 let samples = buf.channels.into_iter().next().unwrap_or_default();
-                if !cancel.load(Ordering::Relaxed) {
+                if !cancel.load(Ordering::Acquire) {
                     detail_map
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -309,7 +387,7 @@ fn request_detail_samples(app: &mut FilmcraftApp, ctx: &egui::Context, item: Ite
             pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|i| *i != pkey);
         };
         #[cfg(not(target_arch = "wasm32"))]
-        enqueue_detail_job(run);
+        app.tl.detail_pool.submit("filmcraft-peaks-detail", 1, Some(pkey), true, run);
         #[cfg(target_arch = "wasm32")]
         run();
     } else {
@@ -359,18 +437,23 @@ fn request_sequence_peaks(app: &mut FilmcraftApp, ctx: &egui::Context, item: Ite
         return have;
     }
     {
-        let mut pend = app.tl.peaks_pending.lock().unwrap_or_else(|e| e.into_inner());
-        if pend.contains(&pkey) {
+        let mut pend = app.tl.seq_peaks_pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pend.get(&item) == Some(&key) {
             return have;
         }
-        pend.push(pkey);
+        pend.insert(item, key);
     }
-    let (peaks, keys, pending) = (app.tl.peaks.clone(), app.tl.seq_peak_keys.clone(), app.tl.peaks_pending.clone());
+    let item_cancel = Arc::new(AtomicBool::new(false));
+    if let Some(prev) = app.tl.seq_peak_cancels.insert(item, item_cancel.clone()) {
+        prev.store(true, Ordering::Release);
+    }
+    let (peaks, keys, pending) = (app.tl.peaks.clone(), app.tl.seq_peak_keys.clone(), app.tl.seq_peaks_pending.clone());
     let project = app.session.project.clone();
     let provider = app.session.media.provider(project.clone(), app.session.services.clone());
     let cancel = app.tl.peaks_cancel.clone();
     let ctx = ctx.clone();
     let run = move || {
+        let cancelled = || cancel.load(Ordering::Acquire) || item_cancel.load(Ordering::Acquire);
         // a panic in the mix must not take the app down with it, nor leave the item pending for good
         let mixed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let seq = project.sequence(item)?;
@@ -378,11 +461,12 @@ fn request_sequence_peaks(app: &mut FilmcraftApp, ctx: &egui::Context, item: Ite
             // one peak per 256 samples at 48 kHz, whatever the sequence's own rate
             let bucket = ((256u64 * sr as u64) / 48_000).max(1) as usize;
             let total = seq.duration().to_units_floor(sr as i64).max(0).min(MAX_PEAKS.saturating_mul(bucket) as i64) as usize;
-            let chunk = (bucket * 750).max(1);
+            // ~0.67 s chunks so editing a nest or switching projects aborts the obsolete mix promptly
+            let chunk = (bucket * 125).max(1);
             let mut out = Vec::with_capacity((total / bucket + 1).min(INITIAL_PEAKS));
             let mut s = 0usize;
             while s < total {
-                if cancel.load(Ordering::Relaxed) {
+                if cancelled() {
                     return None;
                 }
                 let n = chunk.min(total - s);
@@ -397,16 +481,19 @@ fn request_sequence_peaks(app: &mut FilmcraftApp, ctx: &egui::Context, item: Ite
             Some(out)
         }));
         if let Ok(Some(out)) = mixed
-            && !cancel.load(Ordering::Relaxed)
+            && !cancelled()
         {
             peaks.lock().unwrap_or_else(|e| e.into_inner()).insert(pkey, Arc::new(out));
             keys.lock().unwrap_or_else(|e| e.into_inner()).insert(item, key);
             ctx.request_repaint();
         }
-        pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|i| *i != pkey);
+        let mut pend = pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pend.get(&item) == Some(&key) {
+            pend.remove(&item);
+        }
     };
     #[cfg(not(target_arch = "wasm32"))]
-    enqueue_peak_job(run);
+    app.tl.peak_pool.submit("filmcraft-peaks", 2, Some(pkey), true, run);
     #[cfg(target_arch = "wasm32")]
     run();
     have
@@ -429,10 +516,10 @@ fn source_peaks_cancelable(src: &dyn filmcraft_media::MediaSource, stream: usize
     // clamp in i64 before narrowing, and saturate so the limit itself fits a 32-bit usize
     let total = dur.to_units_floor(sr as i64).max(0).min(MAX_PEAKS.saturating_mul(256) as i64) as usize;
     let mut out = Vec::with_capacity((total / 256 + 1).min(INITIAL_PEAKS));
-    let chunk = 48_000 * 4;
+    let chunk = 48_000 * 2;
     let mut s = 0usize;
     while s < total {
-        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
             return None;
         }
         let n = chunk.min(total - s);
@@ -527,25 +614,29 @@ pub(crate) fn request_peaks(app: &mut FilmcraftApp, ctx: &egui::Context, item: I
     let cancel = app.tl.peaks_cancel.clone();
     let ctx = ctx.clone();
     let run = move || {
-        if !cancel.load(Ordering::Relaxed) {
+        if !cancel.load(Ordering::Acquire) {
             #[cfg(not(target_arch = "wasm32"))]
             let cache_key = peaks_cache_key(&project, &pool, item, stream);
             #[cfg(not(target_arch = "wasm32"))]
-            if let Some(ref key) = cache_key
+            if !cancel.load(Ordering::Acquire)
+                && let Some(ref key) = cache_key
                 && let Some(raw) = filmcraft_media::disk_cache::read_entry("Waveforms", key)
                 && let Some(cached) = decode_peaks(&raw)
             {
-                if !cancel.load(Ordering::Relaxed) {
+                if !cancel.load(Ordering::Acquire) {
                     peaks.lock().unwrap_or_else(|e| e.into_inner()).insert(pkey, Arc::new(cached));
                     ctx.request_repaint();
                 }
                 pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|i| *i != pkey);
                 return;
             }
-            if let Some(src) = pool.source_for(&project, item, &*services) {
+            if !cancel.load(Ordering::Acquire)
+                && let Some(src) = pool.source_for(&project, item, &*services)
+                && !cancel.load(Ordering::Acquire)
+            {
                 let dur = src.info().duration;
                 if let Some(out) = source_peaks_cancelable(&*src, stream, dur, Some(&cancel))
-                    && !cancel.load(Ordering::Relaxed)
+                    && !cancel.load(Ordering::Acquire)
                 {
                     #[cfg(not(target_arch = "wasm32"))]
                     if let Some(ref key) = cache_key
@@ -562,7 +653,7 @@ pub(crate) fn request_peaks(app: &mut FilmcraftApp, ctx: &egui::Context, item: I
         pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|i| *i != pkey);
     };
     #[cfg(not(target_arch = "wasm32"))]
-    enqueue_peak_job(run);
+    app.tl.peak_pool.submit("filmcraft-peaks", 2, Some(pkey), false, run);
     #[cfg(target_arch = "wasm32")]
     run();
     None
@@ -610,5 +701,72 @@ mod tests {
         let mut bad_magic = bytes.clone();
         bad_magic[0] = b'X';
         assert!(decode_peaks(&bad_magic).is_none());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn waveform_pool_clear_releases_queued_handles_while_worker_is_busy() {
+        let mut pool = WaveformPool::default();
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        pool.submit("test-peaks", 1, None, false, move || {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv_timeout(std::time::Duration::from_secs(5));
+        });
+        started_rx.recv_timeout(std::time::Duration::from_secs(5)).expect("worker started");
+
+        // Enqueue jobs holding a strong Arc (just like Arc<MediaPool>) behind the busy worker.
+        let held = Arc::new(());
+        let weak = Arc::downgrade(&held);
+        for i in 1..=6u64 {
+            let h = held.clone();
+            pool.submit("test-peaks", 1, Some((ItemId(i), 0)), false, move || {
+                let _keep = h;
+            });
+        }
+        drop(held);
+        assert_eq!(weak.strong_count(), 6);
+
+        // Clearing the pool on project switch must release every queued Arc immediately, even
+        // while the active worker is still busy.
+        pool.clear();
+        assert_eq!(weak.strong_count(), 0, "queued closures must be dropped immediately by clear()");
+
+        let _ = release_tx.send(());
+        let shared = Arc::downgrade(pool.shared.as_ref().unwrap());
+        drop(pool);
+        let t0 = std::time::Instant::now();
+        while shared.strong_count() > 0 && t0.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(shared.strong_count(), 0, "dropping WaveformPool stops its worker thread");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn waveform_pool_front_priority_and_key_dedup_preempt_stale_jobs() {
+        let mut pool = WaveformPool::default();
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        pool.submit("test-peaks-prio", 1, None, false, move || {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv_timeout(std::time::Duration::from_secs(5));
+        });
+        started_rx.recv_timeout(std::time::Duration::from_secs(5)).expect("worker started");
+
+        let order = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+        let o1 = order.clone();
+        pool.submit("test-peaks-prio", 1, Some((ItemId(1), 0)), false, move || o1.lock().unwrap().push("clip"));
+        let o2 = order.clone();
+        pool.submit("test-peaks-prio", 1, Some((ItemId(2), 0)), true, move || o2.lock().unwrap().push("nest-old"));
+        let o3 = order.clone();
+        pool.submit("test-peaks-prio", 1, Some((ItemId(2), 0)), true, move || o3.lock().unwrap().push("nest-new"));
+
+        let _ = release_tx.send(());
+        let t0 = std::time::Instant::now();
+        while order.lock().unwrap().len() < 2 && t0.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(*order.lock().unwrap(), vec!["nest-new", "clip"]);
     }
 }

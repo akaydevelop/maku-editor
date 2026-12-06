@@ -289,6 +289,44 @@ fn span(v: &Value) -> (i64, i64) {
 /// and markers overlapping the range remain, `effects: false` drops the effect stacks (each clip
 /// then has `effectCount`), and the totals `clipCount` (all clips of the sequence), `returned`
 /// (clips in this reply) and `markerCount` say what was left out.
+/// Mod: a sequence's settings as agents see them (`sequence.inspect`, `sequence.settings` with no
+/// changes): camelCase keys, the spelling `sequence.settings` takes (`sampleRate`, `dropFrame`,
+/// `maxRenderQuality`…), plus `fps` as a number next to the exact `frameRate {num, den}`. The
+/// .fcproj file keeps its own snake_case names (docs/agent-schema.md).
+pub(crate) fn settings_json(settings: &filmcraft_project::SequenceSettings) -> Value {
+    let mut v = camel_keys(serde_json::to_value(settings).unwrap_or(Value::Null));
+    let fps = v["frameRate"]["num"].as_f64().zip(v["frameRate"]["den"].as_f64()).filter(|(_, d)| *d > 0.0).map(|(n, d)| n / d);
+    if let (Some(obj), Some(fps)) = (v.as_object_mut(), fps) {
+        obj.insert("fps".into(), json!(fps));
+    }
+    v
+}
+
+/// Object keys from snake_case to camelCase, at every depth.
+fn camel_keys(v: Value) -> Value {
+    match v {
+        Value::Object(map) => Value::Object(map.into_iter().map(|(k, v)| (camel(&k), camel_keys(v))).collect()),
+        Value::Array(items) => Value::Array(items.into_iter().map(camel_keys).collect()),
+        other => other,
+    }
+}
+
+fn camel(key: &str) -> String {
+    let mut out = String::with_capacity(key.len());
+    let mut upper = false;
+    for c in key.chars() {
+        if c == '_' {
+            upper = !out.is_empty();
+        } else if upper {
+            out.extend(c.to_uppercase());
+            upper = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 pub(crate) fn filter_inspect(q: &Sequence, p: &Value, mut full: Value) -> Result<Value> {
     let Some(f) = InspectFilter::parse(q, p)? else { return Ok(full) };
     let clip_count: usize = q.video_tracks.iter().chain(&q.audio_tracks).map(|t| t.items.len()).sum();

@@ -222,7 +222,7 @@ For quicker rebuilds while trying changes, use `cargo build --profile fast -p fi
 puts the binary in `target/fast/`. Linux needs FilmCraft's usual system libraries; see
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
-To publish a release, bump `MAKU_VERSION` in `crates/ui-egui/src/lib.rs` and push a matching
+To publish a release, bump `MAKU_VERSION` in `crates/engine/src/lib.rs` and push a matching
 `maku-editor-<version>` tag. [`.github/workflows/maku-release.yml`](.github/workflows/maku-release.yml)
 then builds Windows and Linux and publishes the release.
 
@@ -232,7 +232,7 @@ The fork's work lives on the `minhas-mods` branch. FilmCraft's `main` is merged 
 regularly, so FilmCraft's own fixes and features keep arriving. To keep those merges easy:
 
 - Internal crate, command and file names stay `filmcraft` (`filmcraft-engine`, `.fcproj`,
-  `filmcraft-cli`). Only user-facing names say Maku Editor.
+  `maku-editor-cli`). Only user-facing names say Maku Editor.
 - The fork's code is marked `Mod:` in doc comments, so changes are easy to find when a merge
   conflicts.
 

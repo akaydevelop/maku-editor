@@ -1124,10 +1124,9 @@ mod open_progress_tests {
         let full = filmcraft_matroska::open(&bytes).unwrap();
         let reports = Arc::new(Mutex::new(Vec::new()));
         let sink = reports.clone();
-        let chunked = filmcraft_media::open_progress::with_progress(
-            Arc::new(move |done, total| sink.lock().unwrap().push((done, total))),
-            || super::open_mkv_with_progress(&bytes, 1, 4096).unwrap(),
-        );
+        let chunked = filmcraft_media::open_progress::with_progress(Arc::new(move |done, total| sink.lock().unwrap().push((done, total))), || {
+            super::open_mkv_with_progress(&bytes, 1, 4096).unwrap()
+        });
         assert!(chunked.indexed);
         assert_eq!(chunked.tracks[0].samples.len(), full.tracks[0].samples.len());
         let seen = reports.lock().unwrap();
@@ -1143,10 +1142,9 @@ mod open_progress_tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let trigger = cancel.clone();
         let r = filmcraft_media::cancel::with_cancel(&cancel, || {
-            filmcraft_media::open_progress::with_progress(
-                Arc::new(move |_, _| trigger.store(true, Ordering::Relaxed)),
-                || super::open_mkv_with_progress(&bytes, 1, 4096),
-            )
+            filmcraft_media::open_progress::with_progress(Arc::new(move |_, _| trigger.store(true, Ordering::Relaxed)), || {
+                super::open_mkv_with_progress(&bytes, 1, 4096)
+            })
         });
         assert!(matches!(r, Err(crate::CodecError::Cancelled)));
     }
@@ -1170,7 +1168,10 @@ mod open_progress_tests {
         for (a, b) in first.tracks.iter().zip(&second.tracks) {
             assert_eq!(a.samples.len(), b.samples.len());
             for (sa, sb) in a.samples.iter().zip(&b.samples) {
-                assert_eq!((sa.offset, sa.size, sa.pts, sa.duration, sa.keyframe, sa.lace, sa.addition), (sb.offset, sb.size, sb.pts, sb.duration, sb.keyframe, sb.lace, sb.addition));
+                assert_eq!(
+                    (sa.offset, sa.size, sa.pts, sa.duration, sa.keyframe, sa.lace, sa.addition),
+                    (sb.offset, sb.size, sb.pts, sb.duration, sb.keyframe, sb.lace, sb.addition)
+                );
             }
         }
         let _ = std::fs::remove_dir_all(&dir);

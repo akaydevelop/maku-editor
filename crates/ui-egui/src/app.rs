@@ -207,6 +207,7 @@ impl FilmcraftApp {
             self.textures.clear();
             self.thumb_used.clear();
             self.tl.reset_media_caches();
+            self.scope_worker.clear();
             // the new frame server needs the Memory settings
             self.applied_prefs = None;
         }

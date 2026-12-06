@@ -807,7 +807,7 @@ fn app_creator(
 
 /// Mod: "Let agents control this window": a listener on a free loopback port with a fresh token,
 /// published to `agent-control.json` in the data folder (private to the user) for
-/// `filmcraft-cli mcp --bridge auto`, and withdrawn when turned off or on exit.
+/// `maku-editor-cli mcp --bridge auto`, and withdrawn when turned off or on exit.
 fn agent_control_host(data_dir: Option<std::path::PathBuf>) -> filmcraft_ui_egui::agent_control::Host {
     use filmcraft_engine::agent_link;
     let running: std::rc::Rc<std::cell::RefCell<Option<control_server::AgentListener>>> = Default::default();

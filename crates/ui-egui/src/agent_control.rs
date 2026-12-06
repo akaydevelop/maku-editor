@@ -2,7 +2,7 @@
 //!
 //! With the setting on, the desktop host starts a control listener on a free loopback port with a
 //! fresh token and publishes where it is (`filmcraft_engine::agent_link`), so
-//! `filmcraft-cli mcp --bridge auto` can reach the window the user already has open; edits go
+//! `maku-editor-cli mcp --bridge auto` can reach the window the user already has open; edits go
 //! through the normal commands and undo. Turning the setting off, or quitting, stops the listener
 //! and removes the file. The token stays inside the host: this module only sees the port.
 //!
