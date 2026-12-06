@@ -768,3 +768,494 @@ pub fn turbulence(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         (x + dx * keep, y + dy * keep)
     });
 }
+
+// ------------------------------------------------------------------ GPU-evaluated parameter structs
+
+/// Evaluated multi-sample inverse affine warp used on GPU by `fc_bounce` and `fc_shake`.
+/// Each sample is `(inv_affine [a, c, e, b, d, f], opacity_weight)`.
+/// When `glitch_rgb` is true, samples come in triples `(R, G, B)` per shutter subframe.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CraftShutterAffine {
+    pub samples: Vec<([f32; 6], f32)>,
+    pub glitch_rgb: bool,
+    pub edges: u32,
+}
+
+impl CraftShutterAffine {
+    pub fn from_bounce(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Option<Self> {
+        let kind = chv(e, "bounce_type");
+        let timing = chv(e, "timing");
+        let dur = f64::from(fv(e, "duration", cx)).max(1e-3);
+        let freq = f64::from(fv(e, "frequency", cx));
+        let decay = f64::from(fv(e, "decay", cx)).max(0.0);
+        let len = cx.env.map_or(f64::INFINITY, |env| env.clip_seconds());
+        if timing != 0 && !len.is_finite() {
+            return None;
+        }
+        let curve = |t: f64| -> f64 {
+            let (a, b) = (bounce_curve(kind, t, dur, freq, decay), bounce_curve(kind, len - t, dur, freq, decay));
+            match timing {
+                0 => a,
+                1 => b,
+                _ => a + b,
+            }
+        };
+        let fade = |t: f64| -> f64 {
+            let ramp = |s: f64| (s / (0.2 * dur)).clamp(0.0, 1.0);
+            match timing {
+                0 => ramp(t),
+                1 => ramp(len - t),
+                _ => ramp(t).min(ramp(len - t)),
+            }
+        };
+        let k = cx.px_scale as f64;
+        let pos = Vec2::new(f64::from(fv(e, "pos_x", cx)) * k, f64::from(fv(e, "pos_y", cx)) * k);
+        let (sw, sh) = if bv(e, "uniform") {
+            let s = f64::from(fv(e, "scale", cx)) / 100.0;
+            (s, s)
+        } else {
+            (f64::from(fv(e, "scale_w", cx)) / 100.0, f64::from(fv(e, "scale_h", cx)) / 100.0)
+        };
+        let rot = f64::from(fv(e, "rotation", cx));
+        let (sk, axis) = (f64::from(fv(e, "skew", cx)), f64::from(fv(e, "skew_axis", cx)));
+        let anchor = super::pv_wh(e, "anchor", cx, w, h);
+        let fading = bv(e, "fade");
+        let shutter_deg = f64::from(fv(e, "shutter", cx)).max(0.0);
+        let at = |t: f64| (curve(t), if fading { fade(t) } else { 1.0 });
+        let t0 = cx.seconds;
+        let fps = frame_rate(cx);
+        let still = (0..5).all(|i| {
+            let (c, o) = at(t0 + (i as f64 / 4.0 - 0.5) * shutter_deg / 360.0 / fps);
+            c == 0.0 && o >= 1.0
+        });
+        if still {
+            return Some(Self { samples: Vec::new(), glitch_rgb: false, edges: EDGE_TRANSPARENT });
+        }
+        let n = if shutter_deg > 0.0 { 7 } else { 1 };
+        let mut samples = Vec::with_capacity(n);
+        for i in 0..n {
+            let sub = if n <= 1 { 0.0 } else { i as f64 / (n - 1) as f64 - 0.5 };
+            let (c, op) = at(t0 + sub * shutter_deg / 360.0 / fps);
+            let m = Affine::translate(anchor.x + pos.x * c, anchor.y + pos.y * c)
+                .then_apply(&Affine::rotate_deg(rot * c))
+                .then_apply(&skew(sk * c, axis))
+                .then_apply(&Affine::scale((1.0 + sw * c).max(1e-3), (1.0 + sh * c).max(1e-3)))
+                .then_apply(&Affine::translate(-anchor.x, -anchor.y));
+            let inv = m.inverse()?;
+            samples.push(([inv.a as f32, inv.c as f32, inv.e as f32, inv.b as f32, inv.d as f32, inv.f as f32], op as f32));
+        }
+        Some(Self { samples, glitch_rgb: false, edges: EDGE_TRANSPARENT })
+    }
+
+    pub fn from_shake(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Option<Self> {
+        let (axes, style) = shake_preset(chv(e, "preset"))
+            .unwrap_or_else(|| ([custom_axis(e, cx, "x"), custom_axis(e, cx, "y"), custom_axis(e, cx, "z"), custom_axis(e, cx, "t")], Style::Smooth));
+        let amp = f64::from(fv(e, "amplitude", cx)) / 100.0;
+        let freq = f64::from(fv(e, "frequency", cx)).max(0.0) / 100.0;
+        let seed = fv(e, "seed", cx).max(0.0) as u64;
+        let k = cx.px_scale as f64;
+        let overscan = f64::from(fv(e, "zoom_cover", cx)) / 100.0;
+        let edges = chv(e, "edges");
+        let glitch = bv(e, "glitch");
+        let rgb = [fv(e, "red_amp", cx), fv(e, "green_amp", cx), fv(e, "blue_amp", cx)].map(|v| f64::from(v) * k);
+        let rgb_hz = f64::from(fv(e, "rgb_freq", cx));
+        let rgb_random = f64::from(fv(e, "rgb_random", cx)) / 100.0;
+        let fps = frame_rate(cx);
+        let blur = if bv(e, "motion_blur") { f64::from(fv(e, "blur_length", cx)) / 100.0 } else { 0.0 };
+        let gain = |t: f64| -> f64 {
+            match style {
+                Style::Impact => (-4.0 * t.max(0.0)).exp(),
+                Style::Twitch => f64::from(smoothstep(0.35, 0.55, noise1(t * 1.3, 90, seed))),
+                _ => 1.0,
+            }
+        };
+        let time = |t: f64| if style == Style::Stepped { (t * 8.0).floor() / 8.0 } else { t };
+        let c = Vec2::new(w as f64 / 2.0, h as f64 / 2.0);
+        let matrix = |t: f64, extra: Vec2| -> Affine {
+            let (g, tt) = (gain(t) * amp, time(t));
+            let x = axes[0].at(tt, 0, seed, g, freq) * k + extra.x;
+            let y = axes[1].at(tt, 1, seed, g, freq) * k + extra.y;
+            let z = 1.0 + overscan + axes[2].at(tt, 2, seed, g, freq) / 100.0;
+            let r = axes[3].at(tt, 3, seed, g, freq);
+            Affine::translate(c.x + x, c.y + y)
+                .then_apply(&Affine::rotate_deg(r))
+                .then_apply(&Affine::scale(z.max(1e-3), z.max(1e-3)))
+                .then_apply(&Affine::translate(-c.x, -c.y))
+        };
+        let channel_offset = |t: f64, ch: usize| -> Vec2 {
+            let a = rgb[ch];
+            if !glitch || a == 0.0 {
+                return Vec2::ZERO;
+            }
+            let wave = (TAU * rgb_hz * t + ch as f64 * 2.1).sin();
+            let rnd = f64::from(noise1(t * rgb_hz, 20 + ch as u64, seed));
+            let v = (1.0 - rgb_random) * wave + rgb_random * rnd * 1.5;
+            let rv = f64::from(noise1(t * rgb_hz, 30 + ch as u64, seed));
+            Vec2::new(v * a, rv * a * 0.35)
+        };
+        let t0 = cx.seconds;
+        let n = if blur > 0.0 { 6 } else { 1 };
+        let mut samples = Vec::with_capacity(if glitch { n * 3 } else { n });
+        for i in 0..n {
+            let sub = if n <= 1 { 0.0 } else { i as f64 / (n - 1) as f64 - 0.5 };
+            let t = t0 + sub * blur / fps;
+            if !glitch {
+                let inv = matrix(t, Vec2::ZERO).inverse()?;
+                samples.push(([inv.a as f32, inv.c as f32, inv.e as f32, inv.b as f32, inv.d as f32, inv.f as f32], 1.0));
+            } else {
+                for ch in 0..3 {
+                    let inv = matrix(t, channel_offset(t, ch)).inverse()?;
+                    samples.push(([inv.a as f32, inv.c as f32, inv.e as f32, inv.b as f32, inv.d as f32, inv.f as f32], 1.0));
+                }
+            }
+        }
+        Some(Self { samples, glitch_rgb: glitch, edges })
+    }
+
+    pub fn apply(&self, img: &mut Image) {
+        if self.samples.is_empty() {
+            return;
+        }
+        let src = img.clone();
+        let w = img.w;
+        let edges = self.edges;
+        if !self.glitch_rgb {
+            let inv_n = 1.0 / self.samples.len() as f32;
+            img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+                let py = y as f32 + 0.5;
+                for x in 0..w {
+                    let px = x as f32 + 0.5;
+                    let mut acc = [0.0_f32; 4];
+                    for &(m, op) in &self.samples {
+                        let u = m[0] * px + m[1] * py + m[2];
+                        let v = m[3] * px + m[4] * py + m[5];
+                        let s = fetch(&src, u, v, edges);
+                        for c in 0..4 {
+                            acc[c] += s[c] * op;
+                        }
+                    }
+                    for c in 0..4 {
+                        row[x * 4 + c] = acc[c] * inv_n;
+                    }
+                }
+            });
+        } else {
+            let subframes = (self.samples.len() / 3).max(1);
+            let inv_n = 1.0 / subframes as f32;
+            img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+                let py = y as f32 + 0.5;
+                for x in 0..w {
+                    let px = x as f32 + 0.5;
+                    let mut acc = [0.0_f32; 4];
+                    for s_idx in 0..subframes {
+                        let mr = self.samples[s_idx * 3].0;
+                        let mg = self.samples[s_idx * 3 + 1].0;
+                        let mb = self.samples[s_idx * 3 + 2].0;
+                        let sr = fetch(&src, mr[0] * px + mr[1] * py + mr[2], mr[3] * px + mr[4] * py + mr[5], edges);
+                        let sg = fetch(&src, mg[0] * px + mg[1] * py + mg[2], mg[3] * px + mg[4] * py + mg[5], edges);
+                        let sb = fetch(&src, mb[0] * px + mb[1] * py + mb[2], mb[3] * px + mb[4] * py + mb[5], edges);
+                        acc[0] += sr[0];
+                        acc[1] += sg[1];
+                        acc[2] += sb[2];
+                        acc[3] += sg[3].max(sr[3]).max(sb[3]);
+                    }
+                    for c in 0..4 {
+                        row[x * 4 + c] = acc[c] * inv_n;
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// Evaluated parameters for `fc_turbulence` on GPU & CPU.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CraftTurbulence {
+    pub amount: f32,
+    pub size: f32,
+    pub cplx: f32,
+    pub tau: f32,
+    pub seed: u64,
+    pub ox: f32,
+    pub oy: f32,
+    pub dir: u32,
+    pub pin: u32,
+    pub edges: u32,
+}
+
+impl CraftTurbulence {
+    pub fn from_effect(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Option<Self> {
+        const DEFAULT_AMOUNT: f32 = 6.0;
+        const DEFAULT_SIZE: f32 = 40.0;
+        let k = cx.px_scale;
+        let (amount_in, size_in) = (fv(e, "amount", cx), fv(e, "size", cx));
+        let (amount, size, cplx, speed, timing, poses, anim_fps) = match turbulence_preset(chv(e, "preset")) {
+            Some((a, s, c, sp, ti, po, fps)) => (a * amount_in / DEFAULT_AMOUNT, s * size_in / DEFAULT_SIZE, c, sp * fv(e, "speed", cx), ti, po, fps),
+            None => (amount_in, size_in, fv(e, "complexity", cx), fv(e, "speed", cx), chv(e, "timing"), fv(e, "poses", cx), fv(e, "frame_rate", cx)),
+        };
+        let amount = amount * k;
+        let size = (size * k).max(0.5);
+        let t = cx.seconds;
+        let fps = frame_rate(cx);
+        let tau = match timing {
+            1 => (t * fps / 2.0).floor() * 2.0 / fps * f64::from(speed),
+            2 => (t * fps / 4.0).floor() * 4.0 / fps * f64::from(speed),
+            3 => {
+                let pose = (t * f64::from(anim_fps.max(0.1))).floor().rem_euclid(f64::from(poses.max(2.0).round()));
+                pose * 3.71
+            }
+            _ => t * f64::from(speed),
+        } as f32
+            + fv(e, "evolution", cx) / 360.0;
+        let seed = fv(e, "seed", cx).max(0.0) as u64;
+        let off = super::pv_wh(e, "offset", cx, w, h);
+        let (ox, oy) = ((off.x as f32 - w as f32 / 2.0) / size, (off.y as f32 - h as f32 / 2.0) / size);
+        Some(Self { amount, size, cplx, tau, seed, ox, oy, dir: chv(e, "direction"), pin: chv(e, "pinning"), edges: chv(e, "edges") })
+    }
+
+    pub fn apply(&self, img: &mut Image) {
+        if self.amount.abs() < 1e-4 {
+            return;
+        }
+        let (w, h) = (img.w as f32, img.h as f32);
+        let fall = self.size.max(8.0);
+        warp_edges(img, self.edges, |x, y| {
+            let (u, v) = (x / self.size + self.ox, y / self.size + self.oy);
+            let mut dx = fbm(u, v, self.tau, self.cplx, self.seed) * self.amount;
+            let mut dy = fbm(u + 31.7, v - 17.3, self.tau, self.cplx, self.seed + 1) * self.amount;
+            match self.dir {
+                1 => dy = 0.0,
+                2 => dx = 0.0,
+                _ => {}
+            }
+            let lr = smoothstep(0.0, fall, x.min(w - x));
+            let tb = smoothstep(0.0, fall, y.min(h - y));
+            let keep = match self.pin {
+                1 => lr * tb,
+                2 => lr,
+                3 => tb,
+                _ => 1.0,
+            };
+            (x + dx * keep, y + dy * keep)
+        });
+    }
+}
+
+/// Evaluated procedural modes (1..=4) of `fc_displace` for GPU & CPU.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CraftDisplace {
+    pub mode: u32,
+    pub mh: f32,
+    pub mv: f32,
+    pub size: f32,
+    pub speed: f32,
+    pub t: f32,
+    pub seed: u64,
+    pub edges: u32,
+}
+
+impl CraftDisplace {
+    pub fn from_effect(e: &EffectInstance, cx: &FxCtx) -> Option<Self> {
+        let mode = chv(e, "mode");
+        if !matches!(mode, 1..=4) {
+            return None;
+        }
+        let k = cx.px_scale;
+        let (mh, mv) = (fv(e, "max_h", cx) * k, fv(e, "max_v", cx) * k);
+        Some(Self {
+            mode,
+            mh,
+            mv,
+            size: (fv(e, "size", cx) * k).max(1.0),
+            speed: fv(e, "speed", cx),
+            t: cx.seconds as f32,
+            seed: fv(e, "seed", cx).max(0.0) as u64,
+            edges: chv(e, "edges"),
+        })
+    }
+
+    pub fn apply(&self, img: &mut Image) {
+        if self.mh.abs() < 1e-4 && self.mv.abs() < 1e-4 {
+            return;
+        }
+        let h = img.h as f32;
+        match self.mode {
+            1 => warp_edges(img, self.edges, |x, y| {
+                let (u, v) = (x / self.size, y / self.size + self.t * self.speed);
+                let lift = 0.4 + 0.6 * (1.0 - y / h);
+                (x + fbm(u, v, self.t * 0.4, 3.0, self.seed) * self.mh * lift, y + fbm(u + 19.1, v, self.t * 0.4, 3.0, self.seed + 1) * self.mv * lift)
+            }),
+            2 => warp_edges(img, self.edges, |x, y| {
+                let ph = self.t * self.speed * std::f32::consts::TAU;
+                let (u, v) = (x / self.size * std::f32::consts::TAU, y / self.size * std::f32::consts::TAU);
+                let dx = (v + ph).sin() * 0.7 + (u * 0.37 + v * 0.61 + ph * 1.3).sin() * 0.3;
+                let dy = (u + ph * 0.8).sin() * 0.7 + (u * 0.53 - v * 0.29 + ph * 1.1).sin() * 0.3;
+                (x + dx * self.mh, y + dy * self.mv)
+            }),
+            3 => {
+                let cell = (self.size / 30.0).max(1.0);
+                warp_edges(img, self.edges, |x, y| {
+                    let (cx_, cy_) = ((x / cell) as i64, (y / cell) as i64);
+                    let rx = hash01(cx_, cy_, 0, self.seed) * 2.0 - 1.0;
+                    let ry = hash01(cx_, cy_, 1, self.seed) * 2.0 - 1.0;
+                    (x + rx * self.mh, y + ry * self.mv)
+                });
+            }
+            _ => {
+                let band = (self.size / 4.0).max(2.0);
+                let step = (self.t * self.speed.max(0.01) * 6.0).floor() as i64;
+                warp_edges(img, self.edges, |x, y| {
+                    let b = (y / band) as i64;
+                    if hash01(b, step, 2, self.seed) <= 0.7 {
+                        return (x, y);
+                    }
+                    let dx = (hash01(b, step, 3, self.seed) * 2.0 - 1.0) * self.mh;
+                    let dy = (hash01(b, step, 4, self.seed) * 2.0 - 1.0) * self.mv * 0.2;
+                    (x + dx, y + dy)
+                });
+            }
+        }
+    }
+}
+
+/// Evaluated standard Glow+ parameters (fast-path when boil/streaks/inner/outline are off).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CraftGlow {
+    pub source: u32,
+    pub lo: f32,
+    pub hi: f32,
+    pub key: [f32; 3],
+    pub tol: f32,
+    pub invert: bool,
+    pub color_source: u32,
+    pub custom: [f32; 3],
+    pub grad_inner: [f32; 3],
+    pub grad_outer: [f32; 3],
+    pub radius: f32,
+    pub chroma: f32,
+    pub sat: f32,
+    pub hot: f32,
+    pub gain: f32,
+    pub behind: bool,
+    pub blend: u32,
+    pub protect: bool,
+}
+
+impl CraftGlow {
+    pub fn from_effect(e: &EffectInstance, cx: &FxCtx) -> Option<Self> {
+        let g = glow_cfg(e, cx);
+        if g.boil || g.streaks > 0 || bv(e, "inner") || bv(e, "outline") {
+            return None;
+        }
+        let t = cx.seconds;
+        let mut gain = g.intensity;
+        if g.pulse > 0.0 {
+            gain *= 1.0 - g.pulse_depth * (0.5 + 0.5 * (TAU * f64::from(g.pulse) * t).sin() as f32);
+        }
+        if g.flicker {
+            gain *= 0.85 + 0.15 * noise1(t * 9.0, 70, 3).abs() + 0.08 * noise1(t * 31.0, 71, 3);
+        }
+        let lo = (g.threshold - g.softness * 0.5).max(0.0);
+        let hi = (g.threshold + g.softness * 0.5).max(lo + 1e-3);
+        Some(Self {
+            source: g.source,
+            lo,
+            hi,
+            key: lin(cv(e, "key_color", cx)),
+            tol: (fv(e, "tolerance", cx) / 100.0).max(1e-3),
+            invert: bv(e, "invert"),
+            color_source: g.color_source,
+            custom: lin(cv(e, "color", cx)),
+            grad_inner: lin(cv(e, "grad_inner", cx)),
+            grad_outer: lin(cv(e, "grad_outer", cx)),
+            radius: g.radius,
+            chroma: g.chroma,
+            sat: g.saturation,
+            hot: g.hot_core,
+            gain,
+            behind: g.behind,
+            blend: g.blend,
+            protect: bv(e, "protect"),
+        })
+    }
+
+    pub fn apply(&self, img: &mut Image) {
+        let (w, h) = (img.w, img.h);
+        let mut src = Image::new(w, h);
+        src.px.par_chunks_mut(4).zip(img.px.par_chunks(4)).for_each(|(o, p)| {
+            let a = p[3];
+            let un = if a > 1e-6 { [p[0] / a, p[1] / a, p[2] / a] } else { [0.0; 3] };
+            let m0 = match self.source {
+                1 => a,
+                2 => {
+                    let d = ((un[0] - self.key[0]).powi(2) + (un[1] - self.key[1]).powi(2) + (un[2] - self.key[2]).powi(2)).sqrt();
+                    (1.0 - smoothstep(self.tol * 0.5, self.tol, d)) * a
+                }
+                _ => {
+                    let l = filmcraft_color::linear_to_srgb(luma(un).clamp(0.0, 1.0));
+                    smoothstep(self.lo, self.hi, l) * a
+                }
+            };
+            let m = if self.invert { a - m0 } else { m0 };
+            let c = match self.color_source {
+                1 | 2 => [self.custom[0] * m, self.custom[1] * m, self.custom[2] * m],
+                _ => [un[0] * m, un[1] * m, un[2] * m],
+            };
+            o.copy_from_slice(&[c[0], c[1], c[2], m]);
+        });
+        let mut acc = Image::new(w, h);
+        for (frac, weight) in [(0.2_f32, 0.45_f32), (0.5, 0.35), (1.0, 0.3)] {
+            let mut part = src.clone();
+            let r = (self.radius * frac * 0.5).max(0.5);
+            crate::effects::gaussian(&mut part, r, r, false);
+            acc.px.par_iter_mut().zip(part.px.par_iter()).for_each(|(o, v)| *o += v * weight);
+        }
+        let blurred = acc.clone();
+        img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+            for x in 0..w {
+                let idx = (y * w + x) * 4;
+                let mut q = [blurred.px[idx], blurred.px[idx + 1], blurred.px[idx + 2], blurred.px[idx + 3]];
+                if self.color_source == 2 {
+                    let iv = q[3].clamp(0.0, 1.0);
+                    let f = iv.sqrt();
+                    for c in 0..3 {
+                        q[c] = (self.grad_outer[c] + (self.grad_inner[c] - self.grad_outer[c]) * f) * iv;
+                    }
+                }
+                if self.chroma > 0.05 {
+                    let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let mut qr = blurred.sample_bilinear(fx - self.chroma, fy);
+                    let mut qb = blurred.sample_bilinear(fx + self.chroma, fy);
+                    if self.color_source == 2 {
+                        let ir = qr[3].clamp(0.0, 1.0);
+                        qr[0] = (self.grad_outer[0] + (self.grad_inner[0] - self.grad_outer[0]) * ir.sqrt()) * ir;
+                        let ib = qb[3].clamp(0.0, 1.0);
+                        qb[2] = (self.grad_outer[2] + (self.grad_inner[2] - self.grad_outer[2]) * ib.sqrt()) * ib;
+                    }
+                    q[0] = qr[0];
+                    q[2] = qb[2];
+                }
+                let l = luma([q[0], q[1], q[2]]);
+                for c in 0..3 {
+                    let v = l + (q[c] - l) * self.sat;
+                    q[c] = (v + (l.min(1.0) - v) * self.hot * l.min(1.0)).max(0.0) * self.gain;
+                }
+                let p = &mut row[x * 4..x * 4 + 4];
+                let cover = if self.behind { 1.0 - p[3] } else { 1.0 };
+                let add = [q[0] * cover, q[1] * cover, q[2] * cover];
+                let mut lift = 0.0_f32;
+                for c in 0..3 {
+                    let base = p[c];
+                    let v = match self.blend {
+                        0 => base + add[c],
+                        2 => base.max(add[c]),
+                        _ => base + add[c] - base.min(1.0) * add[c].min(1.0),
+                    };
+                    p[c] = if self.protect { soft_clip(v) } else { v };
+                    lift = lift.max(add[c]);
+                }
+                p[3] = (p[3] + lift.min(1.0) * (1.0 - p[3])).min(1.0);
+            }
+        });
+    }
+}

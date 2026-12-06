@@ -1024,9 +1024,9 @@ pub(super) fn defs() -> Vec<EffectDef> {
 }
 
 /// FilmCraft's own folder (not part of Premiere's list).
-pub(super) const FILMCRAFT_MOTION: &[&str] = &["FilmCraft Effects", "Motion"];
-pub(super) const FILMCRAFT_LOOK: &[&str] = &["FilmCraft Effects", "Look"];
-pub(super) const FILMCRAFT_DISTORT: &[&str] = &["FilmCraft Effects", "Distort"];
+pub(super) const FILMCRAFT_MOTION: &[&str] = &["Maku Effects", "Motion"];
+pub(super) const FILMCRAFT_LOOK: &[&str] = &["Maku Effects", "Look"];
+pub(super) const FILMCRAFT_DISTORT: &[&str] = &["Maku Effects", "Distort"];
 
 /// Bounce+ curve shapes.
 pub const BOUNCE_TYPES: &[&str] = &["Spring", "Bounce Back", "Ball Drop"];

@@ -331,6 +331,28 @@ pub enum FxOp {
         soft: f32,
         invert: bool,
     },
+    /// Mod: 3×3 projective warp (`corner_pin` and `planar_tracker` Stabilize/Unwarp).
+    HomographyWarp {
+        inv_h: [f32; 9],
+        src_size: [f32; 2],
+        clip_unit: bool,
+        edges: u32,
+    },
+    /// Mod: multi-sample affine shutter warp (`fc_bounce` and `fc_shake`, with optional RGB glitch).
+    ShutterAffine(crate::vfx::CraftShutterAffine),
+    /// Mod: Turbulence+ (`fc_turbulence`) procedural noise warp with stepped timing & pinning.
+    CraftTurbulence(crate::vfx::CraftTurbulence),
+    /// Mod: Displace+ (`fc_displace`) procedural modes 1..=4.
+    CraftDisplace(crate::vfx::CraftDisplace),
+    /// Mod: Glow+ (`fc_glow`) multi-pass bloom (standard fast-path without boil/streaks/inner/outline).
+    CraftGlow {
+        glow: crate::vfx::CraftGlow,
+        boxes: [(Vec<u32>, Vec<u32>); 3],
+    },
+    /// Mod: GPU opacity mask multiplication (`filmcraft_render::mask::FlatMask` parity in WGSL).
+    OpacityMasks {
+        masks: Vec<crate::mask::FlatMask>,
+    },
 }
 
 /// Mod: where each output pixel of a warp effect samples its source, in working pixels; the CPU
@@ -502,6 +524,13 @@ pub const GPU_EFFECTS: &[&str] = &[
     "roughen_edges",
     "brush_strokes",
     "gradient_wipe_legacy",
+    // Mod: Maku flagship VFX + projective corner pin
+    "corner_pin",
+    "fc_bounce",
+    "fc_shake",
+    "fc_glow",
+    "fc_displace",
+    "fc_turbulence",
 ];
 
 fn affine_finite(m: &Affine) -> bool {
@@ -1052,6 +1081,28 @@ impl FxOp {
                 let width_boxes = if glow.width > 1.0 { gaussian_boxes(w, h, glow.width * 0.5, glow.width * 0.5) } else { Default::default() };
                 FxOp::EdgeGlow { glow, width_boxes, halo_boxes: gaussian_boxes(w, h, glow.r, glow.r) }
             }
+            "corner_pin" => {
+                let q = [
+                    crate::effects::point_wh(e, "upper_left", cx, w, h),
+                    crate::effects::point_wh(e, "upper_right", cx, w, h),
+                    crate::effects::point_wh(e, "lower_right", cx, w, h),
+                    crate::effects::point_wh(e, "lower_left", cx, w, h),
+                ];
+                let h_fwd = filmcraft_geom::Homography::square_to_quad(q)?;
+                let inv = h_fwd.inverse()?;
+                FxOp::HomographyWarp { inv_h: inv.to_f32(), src_size: [w as f32, h as f32], clip_unit: true, edges: 0 }
+            }
+            "fc_bounce" => FxOp::ShutterAffine(crate::vfx::CraftShutterAffine::from_bounce(e, cx, w, h)?),
+            "fc_shake" => FxOp::ShutterAffine(crate::vfx::CraftShutterAffine::from_shake(e, cx, w, h)?),
+            "fc_turbulence" => FxOp::CraftTurbulence(crate::vfx::CraftTurbulence::from_effect(e, cx, w, h)?),
+            "fc_displace" => FxOp::CraftDisplace(crate::vfx::CraftDisplace::from_effect(e, cx)?),
+            "fc_glow" => {
+                let glow = crate::vfx::CraftGlow::from_effect(e, cx)?;
+                let b0 = gaussian_boxes(w, h, (glow.radius * 0.2 * 0.5).max(0.5), (glow.radius * 0.2 * 0.5).max(0.5));
+                let b1 = gaussian_boxes(w, h, (glow.radius * 0.5 * 0.5).max(0.5), (glow.radius * 0.5 * 0.5).max(0.5));
+                let b2 = gaussian_boxes(w, h, (glow.radius * 1.0 * 0.5).max(0.5), (glow.radius * 1.0 * 0.5).max(0.5));
+                FxOp::CraftGlow { glow, boxes: [b0, b1, b2] }
+            }
             _ => return None,
         })
     }
@@ -1154,6 +1205,23 @@ impl FxOp {
                     && [l.c[0], l.c[1], l.scale].iter().all(|v| v.is_finite())
                     && l.ghosts.iter().all(|(c, r, _)| c[0].is_finite() && c[1].is_finite() && r.is_finite())
             }
+            FxOp::HomographyWarp { inv_h, src_size, .. } => inv_h.iter().all(|v| v.is_finite()) && src_size.iter().all(|v| v.is_finite()),
+            FxOp::ShutterAffine(s) => s.samples.iter().all(|(m, op)| m.iter().all(|v| v.is_finite()) && op.is_finite()),
+            FxOp::CraftTurbulence(t) => [t.amount, t.size, t.cplx, t.tau, t.ox, t.oy].iter().all(|v| v.is_finite()) && t.size > 0.0,
+            FxOp::CraftDisplace(d) => [d.mh, d.mv, d.size, d.speed, d.t].iter().all(|v| v.is_finite()) && d.size > 0.0,
+            FxOp::CraftGlow { glow: g, .. } => {
+                [g.lo, g.hi, g.tol, g.radius, g.chroma, g.sat, g.hot, g.gain]
+                    .iter()
+                    .chain(&g.key)
+                    .chain(&g.custom)
+                    .chain(&g.grad_inner)
+                    .chain(&g.grad_outer)
+                    .all(|v| v.is_finite())
+            }
+            FxOp::OpacityMasks { masks } => {
+                let total_pts: usize = masks.iter().map(|m| m.pts.len()).sum();
+                total_pts <= 4096 && masks.len() <= 64
+            }
         }
     }
 
@@ -1218,6 +1286,50 @@ impl FxOp {
             FxOp::LongShadow { shadow, .. } => {
                 if let Some(l) = shadow {
                     l.apply(img);
+                }
+            }
+            FxOp::HomographyWarp { inv_h, src_size, clip_unit, edges } => {
+                let src = img.clone();
+                let w = img.w;
+                let (sw, sh) = (src_size[0], src_size[1]);
+                img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+                    let py = y as f32 + 0.5;
+                    for x in 0..w {
+                        let px = x as f32 + 0.5;
+                        let denom = inv_h[6] * px + inv_h[7] * py + inv_h[8];
+                        if denom.abs() < 1e-6 {
+                            row[x * 4..x * 4 + 4].fill(0.0);
+                            continue;
+                        }
+                        let u = (inv_h[0] * px + inv_h[1] * py + inv_h[2]) / denom;
+                        let v = (inv_h[3] * px + inv_h[4] * py + inv_h[5]) / denom;
+                        if *clip_unit {
+                            if u < -1e-3 || v < -1e-3 || u > 1.0 + 1e-3 || v > 1.0 + 1e-3 {
+                                row[x * 4..x * 4 + 4].fill(0.0);
+                            } else {
+                                row[x * 4..x * 4 + 4].copy_from_slice(&src.sample_bilinear(u * sw, v * sh));
+                            }
+                        } else {
+                            let sampled = match *edges {
+                                1 => src.sample_bilinear_clamped(u, v),
+                                _ => src.sample_bilinear(u, v),
+                            };
+                            row[x * 4..x * 4 + 4].copy_from_slice(&sampled);
+                        }
+                    }
+                });
+            }
+            FxOp::ShutterAffine(s) => s.apply(img),
+            FxOp::CraftTurbulence(t) => t.apply(img),
+            FxOp::CraftDisplace(d) => d.apply(img),
+            FxOp::CraftGlow { glow, .. } => glow.apply(img),
+            FxOp::OpacityMasks { masks } => {
+                if let Some(cov) = crate::mask::coverage(masks, img.w, img.h) {
+                    img.px.par_chunks_mut(4).zip(cov.par_iter()).for_each(|(p, &c)| {
+                        for v in p.iter_mut() {
+                            *v *= c;
+                        }
+                    });
                 }
             }
             FxOp::ChannelBlur { radii, repeat } => {

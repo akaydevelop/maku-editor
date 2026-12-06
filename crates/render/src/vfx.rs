@@ -17,6 +17,7 @@ pub use blur::{KERNEL_REACH, bokeh_kernel};
 mod color;
 pub(crate) use color::cdl;
 mod craft;
+pub use craft::{CraftDisplace, CraftGlow, CraftShutterAffine, CraftTurbulence};
 mod distort;
 mod immersive;
 mod lights;

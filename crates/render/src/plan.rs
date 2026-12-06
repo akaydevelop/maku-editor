@@ -248,14 +248,65 @@ fn simple_transition(id: &str) -> bool {
     matches!(id, "cross_dissolve" | "dip_to_black" | "dip_to_white")
 }
 
-/// The standard effects of a media clip if the GPU can draw it (any blend mode, no opacity masks,
-/// every enabled standard effect unmasked and with a GPU implementation; empty without effects or
-/// with effects off). None: the clip is rendered on the CPU.
+/// Minimal `FxEnv` carrying clip duration & frame rate so GPU-evaluated effects like `fc_bounce`
+/// (Out / In & Out timing) get the exact same timing on GPU as on CPU without needing track reads.
+struct PlanFxEnv {
+    clip_seconds: f64,
+    clip_offset: f64,
+    frame_rate: f64,
+    seq_size: (u32, u32),
+    src_size: (u32, u32),
+}
+
+impl crate::vfx::FxEnv for PlanFxEnv {
+    fn frame(&self, _dt: f64, _upto: &filmcraft_project::EffectInstance) -> Option<crate::Image> {
+        None
+    }
+    fn source_frame(&self, _dt: f64, _scale: f32) -> Option<crate::Image> {
+        None
+    }
+    fn track(&self, _index: usize) -> Option<crate::Image> {
+        None
+    }
+    fn layer_to_output(&self) -> Affine {
+        Affine::IDENTITY
+    }
+    fn clip_seconds(&self) -> f64 {
+        self.clip_seconds
+    }
+    fn clip_offset(&self) -> f64 {
+        self.clip_offset
+    }
+    fn frame_rate(&self) -> f64 {
+        self.frame_rate
+    }
+    fn media_timecode(&self) -> String {
+        String::new()
+    }
+    fn file_name(&self) -> String {
+        String::new()
+    }
+    fn sequence_name(&self) -> String {
+        String::new()
+    }
+    fn sequence_size(&self) -> (u32, u32) {
+        self.seq_size
+    }
+    fn source_size(&self) -> (u32, u32) {
+        self.src_size
+    }
+    fn clip_key(&self) -> u64 {
+        0
+    }
+}
+
+/// The standard effects of a media clip if the GPU can draw it (any blend mode, GPU-compatible
+/// opacity masks, and every enabled standard effect unmasked and with a GPU implementation; empty
+/// without effects or with effects off). None: the clip is rendered on the CPU.
 fn gpu_chain<'a>(project: &Project, item: &'a TrackItem, opts: RenderOptions) -> Option<Vec<&'a filmcraft_project::EffectInstance>> {
     let is_media = project.item(item.item).is_some_and(|p| matches!(p.kind, ItemKind::Media(_) | ItemKind::Subclip { .. }));
     // Motion's motion blur is drawn on the CPU (`item_layer_ex`); the GPU places one picture
     if !is_media
-        || item.has_opacity_masks()
         || item.effect("motion").is_some_and(|m| m.enabled && m.param("motion_blur").is_some_and(|p| p.value.as_bool() == Some(true)))
     {
         return None;
@@ -603,14 +654,22 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         let input = if crate::colorman::needs_management(pipe, cs, &frame) { crate::colorman::gpu_input(project, item.item, pipe, cs, &frame) } else { None };
         let plain = (input.is_some() || !crate::colorman::needs_management(pipe, cs, &frame))
             && crate::media_interpolation(item, t, &src, seq.settings.frame_rate).is_none();
-        if plain && !chain.is_empty() {
+        let has_opacity_masks = item.has_opacity_masks();
+        if plain && (!chain.is_empty() || has_opacity_masks) {
             // GPU effect stage: the working image the CPU would decode (`base_layer`), the
-            // effects evaluated for it, placed as `item_layer` places it
+            // effects (and opacity masks) evaluated for it, placed as `item_layer` places it
             let (fw, fh) = upright(&frame);
             let n = crate::decimation(fw as f32, size.0 as f32 * want);
             let (lw, lh) = ((fw as usize / n).max(1), (fh as usize / n).max(1));
             let px_scale = lw as f32 / size.0.max(1) as f32;
             let tc = "";
+            let plan_env = PlanFxEnv {
+                clip_seconds: item.duration.seconds(),
+                clip_offset: (t - item.start).seconds(),
+                frame_rate: seq.settings.frame_rate.as_f64(),
+                seq_size: (seq.settings.width, seq.settings.height),
+                src_size: size,
+            };
             let cx = crate::effects::FxCtx {
                 t: mt,
                 // as the CPU path: effect sizes are capped, mask outlines use the true ratio
@@ -620,11 +679,23 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                 timecode: tc,
                 clip_name: &item.name,
                 project: Some(project),
-                env: None,
+                env: Some(&plan_env),
                 frame_rate: seq.settings.frame_rate.as_f64(),
                 working: seq.settings.color.working,
             };
-            let ops: Option<Vec<FxOp>> = chain.iter().map(|e| FxOp::eval(e, &cx, lw, lh).filter(FxOp::gpu_ok)).collect();
+            let mut ops: Option<Vec<FxOp>> = chain.iter().map(|e| FxOp::eval(e, &cx, lw, lh).filter(FxOp::gpu_ok)).collect();
+            if let Some(ref mut list) = ops
+                && has_opacity_masks
+                && let Some(op_fx) = item.effect("opacity")
+            {
+                let flat = crate::mask::prepare(&op_fx.masks, mt, px_scale);
+                let mask_op = FxOp::OpacityMasks { masks: flat };
+                if mask_op.gpu_ok() {
+                    list.push(mask_op);
+                } else {
+                    ops = None;
+                }
+            }
             if let Some(ops) = ops {
                 let m = Affine::scale(opts.scale as f64, opts.scale as f64)
                     .then_apply(&motion)

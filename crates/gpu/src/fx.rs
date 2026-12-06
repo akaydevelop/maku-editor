@@ -91,6 +91,14 @@ const OP_LINEAR_WIPE: u32 = 66;
 const OP_ROUGHEN: u32 = 67;
 const OP_BRUSH_STROKES: u32 = 68;
 const OP_GRADIENT_WIPE: u32 = 69;
+// Mod: Maku flagship VFX, projective homography warp, and GPU opacity masks
+const OP_HOMOGRAPHY: u32 = 70;
+const OP_SHUTTER_AFFINE: u32 = 71;
+const OP_FC_TURBULENCE: u32 = 72;
+const OP_FC_DISPLACE: u32 = 73;
+const OP_FC_GLOW_SRC: u32 = 74;
+const OP_FC_GLOW_FINISH: u32 = 75;
+const OP_MASK_ALPHA: u32 = 76;
 
 // Mod: the slots a glow keeps: the picture it started from, its highlights (or edge core), the
 // running sum of its blurred parts
@@ -549,6 +557,111 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
         FxOp::GradientWipe { completion, soft, invert } => {
             if *completion > 0.0 {
                 out.push(step(OP_GRADIENT_WIPE, [*invert as u32, 0, 0, 0], &[*completion, *soft]));
+            }
+        }
+        FxOp::HomographyWarp { inv_h, src_size, clip_unit, edges } => {
+            out.push(step(
+                OP_HOMOGRAPHY,
+                [*clip_unit as u32, *edges, 0, 0],
+                &[inv_h[0], inv_h[1], inv_h[2], inv_h[3], inv_h[4], inv_h[5], inv_h[6], inv_h[7], inv_h[8], src_size[0], src_size[1]],
+            ));
+        }
+        FxOp::ShutterAffine(sa) => {
+            if !sa.samples.is_empty() {
+                let mut texels = Vec::with_capacity(sa.samples.len() * 2);
+                for &(m, op) in &sa.samples {
+                    texels.push([m[0], m[1], m[2], op]);
+                    texels.push([m[3], m[4], m[5], 0.0]);
+                }
+                let mut s = step(OP_SHUTTER_AFFINE, [sa.samples.len() as u32, sa.glitch_rgb as u32, sa.edges, 0], &[]);
+                s.aux_texels = texels;
+                out.push(s);
+            }
+        }
+        FxOp::CraftTurbulence(ct) => {
+            if ct.amount.abs() >= 1e-4 {
+                let s_lo = (ct.seed & 0xffff_ffff) as u32;
+                let s_hi = (ct.seed >> 32) as u32;
+                out.push(step(
+                    OP_FC_TURBULENCE,
+                    [ct.dir, ct.pin, ct.edges, s_lo],
+                    &[ct.amount, ct.size, ct.cplx, ct.tau, ct.ox, ct.oy, f32::from_bits(s_hi)],
+                ));
+            }
+        }
+        FxOp::CraftDisplace(cd) => {
+            if cd.mh.abs() >= 1e-4 || cd.mv.abs() >= 1e-4 {
+                let s_lo = (cd.seed & 0xffff_ffff) as u32;
+                let s_hi = (cd.seed >> 32) as u32;
+                out.push(step(
+                    OP_FC_DISPLACE,
+                    [cd.mode, cd.edges, s_lo, s_hi],
+                    &[cd.mh, cd.mv, cd.size, cd.speed, cd.t],
+                ));
+            }
+        }
+        FxOp::CraftGlow { glow: g, boxes } => {
+            let mut hi = step(
+                OP_FC_GLOW_SRC,
+                [g.source, g.invert as u32, g.color_source, 0],
+                &[g.lo, g.hi, g.tol, 0.0, g.key[0], g.key[1], g.key[2], 0.0, g.custom[0], g.custom[1], g.custom[2]],
+            );
+            hi.slots = SlotUse { pin_input: Some(SLOT_ORIG), save: Some(SLOT_HI), ..Default::default() };
+            out.push(hi);
+            const WEIGHTS: [f32; 3] = [0.45, 0.35, 0.3];
+            for (j, (b, &weight)) in boxes.iter().zip(&WEIGHTS).enumerate() {
+                let blurred = blur_slot(b, SLOT_HI, 0, &mut out);
+                let mut acc = step(OP_ACC, [(j > 0) as u32, 0, 0, 0], &[weight]);
+                acc.slots = SlotUse { src: (!blurred).then_some(SLOT_HI), aux: (j > 0).then_some(SLOT_ACC), save: Some(SLOT_ACC), ..Default::default() };
+                out.push(acc);
+            }
+            let mut fin = step(
+                OP_FC_GLOW_FINISH,
+                [g.color_source, g.behind as u32, g.blend, g.protect as u32],
+                &[
+                    g.sat,
+                    g.hot,
+                    g.gain,
+                    g.chroma,
+                    g.grad_inner[0],
+                    g.grad_inner[1],
+                    g.grad_inner[2],
+                    0.0,
+                    g.grad_outer[0],
+                    g.grad_outer[1],
+                    g.grad_outer[2],
+                ],
+            );
+            fin.slots = SlotUse { src: Some(SLOT_ACC), aux: Some(SLOT_ORIG), release: true, ..Default::default() };
+            out.push(fin);
+        }
+        FxOp::OpacityMasks { masks } => {
+            let active: Vec<&filmcraft_render::mask::FlatMask> = masks.iter().filter(|m| m.mode.index() != 0).collect();
+            if !active.is_empty() {
+                // Pack masks into aux_texels:
+                // Header: 2 texels per mask (start_pt, len_pt, mode, inverted) + (feather, expansion, opacity, 0)
+                // Followed by points: 2 points (x0, y0, x1, y1) per texel starting at `pt_base = active.len() * 2`.
+                let count = active.len();
+                let mut texels = Vec::with_capacity(count * 2 + 64);
+                let mut pt_cursor: u32 = 0;
+                for m in &active {
+                    let len = m.pts.len() as u32;
+                    texels.push([f32::from_bits(pt_cursor), f32::from_bits(len), f32::from_bits(m.mode.index()), f32::from_bits(u32::from(m.inverted))]);
+                    texels.push([m.feather, m.expansion, m.opacity, 0.0]);
+                    pt_cursor += len;
+                }
+                let mut all_pts: Vec<[f32; 2]> = Vec::with_capacity(pt_cursor as usize);
+                for m in &active {
+                    all_pts.extend_from_slice(&m.pts);
+                }
+                for pair in all_pts.chunks(2) {
+                    let p0 = pair[0];
+                    let p1 = pair.get(1).copied().unwrap_or([0.0, 0.0]);
+                    texels.push([p0[0], p0[1], p1[0], p1[1]]);
+                }
+                let mut s = step(OP_MASK_ALPHA, [count as u32, (count * 2) as u32, 0, 0], &[]);
+                s.aux_texels = texels;
+                out.push(s);
             }
         }
         FxOp::BlockDissolve(b) => {

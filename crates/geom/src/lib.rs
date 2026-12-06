@@ -166,9 +166,162 @@ impl Affine {
     }
 }
 
+/// 3×3 projective homography, row-major `[h00, h01, h02, h10, h11, h12, h20, h21, h22]`, mapping
+/// homogeneous `(x, y, 1)` → `((h00 x + h01 y + h02)/w, (h10 x + h11 y + h12)/w)` where
+/// `w = h20 x + h21 y + h22`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Homography(pub [f64; 9]);
+
+impl Default for Homography {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl Homography {
+    pub const IDENTITY: Homography = Homography([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+
+    pub fn from_affine(m: &Affine) -> Self {
+        Homography([m.a, m.c, m.e, m.b, m.d, m.f, 0.0, 0.0, 1.0])
+    }
+
+    /// Normalize so `h[8] == 1.0` when non-zero.
+    pub fn normalized(self) -> Self {
+        let s = self.0[8];
+        if s.abs() < 1e-18 || (s - 1.0).abs() < 1e-15 {
+            self
+        } else {
+            Homography(self.0.map(|v| v / s))
+        }
+    }
+
+    /// Matrix product `self * o`: apply `o` first, then `self`.
+    pub fn then_apply(&self, o: &Homography) -> Homography {
+        let a = &self.0;
+        let b = &o.0;
+        let mut r = [0.0; 9];
+        for row in 0..3 {
+            for col in 0..3 {
+                r[row * 3 + col] = a[row * 3] * b[col] + a[row * 3 + 1] * b[3 + col] + a[row * 3 + 2] * b[6 + col];
+            }
+        }
+        Homography(r).normalized()
+    }
+
+    pub fn inverse(&self) -> Option<Homography> {
+        let [a, b, c, d, e, f, g, h, i] = self.0;
+        let co = [
+            e * i - f * h,
+            -(d * i - f * g),
+            d * h - e * g,
+            -(b * i - c * h),
+            a * i - c * g,
+            -(a * h - b * g),
+            b * f - c * e,
+            -(a * f - c * d),
+            a * e - b * d,
+        ];
+        let det = a * co[0] + b * co[1] + c * co[2];
+        if det.abs() < 1e-18 || !det.is_finite() {
+            return None;
+        }
+        Some(Homography([co[0] / det, co[3] / det, co[6] / det, co[1] / det, co[4] / det, co[7] / det, co[2] / det, co[5] / det, co[8] / det]).normalized())
+    }
+
+    #[inline]
+    pub fn apply(&self, p: Vec2) -> Option<Vec2> {
+        let m = &self.0;
+        let w = m[6] * p.x + m[7] * p.y + m[8];
+        if w.abs() < 1e-12 || !w.is_finite() {
+            return None;
+        }
+        Some(Vec2::new((m[0] * p.x + m[1] * p.y + m[2]) / w, (m[3] * p.x + m[4] * p.y + m[5]) / w))
+    }
+
+    /// 2×2 Jacobian `d(apply(p))/dp` at `p`, used to transport Bézier tangent vectors accurately
+    /// under projective warps.
+    pub fn jacobian_at(&self, p: Vec2) -> Option<[[f64; 2]; 2]> {
+        let m = &self.0;
+        let nx = m[0] * p.x + m[1] * p.y + m[2];
+        let ny = m[3] * p.x + m[4] * p.y + m[5];
+        let w = m[6] * p.x + m[7] * p.y + m[8];
+        if w.abs() < 1e-12 || !w.is_finite() {
+            return None;
+        }
+        let w2 = w * w;
+        Some([
+            [(m[0] * w - nx * m[6]) / w2, (m[1] * w - nx * m[7]) / w2],
+            [(m[3] * w - ny * m[6]) / w2, (m[4] * w - ny * m[7]) / w2],
+        ])
+    }
+
+    /// Heckbert's unit-square `(0,0),(1,0),(1,1),(0,1)` → quad `q` mapping.
+    pub fn square_to_quad(q: [Vec2; 4]) -> Option<Homography> {
+        let [p0, p1, p2, p3] = q;
+        let sx = p0.x - p1.x + p2.x - p3.x;
+        let sy = p0.y - p1.y + p2.y - p3.y;
+        if sx.abs() < 1e-12 && sy.abs() < 1e-12 {
+            return Some(Homography([p1.x - p0.x, p3.x - p0.x, p0.x, p1.y - p0.y, p3.y - p0.y, p0.y, 0.0, 0.0, 1.0]));
+        }
+        let (dx1, dx2, dy1, dy2) = (p1.x - p2.x, p3.x - p2.x, p1.y - p2.y, p3.y - p2.y);
+        let det = dx1 * dy2 - dx2 * dy1;
+        if det.abs() < 1e-18 || !det.is_finite() {
+            return None;
+        }
+        let g = (sx * dy2 - dx2 * sy) / det;
+        let h = (dx1 * sy - sx * dy1) / det;
+        Some(Homography([
+            p1.x - p0.x + g * p1.x,
+            p3.x - p0.x + h * p3.x,
+            p0.x,
+            p1.y - p0.y + g * p1.y,
+            p3.y - p0.y + h * p3.y,
+            p0.y,
+            g,
+            h,
+            1.0,
+        ]))
+    }
+
+    /// Projective mapping taking `src` quad corners (TL, TR, BR, BL) to `dst` quad corners.
+    pub fn from_quads(src: [Vec2; 4], dst: [Vec2; 4]) -> Option<Homography> {
+        let h_src = Self::square_to_quad(src)?;
+        let h_dst = Self::square_to_quad(dst)?;
+        Some(h_dst.then_apply(&h_src.inverse()?))
+    }
+
+    pub fn is_finite(&self) -> bool {
+        self.0.iter().all(|v| v.is_finite())
+    }
+
+    pub fn to_f32(&self) -> [f32; 9] {
+        self.0.map(|v| v as f32)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn homography_from_quads_and_jacobian() {
+        let src = [Vec2::new(10.0, 20.0), Vec2::new(210.0, 20.0), Vec2::new(210.0, 140.0), Vec2::new(10.0, 140.0)];
+        let dst = [Vec2::new(30.0, 10.0), Vec2::new(240.0, 35.0), Vec2::new(190.0, 175.0), Vec2::new(5.0, 150.0)];
+        let h = Homography::from_quads(src, dst).unwrap();
+        let inv = h.inverse().unwrap();
+        for (s, d) in src.iter().zip(&dst) {
+            assert!((h.apply(*s).unwrap() - *d).length() < 1e-7);
+            assert!((inv.apply(*d).unwrap() - *s).length() < 1e-7);
+        }
+        // Check Jacobian against finite difference at center.
+        let p = Vec2::new(110.0, 80.0);
+        let j = h.jacobian_at(p).unwrap();
+        let eps = 1e-6;
+        let dx = (h.apply(Vec2::new(p.x + eps, p.y)).unwrap() - h.apply(Vec2::new(p.x - eps, p.y)).unwrap()) * (0.5 / eps);
+        let dy = (h.apply(Vec2::new(p.x, p.y + eps)).unwrap() - h.apply(Vec2::new(p.x, p.y - eps)).unwrap()) * (0.5 / eps);
+        assert!((j[0][0] - dx.x).abs() < 1e-5 && (j[1][0] - dx.y).abs() < 1e-5);
+        assert!((j[0][1] - dy.x).abs() < 1e-5 && (j[1][1] - dy.y).abs() < 1e-5);
+    }
 
     #[test]
     fn inverse_roundtrip() {
