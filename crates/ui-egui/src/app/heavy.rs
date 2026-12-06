@@ -249,7 +249,8 @@ impl FilmcraftApp {
             [one] => one.clone(),
             many => tlf!("{n} files", n = many.len()),
         };
-        let mut session = std::mem::take(&mut self.session);
+        let session_slot = Arc::new(std::sync::Mutex::new(Some(std::mem::take(&mut self.session))));
+        let worker_slot = session_slot.clone();
         let (tx, rx) = channel();
         let id_owned = id.to_string();
         let progress = Arc::new(HeavyProgress::new(initial_stage_of(id)));
@@ -258,6 +259,9 @@ impl FilmcraftApp {
         let lang = crate::i18n::current();
         let spawned = std::thread::Builder::new().name("filmcraft-open".into()).spawn(move || {
             crate::i18n::set_current(lang);
+            let Some(mut session) = worker_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() else {
+                return;
+            };
             // a panic in the command keeps the session (as the UI pass's own guard does)
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let res = session.execute(&id_owned, params);
@@ -274,7 +278,9 @@ impl FilmcraftApp {
             worker_progress.wake();
         });
         if let Err(e) = spawned {
-            // no thread: the session never left (the closure and its session came back in the error)
+            if let Some(session) = session_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+                self.session = session;
+            }
             log::warn!("could not start the open worker: {e}");
             return Err(e.to_string());
         }
@@ -345,8 +351,9 @@ impl FilmcraftApp {
     /// project and media files).
     pub fn open_project_in_background_then_import(&mut self, path: &str, media: Vec<String>) {
         let r = self.run_heavy("file.open", json!({"path": path}), move |app, r| {
+            let ok = r.is_ok();
             report(app, "file.open", r);
-            if !media.is_empty() {
+            if ok && !media.is_empty() {
                 app.import_in_background(media);
             }
         });

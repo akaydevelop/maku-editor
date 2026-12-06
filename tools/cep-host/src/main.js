@@ -61,7 +61,9 @@ async function connectFilmCraft() {
   if (!port || !token) {
     port = 9886;
     token = crypto.randomBytes(32).toString('hex');
-    const exe = process.env.FILMCRAFT_EXE || path.resolve(__dirname, '../../../target/release/filmcraft.exe');
+    const makuExe = path.resolve(__dirname, '../../../target/release/maku-editor.exe');
+    const legacyExe = path.resolve(__dirname, '../../../target/release/filmcraft.exe');
+    const exe = process.env.FILMCRAFT_EXE || (fs.existsSync(makuExe) ? makuExe : legacyExe);
     const args = ['--control', String(port), ...process.argv.slice(app.isPackaged ? 1 : 2).filter((a) => !a.startsWith('--cep'))];
     log('starting FilmCraft', exe, args.join(' '));
     const child = spawn(exe, args, { env: { ...process.env, FILMCRAFT_CONTROL_TOKEN: token }, stdio: 'inherit' });

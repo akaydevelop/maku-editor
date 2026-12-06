@@ -33,13 +33,26 @@ struct Config {
     max_bytes: u64,
 }
 
+#[derive(Default)]
+struct WriteAccounting {
+    root: Option<PathBuf>,
+    used_bytes: u64,
+    writes_since_scan: u32,
+}
+
 static CONFIG: LazyLock<RwLock<Config>> = LazyLock::new(|| RwLock::new(Config::default()));
-static WRITE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+static WRITE_LOCK: LazyLock<Mutex<WriteAccounting>> = LazyLock::new(|| Mutex::new(WriteAccounting::default()));
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Configure the process-wide media disk cache directory and byte limit.
 pub fn configure(dir: Option<PathBuf>, max_bytes: u64) {
     let mut cfg = CONFIG.write().unwrap_or_else(PoisonError::into_inner);
+    if cfg.dir != dir {
+        let mut acct = WRITE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        acct.root = None;
+        acct.used_bytes = 0;
+        acct.writes_since_scan = 0;
+    }
     cfg.dir = dir;
     cfg.max_bytes = max_bytes;
 }
@@ -222,7 +235,7 @@ pub fn write_to(root: &Path, max_bytes: u64, subdir: &str, key: &str, data: &[u8
     if incoming > max_single.max(1) {
         return false;
     }
-    let _guard = WRITE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut acct = WRITE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     if !root.exists() && std::fs::create_dir_all(root).is_err() {
         return false;
     }
@@ -234,7 +247,20 @@ pub fn write_to(root: &Path, max_bytes: u64, subdir: &str, key: &str, data: &[u8
         return false;
     }
     let dest = sub.join(&key);
-    evict_near_limit(root, max_bytes, incoming, Some(&dest));
+    let old_len = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    let needs_seed = acct.root.as_deref() != Some(root) || acct.writes_since_scan >= 64;
+    if needs_seed {
+        let files = collect_files(root);
+        acct.root = Some(root.to_path_buf());
+        acct.used_bytes = files.iter().map(|(_, len, _)| *len).fold(0u64, u64::saturating_add);
+        acct.writes_since_scan = 0;
+    }
+    let projected = acct.used_bytes.saturating_sub(old_len).saturating_add(incoming);
+    if projected >= high_water_bytes(max_bytes) {
+        let (_, removed) = evict_near_limit(root, max_bytes, incoming, Some(&dest));
+        acct.used_bytes = acct.used_bytes.saturating_sub(removed);
+        acct.writes_since_scan = 0;
+    }
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = sub.join(format!("{key}.{}.{seq}.part", std::process::id()));
     if std::fs::write(&tmp, data).is_err() {
@@ -249,6 +275,8 @@ pub fn write_to(root: &Path, max_bytes: u64, subdir: &str, key: &str, data: &[u8
             return false;
         }
     }
+    acct.used_bytes = acct.used_bytes.saturating_sub(old_len).saturating_add(incoming);
+    acct.writes_since_scan = acct.writes_since_scan.saturating_add(1);
     true
 }
 

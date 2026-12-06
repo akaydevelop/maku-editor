@@ -58,6 +58,7 @@ mod dock_ui;
 pub mod exit_hook;
 pub mod extensions;
 pub mod external_change;
+pub(crate) mod panel_store;
 mod legacy_dropdown;
 /// Thumbnail textures kept before the least recently used are freed (each is up to 320 px wide).
 const MAX_THUMB_TEXTURES: usize = 512;

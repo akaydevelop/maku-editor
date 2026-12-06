@@ -33,12 +33,17 @@ const COLORS: [Label; 8] = [Label::Green, Label::Rose, Label::Magenta, Label::Ma
 #[derive(Default)]
 struct State {
     session: String,
+    epoch: u64,
+    seq: Option<filmcraft_project::ItemId>,
     next: Option<Instant>,
     pending: Option<Receiver<Result<Value, String>>>,
     /// Markers made from the last answer's `add` operations, reported with the next sync.
     created: Vec<Value>,
     /// Clicks in the panel (link, unlink, toggle), sent with the next sync.
     actions: Vec<Value>,
+    /// Sent with the currently in-flight POST; restored on transport error so clicks aren't lost.
+    inflight_created: Vec<Value>,
+    inflight_actions: Vec<Value>,
     /// None until the first answer; false while Cutflow is closed.
     conn: Option<bool>,
     reply: Option<Value>,
@@ -120,11 +125,14 @@ fn unchunk(mut b: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     while let Some(eol) = b.windows(2).position(|w| w == b"\r\n") {
         let size = std::str::from_utf8(&b[..eol]).ok().and_then(|s| usize::from_str_radix(s.split(';').next().unwrap_or("").trim(), 16).ok()).unwrap_or(0);
-        if size == 0 || b.len() < eol + 2 + size {
+        let Some(start) = eol.checked_add(2) else { break };
+        let Some(end) = start.checked_add(size) else { break };
+        if size == 0 || b.len() < end {
             break;
         }
-        out.extend_from_slice(&b[eol + 2..eol + 2 + size]);
-        b = b.get(eol + 2 + size + 2..).unwrap_or(&[]);
+        out.extend_from_slice(&b[start..end]);
+        let next = end.checked_add(2).unwrap_or(b.len());
+        b = b.get(next..).unwrap_or(&[]);
     }
     out
 }
@@ -164,10 +172,11 @@ fn frames(app: &FilmcraftApp, from: f64, to: f64) -> Option<i64> {
     (to > from).then(|| (((to - from) * TICKS) / fd).round() as i64)
 }
 
-/// Applies Cutflow's marker operations; returns the markers `add` made.
+/// Applies Cutflow's marker operations in one undo step; returns the markers `add` made.
 fn apply(app: &mut FilmcraftApp, ops: &[Value]) -> (Vec<Value>, String) {
     let mut created = Vec::new();
     let mut error = String::new();
+    app.session.begin_undo_group(Some("Cutflow Sync".into()));
     for op in ops {
         let num = |k: &str| op.get(k).and_then(Value::as_f64);
         let color = op.get("k").and_then(Value::as_u64).and_then(|k| COLORS.get(k as usize)).map(|l| l.name());
@@ -222,7 +231,21 @@ fn apply(app: &mut FilmcraftApp, ops: &[Value]) -> (Vec<Value>, String) {
             error = e.to_string();
         }
     }
+    let _ = app.session.end_undo_group(false);
     (created, error)
+}
+
+fn restore_inflight(s: &mut State) {
+    if !s.inflight_created.is_empty() {
+        let mut prev = std::mem::take(&mut s.inflight_created);
+        prev.append(&mut s.created);
+        s.created = prev;
+    }
+    if !s.inflight_actions.is_empty() {
+        let mut prev = std::mem::take(&mut s.inflight_actions);
+        prev.append(&mut s.actions);
+        s.actions = prev;
+    }
 }
 
 /// Syncs while the panel is in the dock (shown or not), as Cutflow's Premiere panel does.
@@ -232,6 +255,21 @@ pub fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }
     let st = shared(ctx);
     let mut s = st.lock().unwrap_or_else(PoisonError::into_inner);
+    let cur_epoch = app.session.document_epoch;
+    let cur_seq = app.session.state.active_sequence;
+    if s.epoch != cur_epoch || s.seq != cur_seq {
+        s.epoch = cur_epoch;
+        s.seq = cur_seq;
+        s.pending = None;
+        s.reply = None;
+        s.pick.clear();
+        s.skip.clear();
+        s.created.clear();
+        s.actions.clear();
+        s.inflight_created.clear();
+        s.inflight_actions.clear();
+        s.next = None;
+    }
     if let Some(got) = s.pending.as_ref().map(Receiver::try_recv) {
         match got {
             Err(TryRecvError::Empty) => {
@@ -240,17 +278,21 @@ pub fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
             }
             Err(TryRecvError::Disconnected) => {
                 s.pending = None;
+                restore_inflight(&mut s);
                 s.conn = Some(false);
                 s.next = Some(Instant::now() + Duration::from_secs(3));
             }
             Ok(Err(e)) => {
                 s.pending = None;
+                restore_inflight(&mut s);
                 s.conn = Some(false);
                 s.error = e;
                 s.next = Some(Instant::now() + Duration::from_secs(3));
             }
             Ok(Ok(reply)) => {
                 s.pending = None;
+                s.inflight_created.clear();
+                s.inflight_actions.clear();
                 s.conn = Some(true);
                 s.error.clear();
                 let ops = reply["ops"].as_array().cloned().unwrap_or_default();
@@ -261,7 +303,7 @@ pub fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 let mut s = st.lock().unwrap_or_else(PoisonError::into_inner);
                 s.error = error;
                 let soon = !created.is_empty() || !ops.is_empty();
-                s.created = created;
+                s.created.extend(created);
                 s.next = Some(
                     Instant::now()
                         + Duration::from_millis(if soon {
@@ -279,23 +321,35 @@ pub fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }
     if s.pending.is_none() && s.next.is_none_or(|n| Instant::now() >= n) {
         if s.session.is_empty() {
-            s.session = format!("filmcraft-{}", std::process::id());
+            s.session = format!("maku-{}", std::process::id());
         }
-        let (port, token) = config();
         let mut body = read(app);
-        body["token"] = json!(token);
         body["session"] = json!(s.session);
-        body["created"] = json!(std::mem::take(&mut s.created));
-        body["actions"] = json!(std::mem::take(&mut s.actions));
+        s.inflight_created = std::mem::take(&mut s.created);
+        s.inflight_actions = std::mem::take(&mut s.actions);
+        body["created"] = json!(s.inflight_created);
+        body["actions"] = json!(s.inflight_actions);
         body["preview"] = if s.pick.is_empty() { Value::Null } else { json!(s.pick) };
-        let text = body.to_string();
         let (tx, rx) = channel();
         #[cfg(not(target_arch = "wasm32"))]
-        std::thread::spawn(move || {
-            let _ = tx.send(post(port, &text));
-        });
+        {
+            let spawned = std::thread::Builder::new().name("cutflow-sync".into()).spawn(move || {
+                let (port, token) = config();
+                body["token"] = json!(token);
+                let _ = tx.send(post(port, &body.to_string()));
+            });
+            if spawned.is_err() {
+                restore_inflight(&mut s);
+                s.next = Some(Instant::now() + Duration::from_secs(3));
+                return;
+            }
+        }
         #[cfg(target_arch = "wasm32")]
-        let _ = tx.send(post(port, &text));
+        {
+            let (port, token) = config();
+            body["token"] = json!(token);
+            let _ = tx.send(post(port, &body.to_string()));
+        }
         s.pending = Some(rx);
     }
     ctx.request_repaint_after(Duration::from_millis(250));

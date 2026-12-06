@@ -51,8 +51,8 @@ fn default_collection() -> String {
     "Basic".to_string()
 }
 
-/// The panel's state, kept between sessions (egui's persisted memory).
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+/// The panel's state, kept between sessions in `<data_dir>/curves.json`.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Store {
     curve: Curve,
     live: bool,
@@ -131,10 +131,13 @@ impl Store {
         if name.is_empty() {
             return;
         }
-        if !self.folders.iter().any(|f| f.eq_ignore_ascii_case(&name)) {
+        let canonical = if let Some(existing) = self.folders.iter().find(|f| f.eq_ignore_ascii_case(&name)) {
+            existing.clone()
+        } else {
             self.folders.push(name.clone());
-        }
-        self.collection = format!("{FOLDER_PREFIX}{name}");
+            name
+        };
+        self.collection = format!("{FOLDER_PREFIX}{canonical}");
         self.folder_draft.clear();
         self.folder_open = false;
     }
@@ -324,7 +327,7 @@ impl EditorLayout {
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
-    let mut store: Store = ui.data_mut(|d| d.get_persisted(store_id())).unwrap_or_default();
+    let mut store: Store = crate::panel_store::load(ui.ctx(), app.session.prefs_path.as_deref(), "curves.json", store_id());
     let (segments, current) = selection_segments(app);
     let inner = rect.shrink2(vec2(8.0, 6.0));
 
@@ -372,7 +375,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             });
         }
     }
-    ui.data_mut(|d| d.insert_persisted(store_id(), store));
+    crate::panel_store::save(ui.ctx(), app.session.prefs_path.as_deref(), "curves.json", store_id(), store);
 }
 
 /// Left editor column placed into 3 exact bands (graph card, 1-row `X1 X2 Y1 Y2` coordinates, and
@@ -489,7 +492,10 @@ fn graph(app: &mut FilmcraftApp, ui: &mut egui::Ui, store: &mut Store, area: Rec
     painter.circle_filled(pos2(lane.left() + u * lane.width(), lane.center().y), 3.0, t.text_faint.gamma_multiply(0.55));
     let eased = eval(store.curve, u).clamp(-0.25, 1.25);
     painter.circle_filled(pos2(lane.left() + eased * lane.width(), lane.center().y), 4.8, t.accent);
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+    let focused = ui.input(|i| i.viewport().focused.unwrap_or(i.focused));
+    if focused {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+    }
     released
 }
 

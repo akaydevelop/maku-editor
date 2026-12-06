@@ -1616,6 +1616,11 @@ fn build() -> Vec<CommandSpec> {
         cmd!("file.newProject", "Project…", ["File", "New"], Some("Cmd+Alt+N"), r#"{"name":str}"#, always, |s, p| {
             let name = str_p(p, "name").unwrap_or("Untitled").to_string();
             crate::masks::discard_jobs(s);
+            let proxies = s.media.use_proxies();
+            s.media = std::sync::Arc::new(crate::MediaPool::default());
+            s.media.set_use_proxies(proxies);
+            s.offline = Default::default();
+            s.clear_undo_groups();
             s.project = std::sync::Arc::new(filmcraft_project::Project::new(&name));
             s.project_instance = std::sync::Arc::new(());
             s.document_epoch = s.document_epoch.wrapping_add(1);
@@ -1632,6 +1637,12 @@ fn build() -> Vec<CommandSpec> {
             Ok(json!({"name": name, "revision": s.revision}))
         }),
         cmd!("file.openDemoProject", "Demo Project", ["File", "New"], None, "{}", always, |s, _| {
+            crate::masks::discard_jobs(s);
+            let proxies = s.media.use_proxies();
+            s.media = std::sync::Arc::new(crate::MediaPool::default());
+            s.media.set_use_proxies(proxies);
+            s.offline = Default::default();
+            s.clear_undo_groups();
             let (p, seq) = crate::demo::demo_project(&s.media);
             s.project = std::sync::Arc::new(p);
             s.project_instance = std::sync::Arc::new(());
@@ -5600,6 +5611,7 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
     s.project = std::sync::Arc::new(proj);
     s.project_instance = std::sync::Arc::new(());
     s.document_epoch = s.document_epoch.wrapping_add(1);
+    s.clear_undo_groups();
     s.history = Default::default();
     s.history.limit = 200;
     s.state = crate::Session::default().state;

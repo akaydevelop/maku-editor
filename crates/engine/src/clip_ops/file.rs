@@ -219,6 +219,12 @@ pub(super) fn close_project(s: &mut Session, p: &Value) -> Result<Value> {
     if s.is_dirty() && !bool_p(p, "force").unwrap_or(false) {
         return Err(EngineError::Other("the project has unsaved changes: save it first, or pass {\"force\": true} to discard them".into()));
     }
+    crate::masks::discard_jobs(s);
+    let proxies = s.media.use_proxies();
+    s.media = std::sync::Arc::new(crate::MediaPool::default());
+    s.media.set_use_proxies(proxies);
+    s.offline = Default::default();
+    s.clear_undo_groups();
     s.project = std::sync::Arc::new(Project::new("Untitled"));
     s.project_instance = std::sync::Arc::new(());
     s.document_epoch = s.document_epoch.wrapping_add(1);

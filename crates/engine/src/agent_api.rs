@@ -26,6 +26,7 @@ pub struct OpenGroup {
     label: Option<String>,
     /// The history limit before the group lifted it (the outermost group only).
     limit: usize,
+    document_epoch: u64,
     state: EditorState,
     redo: Vec<(String, Arc<filmcraft_project::Project>, Option<String>)>,
 }
@@ -71,7 +72,22 @@ impl Session {
     }
 
     fn new_group(&self, label: Option<String>, limit: usize) -> OpenGroup {
-        OpenGroup { mark: self.undo_mark(), label, limit, state: self.state.clone(), redo: self.history.redo.clone() }
+        OpenGroup {
+            mark: self.undo_mark(),
+            label,
+            limit,
+            document_epoch: self.document_epoch,
+            state: self.state.clone(),
+            redo: self.history.redo.clone(),
+        }
+    }
+
+    /// Discard any open undo groups (e.g. when the project is replaced or closed).
+    pub(crate) fn clear_undo_groups(&mut self) {
+        if let Some(first) = self.undo_groups.first() {
+            self.history.limit = first.limit;
+        }
+        self.undo_groups.clear();
     }
 
     /// Close the innermost undo group. With `revert` every edit made since it began is taken back
@@ -80,7 +96,13 @@ impl Session {
     pub fn end_undo_group(&mut self, revert: bool) -> Result<(usize, Option<String>)> {
         let g = self.undo_groups.pop().ok_or_else(|| bad("history.endGroup", "no group is open (call history.beginGroup first)"))?;
         let outermost = self.undo_groups.is_empty();
-        let r = if revert {
+        let same_doc = g.document_epoch == self.document_epoch;
+        let r = if !same_doc {
+            Err(bad(
+                "history.endGroup",
+                "the undo history no longer contains the start of this group (it was undone, cleared or the project was replaced), so it can't be reverted",
+            ))
+        } else if revert {
             let known = match g.mark {
                 UndoMark(None) => true,
                 UndoMark(Some(p)) => self.history.undo.iter().any(|u| Arc::as_ptr(&u.1) as usize == p),

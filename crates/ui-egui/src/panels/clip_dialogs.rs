@@ -818,9 +818,13 @@ fn leave(app: &mut FilmcraftApp, ctx: &egui::Context, prompt: &ClipDialogDraft) 
     if command == "file.open"
         && let Some(path) = prompt.params["path"].as_str()
     {
-        match app.session.execute("file.open", json!({"path": path})) {
-            Ok(_) => edit_after_open(app, prompt),
-            Err(e) => app.ui.status = e.to_string(),
+        if prompt.info["proxyAfterOpen"].as_bool() == Some(true) {
+            app.open_project_in_background_and_proxy(path);
+        } else {
+            match app.session.execute("file.open", json!({"path": path})) {
+                Ok(_) => edit_after_open(app, prompt),
+                Err(e) => app.ui.status = e.to_string(),
+            }
         }
     }
 }

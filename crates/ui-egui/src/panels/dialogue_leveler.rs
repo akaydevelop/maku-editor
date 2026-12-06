@@ -27,13 +27,26 @@ fn styles() -> [(&'static str, &'static str, &'static str, Value); 3] {
 #[derive(Clone, Default)]
 struct LastRun(String);
 
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct LevelerPrefs {
+    style: String,
+}
+
+impl Default for LevelerPrefs {
+    fn default() -> Self {
+        Self { style: "dialogue".into() }
+    }
+}
+
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
+    let ctx = ui.ctx().clone();
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(10.0, 8.0))).id_salt("dialogue-leveler"));
     let ui = &mut child;
     let key = egui::Id::unique("dialogue-leveler-style");
     let last_key = egui::Id::unique("dialogue-leveler-last");
-    let mut style: String = ui.data_mut(|d| d.get_persisted(key)).unwrap_or_else(|| "dialogue".into());
+    let mut prefs: LevelerPrefs = crate::panel_store::load(&ctx, app.session.prefs_path.as_deref(), "dialogue_leveler.json", key);
+    let style = &mut prefs.style;
     let all = styles();
     let n = app.session.state.selection.len();
     let mut go = false;
@@ -41,14 +54,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         for (id, name, hint, _) in &all {
-            let r = ui.selectable_label(style == *id, crate::i18n::t(name)).on_hover_text(crate::i18n::t(hint));
+            let r = ui.selectable_label(style == id, crate::i18n::t(name)).on_hover_text(crate::i18n::t(hint));
             if r.clicked() {
-                style = (*id).to_string();
+                *style = (*id).to_string();
             }
             app.auto.add(&format!("leveler.style.{id}"), r.rect, crate::i18n::t(name));
         }
     });
-    if let Some((_, _, hint, _)) = all.iter().find(|s| s.0 == style) {
+    if let Some((_, _, hint, _)) = all.iter().find(|s| s.0 == *style) {
         ui.label(egui::RichText::new(crate::i18n::t(hint)).color(t.text_dim).size(11.0));
     }
     ui.add_space(8.0);
@@ -65,15 +78,23 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     if let Some(LastRun(text)) = ui.data(|d| d.get_temp::<LastRun>(last_key)) {
         ui.add(egui::Label::new(egui::RichText::new(text).color(t.text_dim).size(11.0)).wrap());
     }
-    ui.data_mut(|d| d.insert_persisted(key, style.clone()));
+    let chosen_style = prefs.style.clone();
+    crate::panel_store::save(&ctx, app.session.prefs_path.as_deref(), "dialogue_leveler.json", key, prefs);
     if go {
-        let p = all.iter().find(|s| s.0 == style).map(|s| s.3.clone()).unwrap_or_else(|| json!({}));
-        let text = match app.session.execute("audio.levelDialogue", p) {
-            Ok(r) => summary(&r),
-            Err(e) => e.to_string(),
-        };
-        app.ui.status = text.clone();
-        ui.data_mut(|d| d.insert_temp(last_key, LastRun(text)));
+        let p = all.iter().find(|s| s.0 == chosen_style).map(|s| s.3.clone()).unwrap_or_else(|| json!({}));
+        let ctx_done = ctx.clone();
+        let res = app.run_heavy("audio.levelDialogue", p, move |app, r| {
+            let text = match r {
+                Ok(v) => summary(v),
+                Err(e) => e.clone(),
+            };
+            app.ui.status = text.clone();
+            ctx_done.data_mut(|d| d.insert_temp(last_key, LastRun(text)));
+        });
+        if let Err(e) = res {
+            app.ui.status = e.clone();
+            ctx.data_mut(|d| d.insert_temp(last_key, LastRun(e)));
+        }
     }
 }
 

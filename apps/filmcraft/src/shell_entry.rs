@@ -173,7 +173,7 @@ fn windows_remove(place: &Place) -> Result<Status, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("could not remove the Start menu shortcut: {e}")),
     }
-    Ok(Status::NotAdded)
+    Ok(windows_status(place))
 }
 
 /// At start-up: when this program already has its Start menu entry, give the process the entry's

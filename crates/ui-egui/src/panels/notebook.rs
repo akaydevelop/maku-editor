@@ -103,8 +103,29 @@ fn load(dir: &Path) -> Result<Vec<Note>, String> {
 }
 
 fn save(dir: &Path, note: &Note) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join(&note.file), &note.text).map_err(|e| e.to_string())
+    filmcraft_format::atomic_write(&dir.join(&note.file), note.text.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// Toggle only the leading markdown task checkbox (`- [ ]` / `- [x]` / `* [ ]` / `* [x]`), leaving
+/// any literal `[ ]` or `[x]` inside the task body untouched.
+fn toggle_task_line(line: &str) -> String {
+    let trimmed = line.trim_start();
+    let indent = line.len() - trimmed.len();
+    let prefix_len = if trimmed.starts_with("- [") || trimmed.starts_with("* [") { 3 } else { return line.to_string() };
+    let mark_idx = indent + prefix_len;
+    let Some(rest) = line.get(mark_idx..) else { return line.to_string() };
+    let mut chars = rest.chars();
+    let Some(mark) = chars.next() else { return line.to_string() };
+    if chars.next() != Some(']') {
+        return line.to_string();
+    }
+    let next_mark = match mark {
+        ' ' => 'x',
+        'x' | 'X' => ' ',
+        _ => return line.to_string(),
+    };
+    let after = mark_idx + mark.len_utf8();
+    format!("{}{next_mark}{}", &line[..mark_idx], &line[after..])
 }
 
 /// A file name not used yet: "Note 1.md", "Note 2.md"…
@@ -224,18 +245,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 6.0))).id_salt("notebook"));
     let ui = &mut child;
     let prefs_key = egui::Id::unique("notebook-prefs");
-    let mut prefs: Prefs = ui.data_mut(|d| d.get_persisted(prefs_key)).unwrap_or_default();
+    let mut prefs: Prefs = crate::panel_store::load(&ctx, app.session.prefs_path.as_deref(), "notebook_prefs.json", prefs_key);
     let cache: Shared = ui.data_mut(|d| d.get_temp_mut_or_default::<Shared>(egui::Id::unique("notebook-cache")).clone());
     let search_id = egui::Id::unique("notebook-search");
     let mut search: String = ui.data_mut(|d| d.get_temp(search_id)).unwrap_or_default();
 
     let project_path = app.session.path.clone();
-    let dir = match prefs.book {
-        Book::General => general_dir(),
-        Book::Project => project_dir(project_path.as_deref()),
-    };
-    let Ok(mut c) = cache.lock() else { return };
-    let mut refresh = c.dir != dir;
 
     // header: notebook, tabs, search
     ui.horizontal_wrapped(|ui| {
@@ -264,6 +279,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     if prefs.book == Book::Project && project_path.is_none() {
         prefs.book = Book::General;
     }
+    let dir = match prefs.book {
+        Book::General => general_dir(),
+        Book::Project => project_dir(project_path.as_deref()),
+    };
+    let mut open_folder_path: Option<PathBuf> = None;
+    let mut open_link_url: Option<String> = None;
+    let Ok(mut c) = cache.lock() else { return };
+    let mut refresh = c.dir != dir;
     ui.horizontal(|ui| {
         let r = ui.add(egui::TextEdit::singleline(&mut search).desired_width((ui.available_width() - 90.0).max(60.0)).hint_text(tl!("Search notes")));
         app.auto.add("notebook.search", r.rect, tl!("Search notes"));
@@ -286,10 +309,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         if r.clicked()
             && let Some(d) = &dir
         {
-            let _ = std::fs::create_dir_all(d);
-            if let Err(e) = crate::panels::menu_dialogs::open_path(app, &ctx, &d.to_string_lossy(), false) {
-                app.ui.status = e;
-            }
+            open_folder_path = Some(d.clone());
         }
         app.auto.add("notebook.folder", r.rect, tl!("Open the notes folder"));
         let r = crate::icons::button(ui, crate::icons::Icon::Reset, 20.0, false, &t, tl!("Read the notes again from disk"));
@@ -463,23 +483,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             });
             if let (Some((ni, li)), Some(d)) = (toggle, &dir) {
                 let note = &mut c.notes[ni];
-                let lines: Vec<String> = note
-                    .text
-                    .split('\n')
-                    .enumerate()
-                    .map(|(i, l)| {
-                        if i != li {
-                            return l.to_string();
-                        }
-                        if let Some(p) = l.find("[ ]") {
-                            format!("{}[x]{}", &l[..p], &l[p + 3..])
-                        } else if let Some(p) = l.find("[x]").or_else(|| l.find("[X]")) {
-                            format!("{}[ ]{}", &l[..p], &l[p + 3..])
-                        } else {
-                            l.to_string()
-                        }
-                    })
-                    .collect();
+                let lines: Vec<String> = note.text.split('\n').enumerate().map(|(i, l)| if i != li { l.to_string() } else { toggle_task_line(l) }).collect();
                 note.text = lines.join("\n");
                 if let Err(e) = save(d, note) {
                     app.ui.status = e;
@@ -513,13 +517,20 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     ui.label(egui::RichText::new(tl!("No links. Write [name](address) or paste an address in a note.")).color(t.text_dim));
                 }
             });
-            if let Some(url) = go {
-                crate::links::open(app, &ctx, &url);
-            }
+            open_link_url = go;
         }
     }
     drop(c);
-    ui.data_mut(|d| d.insert_persisted(prefs_key, prefs));
+    if let Some(d) = open_folder_path {
+        let _ = std::fs::create_dir_all(&d);
+        if let Err(e) = crate::panels::menu_dialogs::open_path(app, &ctx, &d.to_string_lossy(), false) {
+            app.ui.status = e;
+        }
+    }
+    if let Some(url) = open_link_url {
+        crate::links::open(app, &ctx, &url);
+    }
+    crate::panel_store::save(&ctx, app.session.prefs_path.as_deref(), "notebook_prefs.json", prefs_key, prefs);
 }
 
 fn open_of(p: &mut Prefs) -> &mut Option<String> {

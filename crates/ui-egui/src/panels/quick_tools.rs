@@ -103,7 +103,7 @@ fn command_name(id: &str) -> String {
     filmcraft_engine::commands::command_specs()
         .iter()
         .find(|c| c.id == id)
-        .map(|c| crate::i18n::t(c.label.trim_end_matches('…')).to_string())
+        .map(|c| crate::i18n::t(c.label).trim_end_matches('…').to_string())
         .unwrap_or_else(|| id.to_string())
 }
 
@@ -130,7 +130,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let ui = &mut child;
     let buttons = app.session.prefs.quick_tools.buttons.clone();
     let shift = ui.input(|i| i.modifiers.shift);
-    let mut run: Option<(String, bool)> = None;
+    let mut run: Option<(usize, bool)> = None;
     let size = 30.0;
     egui::ScrollArea::vertical().id_salt("quick-tools-scroll").auto_shrink([false, false]).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -143,7 +143,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 };
                 let r = crate::icons::button(ui, shown_icon(b), size, false, &t, &tip);
                 if r.clicked() {
-                    run = Some((b.action.clone(), shift));
+                    run = Some((n, shift));
                 }
                 app.auto.add(&format!("quickTools.button.{n}"), r.rect, &name);
             }
@@ -157,9 +157,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             ui.label(egui::RichText::new(tl!("No buttons: the gear adds some.")).color(t.text_dim).size(11.0));
         }
     });
-    let Some((action, shift)) = run else { return };
-    let Some(b) = buttons.iter().find(|b| b.action == action) else { return };
-    match action.split_once(':') {
+    let Some((idx, shift)) = run else { return };
+    let Some(b) = buttons.get(idx) else { return };
+    match b.action.split_once(':') {
         Some(("command", id)) => {
             let ctx = ui.ctx().clone();
             if let Err(e) = crate::menus::invoke(app, &ctx, id, json!({})) {
@@ -176,10 +176,18 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             if shift && let Some(m) = &b.modifier {
                 effects.push(m.clone());
             }
+            let label = format!("Apply {}", action_name(&b.action));
+            app.session.begin_undo_group(Some(label));
+            let mut failed = None;
             for e in effects {
                 if let Err(err) = app.session.execute("effects.apply", json!({"clips": clips, "effect": e})) {
-                    app.ui.status = err.to_string();
+                    failed = Some(err.to_string());
+                    break;
                 }
+            }
+            let _ = app.session.end_undo_group(failed.is_some());
+            if let Some(err) = failed {
+                app.ui.status = err;
             }
         }
         _ => {}

@@ -378,7 +378,7 @@ fn desktop_launch_profile_argument(arg: &str) -> bool {
 async fn cli() {
     let raw: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     if let Some(found) = raw.iter().find(|arg| desktop_launch_profile_argument(arg)) {
-        eprintln!("maku-editor-cli: {found} belongs to the FilmCraft desktop app's Launcher profile; the CLI has no launch profile");
+        diag(format_args!("maku-editor-cli: {found} belongs to the FilmCraft desktop app's Launcher profile; the CLI has no launch profile"));
         std::process::exit(2);
     }
     // `std::env::args` panics on an argument that is not Unicode (a Linux file name in Latin-1)
@@ -732,6 +732,20 @@ async fn cli_mcp(a: &Args) {
     }
 }
 
+fn relevant_queue_items<'a>(result: &'a Value) -> Vec<&'a Value> {
+    let added: Option<Vec<&Value>> = result.get("added").and_then(Value::as_array).map(|a| a.iter().collect());
+    result
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|i| match &added {
+            Some(ids) => i.get("id").is_some_and(|id| ids.contains(&id)),
+            None => true,
+        })
+        .collect()
+}
+
 /// The files an export wrote, from its result: `path` of a direct export, or each queued item's
 /// `path` (the format may have changed the extension: `out.mp4` exported as APV is `out.mp4.mov`).
 /// `requested` when the result names none.
@@ -742,11 +756,8 @@ fn written_paths(result: &Value, requested: &str) -> Vec<String> {
             Some(last) => format!("{p} to {last}"),
             None => p.to_string(),
         }],
-        None => result
-            .get("items")
-            .and_then(Value::as_array)
+        None => relevant_queue_items(result)
             .into_iter()
-            .flatten()
             .filter_map(|i| i.get("path").and_then(Value::as_str))
             .map(str::to_string)
             .collect(),
@@ -757,7 +768,7 @@ fn written_paths(result: &Value, requested: &str) -> Vec<String> {
 /// The offline items an export result reports (`offlineMedia` of a direct export, or of each
 /// queued item), once each.
 fn offline_media(result: &Value) -> Vec<Value> {
-    let lists = std::iter::once(result).chain(result.get("items").and_then(Value::as_array).into_iter().flatten());
+    let lists = std::iter::once(result).chain(relevant_queue_items(result));
     let mut out: Vec<Value> = Vec::new();
     for o in lists.filter_map(|r| r.get("offlineMedia").and_then(Value::as_array)).flatten() {
         if !out.iter().any(|x| x.get("item") == o.get("item")) {

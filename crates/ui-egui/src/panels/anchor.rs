@@ -26,8 +26,8 @@ const REFERENCES: [(&str, &str, &str); 3] = [
     ("frame", "Frame", "The sequence frame"),
 ];
 
-/// Choices kept between sessions in egui's persisted memory.
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+/// Choices kept between sessions in `<data_dir>/anchor_prefs.json`.
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Choices {
     reference: usize,
     keep: bool,
@@ -68,9 +68,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(10.0, 8.0))).id_salt("anchor-panel"));
     let ui = &mut child;
     let key = egui::Id::unique("anchor-panel-choices");
-    let mut choices: Choices = ui.data_mut(|d| d.get_persisted(key)).unwrap_or_default();
+    let mut choices: Choices = crate::panel_store::load(ui.ctx(), app.session.prefs_path.as_deref(), "anchor_prefs.json", key);
+    if choices.reference >= REFERENCES.len() {
+        choices.reference = 0;
+    }
     let clips = targets(app);
-    let lit = (REFERENCES[choices.reference].0 == "clip").then(|| clips.first().and_then(|c| current(app, *c))).flatten();
+    let current_ref = REFERENCES.get(choices.reference).unwrap_or(&REFERENCES[0]).0;
+    let lit = (current_ref == "clip").then(|| clips.first().and_then(|c| current(app, *c))).flatten();
     // Mod: fits small panels. A short, wide panel puts the grid beside the options; the grid takes
     // the room the options leave (down to small buttons), and a panel smaller still scrolls.
     let avail = ui.available_size();
@@ -93,12 +97,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         }
     });
 
-    ui.data_mut(|d| d.insert_persisted(key, choices));
+    crate::panel_store::save(ui.ctx(), app.session.prefs_path.as_deref(), "anchor_prefs.json", key, choices);
     if let Some(to) = clicked {
+        let rel = REFERENCES.get(choices.reference).unwrap_or(&REFERENCES[0]).0;
         let p = json!({
             "clips": clips.iter().map(|c| c.0).collect::<Vec<_>>(),
             "to": to,
-            "relativeTo": REFERENCES[choices.reference].0,
+            "relativeTo": rel,
             "keepPosition": choices.keep,
         });
         if let Err(e) = app.session.execute("motion.alignAnchor", p) {

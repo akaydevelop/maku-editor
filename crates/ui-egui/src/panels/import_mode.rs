@@ -5,8 +5,9 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, UNIX_EPOCH};
+use std::time::Instant;
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, pos2, vec2};
 use filmcraft_media::{FrameRequest, MediaKind};
@@ -58,9 +59,19 @@ struct ProjectSummary {
     preview: Option<PreviewTarget>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+static ACTIVE_THUMB_WORKERS: AtomicUsize = AtomicUsize::new(0);
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_THUMB_WORKERS: usize = 2;
+
+enum SummaryState {
+    Loading,
+    Ready(Instant, Arc<ProjectSummary>),
+}
+
 #[derive(Clone, Default)]
 struct SummaryCache {
-    entries: HashMap<String, (u64, u64, Arc<ProjectSummary>)>,
+    entries: Arc<Mutex<HashMap<String, SummaryState>>>,
 }
 
 enum ThumbEntry {
@@ -75,12 +86,18 @@ struct HomeThumbStore {
     entries: Arc<Mutex<HashMap<String, ThumbEntry>>>,
 }
 
-#[derive(Clone)]
-struct CacheStatsMemo {
-    at: Instant,
+#[derive(Default)]
+struct CacheStatsInner {
+    at: Option<Instant>,
+    loading: bool,
     used: u64,
     files: usize,
     limit: u64,
+}
+
+#[derive(Clone, Default)]
+struct CacheStatsMemo {
+    inner: Arc<Mutex<CacheStatsInner>>,
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -229,31 +246,58 @@ fn summarize_project(proj: &Project, proj_path: &str) -> ProjectSummary {
     s
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn project_summary(ctx: &egui::Context, path: &str) -> Arc<ProjectSummary> {
     let cache_id = egui::Id::unique("home.project.summaries");
-    let meta = std::fs::metadata(path).ok();
-    let len = meta.as_ref().map_or(0, |m| m.len());
-    let mtime = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-    let hit = ctx
-        .data(|d| d.get_temp::<SummaryCache>(cache_id).and_then(|c| c.entries.get(path).and_then(|(l, t, s)| (*l == len && *t == mtime).then(|| s.clone()))));
-    if let Some(s) = hit {
-        return s;
-    }
-    let summary = if len > 0 && len <= MAX_SUMMARY_BYTES {
-        std::fs::read(path).ok().and_then(|b| filmcraft_format::decode(&b).ok()).map(|loaded| summarize_project(&loaded.project, path)).unwrap_or_default()
-    } else {
-        ProjectSummary::default()
-    };
-    let summary = Arc::new(summary);
-    ctx.data_mut(|d| {
-        let mut c = d.get_temp::<SummaryCache>(cache_id).unwrap_or_default();
-        if c.entries.len() > 24 {
-            c.entries.clear();
+    let cache = ctx.data_mut(|d| d.get_temp_mut_or_default::<SummaryCache>(cache_id).clone());
+    let mut g = cache.entries.lock().unwrap_or_else(|e| e.into_inner());
+    match g.get(path) {
+        Some(SummaryState::Ready(at, s)) if at.elapsed().as_secs() < 5 => return s.clone(),
+        Some(SummaryState::Ready(_, s)) => {
+            let prev = s.clone();
+            // Refresh asynchronously in the background while returning the last known summary.
+            g.insert(path.to_string(), SummaryState::Loading);
+            drop(g);
+            spawn_summary_worker(cache.entries, path.to_string(), ctx.clone());
+            return prev;
         }
-        c.entries.insert(path.to_string(), (len, mtime, summary.clone()));
-        d.insert_temp(cache_id, c);
+        Some(SummaryState::Loading) => return Arc::new(ProjectSummary::default()),
+        None => {}
+    }
+    if g.len() > 24 {
+        g.clear();
+    }
+    g.insert(path.to_string(), SummaryState::Loading);
+    drop(g);
+    spawn_summary_worker(cache.entries, path.to_string(), ctx.clone());
+    Arc::new(ProjectSummary::default())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_summary_worker(entries: Arc<Mutex<HashMap<String, SummaryState>>>, path: String, ctx: egui::Context) {
+    let entries_err = entries.clone();
+    let path_err = path.clone();
+    let spawned = std::thread::Builder::new().name("filmcraft-home-summary".into()).spawn(move || {
+        let len = std::fs::metadata(&path).map_or(0, |m| m.len());
+        let summary = if len > 0 && len <= MAX_SUMMARY_BYTES {
+            std::fs::read(&path).ok().and_then(|b| filmcraft_format::decode(&b).ok()).map(|loaded| summarize_project(&loaded.project, &path)).unwrap_or_default()
+        } else {
+            ProjectSummary::default()
+        };
+        let mut g = entries.lock().unwrap_or_else(|e| e.into_inner());
+        g.insert(path, SummaryState::Ready(Instant::now(), Arc::new(summary)));
+        drop(g);
+        ctx.request_repaint();
     });
-    summary
+    if spawned.is_err() {
+        let mut g = entries_err.lock().unwrap_or_else(|e| e.into_inner());
+        g.insert(path_err, SummaryState::Ready(Instant::now(), Arc::new(ProjectSummary::default())));
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn project_summary(_ctx: &egui::Context, _path: &str) -> Arc<ProjectSummary> {
+    Arc::new(ProjectSummary::default())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -349,18 +393,26 @@ fn home_video_thumbnail(app: &FilmcraftApp, ctx: &egui::Context, target: &Previe
         }
         None => {}
     }
+    if ACTIVE_THUMB_WORKERS.load(Ordering::Acquire) >= MAX_THUMB_WORKERS {
+        drop(guard);
+        ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        return None;
+    }
     if guard.len() > 24 {
         guard.clear();
     }
     guard.insert(key.clone(), ThumbEntry::Loading);
     drop(guard);
 
+    ACTIVE_THUMB_WORKERS.fetch_add(1, Ordering::AcqRel);
     let entries = store.entries.clone();
+    let entries_err = store.entries.clone();
+    let key_err = key.clone();
     let media = app.session.media.clone();
     let services = app.session.services.clone();
     let target = target.clone();
     let repaint_ctx = ctx.clone();
-    let _ = std::thread::Builder::new().name("filmcraft-home-thumb".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("filmcraft-home-thumb".into()).spawn(move || {
         let decoded = decode_home_thumb(&media, &*services, &target);
         let mut g = entries.lock().unwrap_or_else(|e| e.into_inner());
         match decoded {
@@ -372,8 +424,13 @@ fn home_video_thumbnail(app: &FilmcraftApp, ctx: &egui::Context, target: &Previe
             }
         }
         drop(g);
+        ACTIVE_THUMB_WORKERS.fetch_sub(1, Ordering::AcqRel);
         repaint_ctx.request_repaint();
     });
+    if spawned.is_err() {
+        ACTIVE_THUMB_WORKERS.fetch_sub(1, Ordering::AcqRel);
+        entries_err.lock().unwrap_or_else(|e| e.into_inner()).insert(key_err, ThumbEntry::Unavailable);
+    }
     None
 }
 
@@ -403,21 +460,42 @@ fn cover_uv(rect: Rect, tex_size: egui::Vec2) -> Rect {
 fn cache_stats_cached(ctx: &egui::Context, limit_gb: u32, force: bool) -> (u64, usize, u64) {
     let id = egui::Id::unique("home.cache.stats");
     let want_limit = (limit_gb as u64).saturating_mul(1_000_000_000);
-    if !force
-        && let Some(m) = ctx.data(|d| d.get_temp::<CacheStatsMemo>(id))
-        && m.at.elapsed().as_secs() < 2
-        && m.limit == want_limit
-    {
-        return (m.used, m.files, m.limit);
+    let memo = ctx.data_mut(|d| d.get_temp_mut_or_default::<CacheStatsMemo>(id).clone());
+    let mut g = memo.inner.lock().unwrap_or_else(|e| e.into_inner());
+    let stale = force || g.at.is_none_or(|at| at.elapsed().as_secs() >= 3) || g.limit != want_limit;
+    let snapshot = (g.used, g.files, if g.limit > 0 { g.limit } else { want_limit });
+    if stale && !g.loading {
+        g.loading = true;
+        drop(g);
+        let inner = memo.inner.clone();
+        let ctx2 = ctx.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let spawned = std::thread::Builder::new().name("filmcraft-cache-stats".into()).spawn(move || {
+            let (used, files, configured) = filmcraft_media::disk_cache::stats();
+            let limit = if configured > 0 { configured } else { want_limit };
+            let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.at = Some(Instant::now());
+            g.used = used;
+            g.files = files;
+            g.limit = limit;
+            g.loading = false;
+            drop(g);
+            ctx2.request_repaint();
+        });
+        #[cfg(target_arch = "wasm32")]
+        let spawned: Result<(), std::io::Error> = Ok(());
+        if spawned.is_err() {
+            memo.inner.lock().unwrap_or_else(|e| e.into_inner()).loading = false;
+        }
     }
-    let (used, files, configured) = filmcraft_media::disk_cache::stats();
-    let limit = if configured > 0 { configured } else { want_limit };
-    ctx.data_mut(|d| d.insert_temp(id, CacheStatsMemo { at: Instant::now(), used, files, limit }));
-    (used, files, limit)
+    snapshot
 }
 
 fn invalidate_cache_stats(ctx: &egui::Context) {
-    ctx.data_mut(|d| d.remove::<CacheStatsMemo>(egui::Id::unique("home.cache.stats")));
+    if let Some(memo) = ctx.data(|d| d.get_temp::<CacheStatsMemo>(egui::Id::unique("home.cache.stats"))) {
+        let mut g = memo.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.at = None;
+    }
 }
 
 fn open_recent(app: &mut FilmcraftApp, ctx: &egui::Context, path: &str) {
@@ -431,9 +509,12 @@ fn open_recent(app: &mut FilmcraftApp, ctx: &egui::Context, path: &str) {
 }
 
 fn start_new_preset(app: &mut FilmcraftApp, ctx: &egui::Context, width: u32, height: u32, fps: f64) {
+    let epoch_before = app.session.document_epoch;
     let _ = crate::menus::invoke(app, ctx, "file.newProject", json!({}));
-    let _ = app.session.execute("file.newSequence", json!({"width": width, "height": height, "fps": fps}));
-    app.ui.mode = crate::state::Mode::Edit;
+    if app.session.document_epoch != epoch_before {
+        let _ = app.session.execute("file.newSequence", json!({"width": width, "height": height, "fps": fps}));
+        app.ui.mode = crate::state::Mode::Edit;
+    }
 }
 
 /// Paint the project preview banner: shows the project's real video frame when available
@@ -599,6 +680,7 @@ fn show_continue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::C
         if crate::panels::clip_dialogs::ask_before_open(app, &path).is_some() {
             if let Some(info) = app.ui.clip_dialog.as_mut().and_then(|d| d.info.as_object_mut()) {
                 info.insert("editAfterOpen".into(), json!(true));
+                info.insert("proxyAfterOpen".into(), json!(true));
             }
         } else {
             app.open_project_in_background_and_proxy(&path);
@@ -830,7 +912,7 @@ fn show_quick_tests(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Conte
     // ---- Quick tests / sample generators as 3 sleek visual cards ----
     if y + 72.0 <= col.max.y {
         let lead = tl!("Quick tests:").trim_end_matches(':');
-        p.text(pos2(col.min.x, y + 6.0), Align2::LEFT_CENTER, lead.to_ascii_uppercase(), Tokens::semibold(10.5), t.text_dim);
+        p.text(pos2(col.min.x, y + 6.0), Align2::LEFT_CENTER, lead.to_uppercase(), Tokens::semibold(10.5), t.text_dim);
         y += 22.0;
         let demos = [
             (Icon::Sequence, tl!("Demo project"), tl!("A cut sequence with transitions, effects and music"), "file.openDemoProject"),
@@ -885,7 +967,7 @@ fn show_start_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Cont
     let presets = [
         ("import.new.1080p60", "1080p 60", 1920u32, 1080u32, 60.0f64, true),
         ("import.new.4k60", "4K 60", 3840, 2160, 60.0, false),
-        ("import.new.vertical", "Vertical 9:16", 1080, 1920, 60.0, false),
+        ("import.new.vertical", tl!("Vertical 9:16"), 1080, 1920, 60.0, false),
     ];
     let mut px = tx;
     let py = new_card.min.y + 60.0;
@@ -942,8 +1024,11 @@ fn show_start_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Cont
         t.text_dim,
     );
     if imp_resp.clicked() {
-        let _ = crate::menus::invoke(app, ctx, "file.import", json!({}));
-        app.ui.mode = crate::state::Mode::Edit;
+        let rev_before = app.session.revision;
+        let ok = crate::menus::invoke(app, ctx, "file.import", json!({})).is_ok();
+        if ok && (app.heavy.is_some() || app.session.revision != rev_before) {
+            app.ui.mode = crate::state::Mode::Edit;
+        }
     }
 
     y = imp_card.max.y + 10.0;
@@ -967,8 +1052,11 @@ fn show_start_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Cont
         t.text_dim,
     );
     if pr_resp.clicked() {
-        let _ = crate::menus::invoke(app, ctx, "premiere.import", json!({}));
-        app.ui.mode = crate::state::Mode::Edit;
+        let rev_before = app.session.revision;
+        let ok = crate::menus::invoke(app, ctx, "premiere.import", json!({})).is_ok();
+        if ok && (app.heavy.is_some() || app.session.revision != rev_before) {
+            app.ui.mode = crate::state::Mode::Edit;
+        }
     }
 
     // ---- Card 4: Media Cache GB Limiter stacked right below (no 600px empty void!) ----

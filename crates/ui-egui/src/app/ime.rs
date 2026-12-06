@@ -149,6 +149,7 @@ impl FilmcraftApp {
         self.ime_active_sequence = sequence;
         self.restart_ime_target();
         self.ui.gfx_edit = None;
+        self.ui.keyframe_selection.clear();
         self.ime_drawn_editor = None;
         let text_edit = egui::Id::unique(panels::graphics::TEXT_EDIT_ID);
         ctx.memory_mut(|memory| memory.surrender_focus(text_edit));

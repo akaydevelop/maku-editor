@@ -145,25 +145,24 @@ fn place_images(s: &mut Session, p: &Value) -> Result<Value> {
         m => return Err(bad(cmd, format!("unknown mode \"{m}\"; use overlay or insert"))),
     };
     let bin_path = p.get("bin").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| s.prefs.frame_clipboard.bin.clone());
-    let n0 = s.history.undo.len();
-    let bin = if bin_path.trim().is_empty() {
-        None
-    } else {
-        let mut id = None;
-        s.edit("New Bin", |pr, _| {
-            id = ensure_bin(pr, &bin_path);
-            Ok(())
-        })?;
-        id
-    };
-    let mut params = json!({"paths": paths, "insert": insert, "place": true});
-    if let Some(b) = bin {
-        params["bin"] = json!(b.0);
-    }
-    let r = s.execute("edit.pasteMedia", params);
-    crate::clip_ops::collapse_history(s, n0, "Paste Frame");
-    let r = r?;
-    Ok(json!({"mode": mode, "bin": bin.map(|b| b.0), "result": r}))
+    s.edit_group("Paste Frame", |s| {
+        let bin = if bin_path.trim().is_empty() {
+            None
+        } else {
+            let mut id = None;
+            s.edit("New Bin", |pr, _| {
+                id = ensure_bin(pr, &bin_path);
+                Ok(())
+            })?;
+            id
+        };
+        let mut params = json!({"paths": paths, "insert": insert, "place": true});
+        if let Some(b) = bin {
+            params["bin"] = json!(b.0);
+        }
+        let r = s.execute("edit.pasteMedia", params)?;
+        Ok(json!({"mode": mode, "bin": bin.map(|b| b.0), "result": r}))
+    })
 }
 
 pub fn commands() -> Vec<CommandSpec> {

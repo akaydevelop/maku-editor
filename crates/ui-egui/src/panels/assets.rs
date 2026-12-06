@@ -51,8 +51,8 @@ const SKIP: [&str; 12] = [
     "local settings",
 ];
 
-/// The panel's view, kept between sessions (egui's persisted memory).
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+/// The panel's view, kept between sessions in `<data_dir>/assets_library.json`.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct Store {
     /// Library folders (the home folder at first).
@@ -107,11 +107,20 @@ struct Scan {
     error: Option<String>,
 }
 
-/// Scans by `(folder, subfolders)`, and sub-folder names by folder, shared with the workers.
+const MAX_CACHED_SCANS: usize = 16;
+const MAX_CACHED_DIRS: usize = 128;
+
+/// Scans by `(folder, subfolders)`, sub-folder names by folder, and cached favorite metadata,
+/// shared with background workers so the UI thread never blocks on filesystem I/O.
 #[derive(Default)]
 struct Shared {
     scans: HashMap<(String, bool), Arc<Mutex<Scan>>>,
+    scan_order: Vec<(String, bool)>,
     dirs: HashMap<String, Vec<String>>,
+    dirs_loading: std::collections::HashSet<String>,
+    dir_order: Vec<String>,
+    fav_entries: HashMap<String, Option<Entry>>,
+    fav_loading: std::collections::HashSet<String>,
 }
 
 type SharedRef = Arc<Mutex<Shared>>;
@@ -128,23 +137,103 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The visible sub-folders of `dir`, by name (read once, then cached until Refresh).
-fn subdirs(sh: &SharedRef, dir: &str) -> Vec<String> {
-    if let Some(v) = lock(sh).dirs.get(dir) {
+/// The visible sub-folders of `dir`, loaded asynchronously on a background worker and cached
+/// until Refresh (bounded LRU).
+fn subdirs(ctx: &egui::Context, sh: &SharedRef, dir: &str) -> Vec<String> {
+    let mut g = lock(sh);
+    if let Some(v) = g.dirs.get(dir) {
         return v.clone();
     }
-    let mut v: Vec<String> = std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.flatten()
-                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| !skipped(n))
-                .collect()
-        })
-        .unwrap_or_default();
-    v.sort_by_key(|n| n.to_lowercase());
-    lock(sh).dirs.insert(dir.to_string(), v.clone());
-    v
+    if !g.dirs_loading.insert(dir.to_string()) {
+        return Vec::new();
+    }
+    drop(g);
+    let sh2 = sh.clone();
+    let dir_s = dir.to_string();
+    let ctx2 = ctx.clone();
+    #[cfg(not(target_arch = "wasm32"))]
+    let spawned = std::thread::Builder::new().name("asset-subdirs".into()).spawn(move || {
+        let mut v: Vec<String> = std::fs::read_dir(&dir_s)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| !skipped(n))
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort_by_key(|n| n.to_lowercase());
+        let mut g = lock(&sh2);
+        g.dirs_loading.remove(&dir_s);
+        if g.dirs.len() >= MAX_CACHED_DIRS && !g.dirs.contains_key(&dir_s) {
+            if let Some(oldest) = g.dir_order.first().cloned() {
+                g.dir_order.remove(0);
+                g.dirs.remove(&oldest);
+            }
+        }
+        g.dir_order.retain(|k| k != &dir_s);
+        g.dir_order.push(dir_s.clone());
+        g.dirs.insert(dir_s, v);
+        drop(g);
+        ctx2.request_repaint();
+    });
+    #[cfg(target_arch = "wasm32")]
+    let spawned: Result<(), std::io::Error> = Ok(());
+    if spawned.is_err() {
+        lock(sh).dirs_loading.remove(dir);
+    }
+    Vec::new()
+}
+
+/// Resolves favorite paths' metadata asynchronously so viewing Favorites never blocks the UI thread.
+fn favorite_entries(ctx: &egui::Context, sh: &SharedRef, favorites: &[String]) -> (Vec<Entry>, bool) {
+    let mut out = Vec::new();
+    let mut missing = Vec::new();
+    let mut loading = false;
+    {
+        let mut g = lock(sh);
+        for p in favorites {
+            if let Some(cached) = g.fav_entries.get(p) {
+                if let Some(e) = cached {
+                    out.push(e.clone());
+                }
+            } else if g.fav_loading.contains(p) {
+                loading = true;
+            } else {
+                g.fav_loading.insert(p.clone());
+                missing.push(p.clone());
+                loading = true;
+            }
+        }
+    }
+    if !missing.is_empty() {
+        let sh2 = sh.clone();
+        let ctx2 = ctx.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let spawned = std::thread::Builder::new().name("asset-favs".into()).spawn(move || {
+            let resolved: Vec<(String, Option<Entry>)> = missing
+                .into_iter()
+                .map(|p| {
+                    let entry = Path::new(&p).exists().then(|| entry_for(&p));
+                    (p, entry)
+                })
+                .collect();
+            let mut g = lock(&sh2);
+            for (p, e) in resolved {
+                g.fav_loading.remove(&p);
+                g.fav_entries.insert(p, e);
+            }
+            drop(g);
+            ctx2.request_repaint();
+        });
+        #[cfg(target_arch = "wasm32")]
+        let spawned: Result<(), std::io::Error> = Ok(());
+        if spawned.is_err() {
+            let mut g = lock(sh);
+            g.fav_loading.clear();
+        }
+    }
+    (out, loading)
 }
 
 /// Walks `dir` for media files (breadth first, newest first at the end).
@@ -188,25 +277,38 @@ fn walk(dir: &str, deep: bool, out: &Mutex<Scan>) {
     s.running = false;
 }
 
-/// The scan of `dir`, started on a worker the first time.
+/// The scan of `dir`, started on a worker the first time (bounded LRU cache).
 fn scan(ctx: &egui::Context, sh: &SharedRef, dir: &str, deep: bool) -> Arc<Mutex<Scan>> {
     let key = (dir.to_string(), deep);
-    if let Some(s) = lock(sh).scans.get(&key) {
-        return s.clone();
+    {
+        let mut g = lock(sh);
+        if let Some(s) = g.scans.get(&key).cloned() {
+            g.scan_order.retain(|k| k != &key);
+            g.scan_order.push(key);
+            return s;
+        }
+        if g.scans.len() >= MAX_CACHED_SCANS
+            && let Some(oldest) = g.scan_order.first().cloned()
+        {
+            g.scan_order.remove(0);
+            g.scans.remove(&oldest);
+        }
+        let s = Arc::new(Mutex::new(Scan { running: true, ..Scan::default() }));
+        g.scan_order.push(key.clone());
+        g.scans.insert(key, s.clone());
+        drop(g);
+        let (job, dir, ctx2) = (s.clone(), dir.to_string(), ctx.clone());
+        let spawned = std::thread::Builder::new().name("asset-scan".into()).spawn(move || {
+            walk(&dir, deep, &job);
+            ctx2.request_repaint();
+        });
+        if let Err(e) = spawned {
+            let mut sg = lock(&s);
+            sg.running = false;
+            sg.error = Some(e.to_string());
+        }
+        s
     }
-    let s = Arc::new(Mutex::new(Scan { running: true, ..Scan::default() }));
-    lock(sh).scans.insert(key, s.clone());
-    let (job, dir, ctx2) = (s.clone(), dir.to_string(), ctx.clone());
-    let spawned = std::thread::Builder::new().name("asset-scan".into()).spawn(move || {
-        walk(&dir, deep, &job);
-        ctx2.request_repaint();
-    });
-    if let Err(e) = spawned {
-        let mut g = lock(&s);
-        g.running = false;
-        g.error = Some(e.to_string());
-    }
-    s
 }
 
 fn entry_for(path: &str) -> Entry {
@@ -263,25 +365,30 @@ fn items_for(app: &mut FilmcraftApp, ctx: &egui::Context, paths: &[String]) -> V
     out
 }
 
-/// Inserts `paths` at the playhead of the open sequence (video and stills on V1, audio on A1).
+/// Inserts `paths` at the playhead of the open sequence (video and stills on V1, audio on A1)
+/// in a single undo step.
 fn insert(app: &mut FilmcraftApp, ctx: &egui::Context, paths: &[String]) {
     if app.session.active_sequence().is_none() {
         app.ui.status = tl!("Open a sequence to insert into.").to_string();
         return;
     }
     let audio_only = paths.iter().all(|p| mb::kind_of(&mb::base_name(p)) == Some("audio"));
+    app.session.begin_undo_group(Some("Insert Asset".into()));
     let items = items_for(app, ctx, paths);
-    if items.is_empty() {
-        return;
-    }
-    let track = if audio_only { "A1" } else { "V1" };
-    if run(app, ctx, "timeline.place", json!({"items": items, "track": track, "insert": true})).is_some() {
+    let ok = if items.is_empty() {
+        false
+    } else {
+        let track = if audio_only { "A1" } else { "V1" };
+        run(app, ctx, "timeline.place", json!({"items": items, "track": track, "insert": true})).is_some()
+    };
+    let _ = app.session.end_undo_group(!ok);
+    if ok {
         app.ui.status = tlf!("Inserted {n} file(s) at the playhead", n = paths.len());
     }
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
-    let mut store: Store = ui.data_mut(|d| d.get_persisted(store_id())).unwrap_or_default();
+    let mut store: Store = crate::panel_store::load(ui.ctx(), app.session.prefs_path.as_deref(), "assets_library.json", store_id());
     let sh = shared(ui.ctx());
     crate::panels::media_browser::finish_drag(app, ui);
     let inner = rect.shrink(6.0);
@@ -295,7 +402,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let main = main.with_min_x(main.left() + if narrow { 0.0 } else { 8.0 });
     let mut m = ui.new_child(egui::UiBuilder::new().max_rect(main).id_salt("assets-main"));
     browser(app, &mut m, &sh, &mut store, narrow);
-    ui.data_mut(|d| d.insert_persisted(store_id(), store));
+    crate::panel_store::save(ui.ctx(), app.session.prefs_path.as_deref(), "assets_library.json", store_id(), store);
 }
 
 fn sidebar(app: &mut FilmcraftApp, ui: &mut egui::Ui, sh: &SharedRef, store: &mut Store) {
@@ -398,7 +505,7 @@ fn folder_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, sh: &SharedRef, store: 
         store.selection.clear();
     }
     if open {
-        for name in subdirs(sh, path) {
+        for name in subdirs(ui.ctx(), sh, path) {
             let child = mb::join(path, &name);
             folder_row(app, ui, sh, store, &child, &name, depth + 1);
         }
@@ -445,7 +552,12 @@ fn browser(app: &mut FilmcraftApp, ui: &mut egui::Ui, sh: &SharedRef, store: &mu
         if re.clicked() {
             let mut g = lock(sh);
             g.scans.clear();
+            g.scan_order.clear();
             g.dirs.clear();
+            g.dirs_loading.clear();
+            g.dir_order.clear();
+            g.fav_entries.clear();
+            g.fav_loading.clear();
         }
         let sz = ui.add(egui::Slider::new(&mut store.size, 96.0..=280.0).show_value(false)).on_hover_text(tl!("Preview size"));
         app.auto.add("assets.size", sz.rect, tl!("Preview size"));
@@ -453,7 +565,8 @@ fn browser(app: &mut FilmcraftApp, ui: &mut egui::Ui, sh: &SharedRef, store: &mu
     ui.add_space(4.0);
     // the files shown
     let (mut entries, running, truncated, error) = if store.favorites_only {
-        (store.favorites.iter().filter(|p| Path::new(p).exists()).map(|p| entry_for(p)).collect::<Vec<_>>(), false, false, None)
+        let (list, loading) = favorite_entries(&ctx, sh, &store.favorites);
+        (list, loading, false, None)
     } else if let Some(dir) = store.current.clone() {
         let s = scan(&ctx, sh, &dir, store.subfolders);
         let g = lock(&s);
@@ -634,8 +747,11 @@ fn card_ui(app: &mut FilmcraftApp, ui: &mut egui::Ui, store: &mut Store, entries
     }
     app.auto.add(&format!("assets.card.{}", e.name), card, &e.name);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, sel, &e.name));
-    // star and insert buttons, on hover (and on the starred / focused card)
-    let show_tools = resp.hovered() || resp.has_focus() || fav;
+    // star and insert buttons, on hover (and on the starred / focused card). Use
+    // `rect_contains_pointer` so moving the pointer onto an overlay button never steals hover from
+    // the card and causes a 1-frame flicker.
+    let card_hot = ui.rect_contains_pointer(card) || resp.hovered() || resp.has_focus();
+    let show_tools = card_hot || fav;
     let star_r = Rect::from_min_size(pos2(tr.right() - 26.0, tr.top() + 4.0), vec2(22.0, 22.0));
     if show_tools {
         let star = ui.interact(star_r, egui::Id::unique(("asset-star", &e.path)), Sense::click());
@@ -653,7 +769,7 @@ fn card_ui(app: &mut FilmcraftApp, ui: &mut egui::Ui, store: &mut Store, entries
             action = Some(("star", vec![e.path.clone()]));
         }
     }
-    if resp.hovered() || resp.has_focus() {
+    if card_hot {
         let add_r = Rect::from_min_size(pos2(tr.right() - 26.0, tr.bottom() - 26.0), vec2(22.0, 22.0));
         let add = ui.interact(add_r, egui::Id::unique(("asset-add", &e.path)), Sense::click());
         ui.painter().circle_filled(add_r.center(), 11.0, if add.hovered() { t.accent_hover } else { t.accent });
