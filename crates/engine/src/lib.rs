@@ -31,6 +31,7 @@ pub mod doc_path;
 pub mod essential_sound;
 pub mod export_tools;
 pub mod frame_clipboard;
+pub mod fx_palette;
 pub mod graphic_templates;
 pub mod graphics;
 pub mod interchange;

@@ -191,6 +191,8 @@ pub struct Preferences {
     pub organize: crate::organize::OrganizePrefs,
     /// Mod: Settings ▸ Frame Clipboard (Copy Frame / Paste Frame).
     pub frame_clipboard: crate::frame_clipboard::FrameClipboardPrefs,
+    /// Mod: Settings ▸ FX Palette (favorites, recents, chains, aliases, popup options).
+    pub fx_palette: crate::fx_palette::FxPalettePrefs,
 }
 
 impl Default for Preferences {
@@ -221,6 +223,7 @@ impl Default for Preferences {
             quick_tools: Default::default(),
             organize: Default::default(),
             frame_clipboard: Default::default(),
+            fx_palette: Default::default(),
         }
     }
 }

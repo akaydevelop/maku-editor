@@ -4317,6 +4317,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::leveler::commands());
     v.extend(crate::organize::commands());
     v.extend(crate::frame_clipboard::commands());
+    v.extend(crate::fx_palette::commands());
     v.extend(crate::color::commands());
     v.extend(crate::raw_settings::commands());
     v.extend(crate::graphics::commands());

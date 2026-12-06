@@ -4480,3 +4480,69 @@
 	List Fonts	Listar fontes
 	Not now	Agora não
 	Refreshed {n} media item(s) changed on disk	Atualizado(s) {n} item(ns) de mídia alterado(s) no disco
+	FX Palette…	Paleta de Efeitos…
+	FX Palette	Paleta de Efeitos
+	FX Palette search	Buscar na Paleta de Efeitos
+	FX Palette settings	Configurações da Paleta de Efeitos
+	Chains	Cadeias
+	No active sequence	Nenhuma sequência ativa
+	{n} edit point(s)	{n} ponto(s) de edição
+	No clips selected	Nenhum clipe selecionado
+	{n} Video clip(s)	{n} clipe(s) de vídeo
+	{n} Audio clip(s)	{n} clipe(s) de áudio
+	{v}V + {a}A clips	{v}V + {a}A clipes
+	Text Layer	Camada de Texto
+	Nest Selected Clips	Aninhar clipes selecionados
+	Export Media	Exportar mídia
+	Repeat Last Action	Repetir última ação
+	Repeat: {name}	Repetir: {name}
+	Repeat last FX Palette action	Repetir a última ação da Paleta de Efeitos
+	Repeat	Repetir
+	Multi-Effect Chain	Cadeia multiefeito
+	{cat} · {n} step(s)	{cat} · {n} etapa(s)
+	Chain	Cadeia
+	Alias	Atalho
+	Smart placement above selection	Posicionamento inteligente acima da seleção
+	Asset	Recurso
+	Group selected clips into a nested sequence	Agrupar clipes selecionados em uma sequência aninhada
+	Open Export mode	Abrir modo de exportação
+	Video FX	Efeito de vídeo
+	Audio FX	Efeito de áudio
+	Transition	Transição
+	Preset · {n} effect(s)	Predefinição · {n} efeito(s)
+	Project item	Item do projeto
+	Set clip label color	Definir cor da etiqueta do clipe
+	Search FX, transitions, presets, /v /a /t /p /l /c…	Buscar efeitos, transições, predefinições, /v /a /t /p /l /c…
+	No matching items	Nenhum item correspondente
+	Try /v, /a, /t, /p, /i, /l, /c, or clear the search filter	Tente /v, /a, /t, /p, /i, /l, /c ou limpe o filtro de busca
+	Apply & Keep Open	Aplicar e manter aberto
+	Add Alias…	Adicionar atalho…
+	Add to New Chain…	Adicionar a nova cadeia…
+	↵ Apply   ⇧↵ Keep open   ⇥ Category   Ctrl+D ★   Alt+1-9   Esc	↵ Aplicar   ⇧↵ Manter   ⇥ Categoria   Ctrl+D ★   Alt+1-9   Esc
+	+ Chain	+ Cadeia
+	Create a multi-effect chain (applies in 1 undo step)	Criar uma cadeia multiefeito (aplica em 1 passo de desfazer)
+	New Chain	Nova cadeia
+	New Multi-Effect Chain	Nova cadeia multiefeito
+	e.g. Anime Glow + Shake	ex.: Glow + Shake
+	Tag	Tag
+	Capture Selected Clip's Effects	Capturar efeitos do clipe selecionado
+	Add step	Adicionar etapa
+	Filter effect name…	Filtrar nome do efeito…
+	Save Chain	Salvar cadeia
+	Enter a name and at least one step	Informe um nome e pelo menos uma etapa
+	Add Alias for {name}	Adicionar atalho para {name}
+	Trigger	Gatilho
+	e.g. gl, sh, adj	ex.: gl, sh, adj
+	Save Alias	Salvar atalho
+	Import Favorites & Aliases from FX.palette	Importar favoritos e atalhos do FX.palette
+	Imported {f} favorite(s) and {a} alias(es) from FX.palette	Importado(s) {f} favorito(s) e {a} atalho(s) do FX.palette
+	Read-only import from your existing FX.palette settings.json	Importação somente leitura do seu settings.json do FX.palette
+	Multi-Effect Chains	Cadeias multiefeito
+	No chains yet. Press Ctrl+Space and click + Chain to create one.	Nenhuma cadeia ainda. Pressione Ctrl+Espaço e clique em + Cadeia para criar uma.
+	Aliases	Atalhos
+	No aliases yet. Right-click any item in the FX Palette to add one.	Nenhum atalho ainda. Clique com o botão direito em qualquer item da Paleta para adicionar um.
+	Keyboard-first floating palette (Ctrl+Space) for effects, transitions, presets, project items, labels, synthetic layers, and multi-effect chains.	Paleta flutuante focada em teclado (Ctrl+Espaço) para efeitos, transições, predefinições, itens do projeto, etiquetas, camadas sintéticas e cadeias multiefeito.
+	Close palette after applying an item (Shift+Enter keeps it open)	Fechar a paleta após aplicar um item (Shift+Enter mantém aberta)
+	Remember the last search query when reopening	Lembrar a última busca ao reabrir
+	Show legacy / obsolete effects in results	Mostrar efeitos legados / obsoletos nos resultados
+	Default duration for Adjustment Layer / Color Matte / Text	Duração padrão para Camada de ajuste / Fosco de cores / Texto

@@ -146,6 +146,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("window.workspace.saveChanges", "Save Changes to this Workspace", ["Window", "Workspaces"], None),
     uic!("window.workspace.saveAs", "Save as New Workspace…", ["Window", "Workspaces"], None),
     uic!("window.workspace.edit", "Edit Workspaces…", ["Window", "Workspaces"], None),
+    uic!("window.fxPalette", "FX Palette…", ["Window", "Extensions", "FilmCraft (native)"], Some("Ctrl+Space")),
     uic!("tool.selection", "Selection Tool", [], Some("V")),
     uic!("tool.trackSelectForward", "Track Select Forward Tool", [], Some("A")),
     uic!("tool.trackSelectBackward", "Track Select Backward Tool", [], Some("Shift+A")),
@@ -649,6 +650,10 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         }
         "mode.export" => {
             app.set_mode(Mode::Export);
+            return Ok(Value::Null);
+        }
+        "window.fxPalette" => {
+            crate::panels::fx_palette::toggle(app, ctx);
             return Ok(Value::Null);
         }
         "app.checkForUpdates" => {

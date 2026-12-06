@@ -21,6 +21,7 @@ pub mod export_mode;
 pub mod file_dialogs;
 pub mod frame_clipboard;
 pub mod frame_export;
+pub mod fx_palette;
 pub mod graphics;
 pub mod graphics_templates;
 pub mod import_mode;

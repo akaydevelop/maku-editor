@@ -831,6 +831,7 @@ fn custom(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft, name: &str
         }
         "appearanceModes" => appearance_modes(app, ui, d),
         "quickToolsButtons" => crate::panels::quick_tools::settings_page(app, ui, &mut d.values),
+        "fxPaletteManager" => crate::panels::fx_palette::settings_page(app, ui, &mut d.values),
         "organizeRules" => crate::panels::auto_organize::settings_page(app, ui, &mut d.values),
         "labelPresets" => label_presets(app, ui, d),
         "autoSaveStatus" => {

@@ -609,6 +609,25 @@ pub(super) static CATEGORIES: &[Category] = &[
         ],
     },
     Category {
+        id: "fxPalette",
+        title: "FX Palette",
+        rows: &[
+            Row::Note(
+                "Keyboard-first floating palette (Ctrl+Space) for effects, transitions, presets, project items, labels, synthetic layers, and multi-effect chains.",
+            ),
+            b("fxPalette.closeOnApply", "Close palette after applying an item (Shift+Enter keeps it open)", true),
+            b("fxPalette.rememberLastQuery", "Remember the last search query when reopening", false),
+            b("fxPalette.showLegacyEffects", "Show legacy / obsolete effects in results", false),
+            f(
+                "fxPalette.syntheticDefaultSeconds",
+                "Default duration for Adjustment Layer / Color Matte / Text",
+                Kind::Float { min: 0.5, max: 60.0, decimals: 1, unit: "seconds" },
+                true,
+            ),
+            Row::Custom("fxPaletteManager"),
+        ],
+    },
+    Category {
         id: "organize",
         title: "Re-Organize",
         rows: &[

@@ -75,7 +75,7 @@ pub const COMMANDS: &[UiCommand] = &[
     uic!("view.sourceZoom100", "Zoom Source Monitor to 100%", [], Some("Cmd+Alt+Shift+1")),
     uic!("view.sourceZoomFit", "Zoom Source Monitor to Fit", [], Some("Cmd+Alt+Shift+0")),
     uic!("playback.inToOutPreroll", "Play In to Out with Preroll/Postroll", [], Some("Shift+Space")),
-    uic!("playback.toOut", "Play from Playhead to Out Point", [], Some("Ctrl+Space")),
+    uic!("playback.toOut", "Play from Playhead to Out Point", [], Some("Ctrl+Shift+Space")),
     uic!("timeline.expandAllTracks", "Expand All Tracks", [], Some("Shift+=")),
     uic!("timeline.minimizeAllTracks", "Minimize All Tracks", [], Some("Shift+-")),
     uic!("timeline.increaseVideoHeight", "Increase Video Tracks Height", [], None),

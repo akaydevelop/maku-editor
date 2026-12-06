@@ -22,7 +22,7 @@ impl FilmcraftApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(restore));
             return;
         }
-        if self.ui.clip_dialog.is_some() {
+        if self.ui.clip_dialog.is_some() || self.ui.fx_palette.is_some() {
             return;
         }
         if self.ui.focused == PanelKind::Script

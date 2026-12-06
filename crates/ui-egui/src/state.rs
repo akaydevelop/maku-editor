@@ -735,6 +735,9 @@ pub struct UiState {
     /// open when Some). See `panels::clip_dialogs`.
     #[serde(default)]
     pub clip_dialog: Option<ClipDialogDraft>,
+    /// Native FX Palette floating popup (`Ctrl+Space`, open when Some).
+    #[serde(default)]
+    pub fx_palette: Option<crate::panels::fx_palette::FxPaletteState>,
     /// M3.11 menu items: their dialog, Dynamic Audio Waveforms, the Media Browser selection. See
     /// `panels::menu_dialogs`.
     #[serde(default)]
@@ -1191,6 +1194,7 @@ impl Default for UiState {
             text_props_dialog: None,
             workspace_dialog: None,
             clip_dialog: None,
+            fx_palette: None,
             extras: Default::default(),
             gfx_templates: Default::default(),
             panels: Default::default(),

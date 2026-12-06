@@ -3777,3 +3777,69 @@
 	Color Grading Section	Sección de gradación de color
 	Read Video Scopes	Leer medidores de vídeo
 	Refreshed {n} media item(s) changed on disk	Se actualizaron {n} elemento(s) multimedia modificados en disco
+	FX Palette…	Paleta de efectos…
+	FX Palette	Paleta de efectos
+	FX Palette search	Buscar en la paleta de efectos
+	FX Palette settings	Ajustes de la paleta de efectos
+	Chains	Cadenas
+	No active sequence	Sin secuencia activa
+	{n} edit point(s)	{n} punto(s) de edición
+	No clips selected	Sin clips seleccionados
+	{n} Video clip(s)	{n} clip(s) de vídeo
+	{n} Audio clip(s)	{n} clip(s) de audio
+	{v}V + {a}A clips	{v}V + {a}A clips
+	Text Layer	Capa de texto
+	Nest Selected Clips	Anidar clips seleccionados
+	Export Media	Exportar medios
+	Repeat Last Action	Repetir última acción
+	Repeat: {name}	Repetir: {name}
+	Repeat last FX Palette action	Repetir la última acción de la paleta de efectos
+	Repeat	Repetir
+	Multi-Effect Chain	Cadena multiefecto
+	{cat} · {n} step(s)	{cat} · {n} paso(s)
+	Chain	Cadena
+	Alias	Alias
+	Smart placement above selection	Colocación inteligente sobre la selección
+	Asset	Recurso
+	Group selected clips into a nested sequence	Agrupar clips seleccionados en una secuencia anidada
+	Open Export mode	Abrir modo de exportación
+	Video FX	Efecto de vídeo
+	Audio FX	Efecto de audio
+	Transition	Transición
+	Preset · {n} effect(s)	Ajuste preestablecido · {n} efecto(s)
+	Project item	Elemento del proyecto
+	Set clip label color	Definir color de etiqueta del clip
+	Search FX, transitions, presets, /v /a /t /p /l /c…	Buscar efectos, transiciones, preajustes, /v /a /t /p /l /c…
+	No matching items	Sin elementos coincidentes
+	Try /v, /a, /t, /p, /i, /l, /c, or clear the search filter	Prueba /v, /a, /t, /p, /i, /l, /c o borra el filtro de búsqueda
+	Apply & Keep Open	Aplicar y mantener abierto
+	Add Alias…	Añadir alias…
+	Add to New Chain…	Añadir a una nueva cadena…
+	↵ Apply   ⇧↵ Keep open   ⇥ Category   Ctrl+D ★   Alt+1-9   Esc	↵ Aplicar   ⇧↵ Mantener   ⇥ Categoría   Ctrl+D ★   Alt+1-9   Esc
+	+ Chain	+ Cadena
+	Create a multi-effect chain (applies in 1 undo step)	Crear una cadena multiefecto (se aplica en 1 paso de deshacer)
+	New Chain	Nueva cadena
+	New Multi-Effect Chain	Nueva cadena multiefecto
+	e.g. Anime Glow + Shake	p. ej. Glow + Shake
+	Tag	Etiqueta
+	Capture Selected Clip's Effects	Capturar efectos del clip seleccionado
+	Add step	Añadir paso
+	Filter effect name…	Filtrar nombre del efecto…
+	Save Chain	Guardar cadena
+	Enter a name and at least one step	Introduce un nombre y al menos un paso
+	Add Alias for {name}	Añadir alias para {name}
+	Trigger	Disparador
+	e.g. gl, sh, adj	p. ej. gl, sh, adj
+	Save Alias	Guardar alias
+	Import Favorites & Aliases from FX.palette	Importar favoritos y alias de FX.palette
+	Imported {f} favorite(s) and {a} alias(es) from FX.palette	Importado(s) {f} favorito(s) y {a} alias de FX.palette
+	Read-only import from your existing FX.palette settings.json	Importación de solo lectura desde tu settings.json de FX.palette
+	Multi-Effect Chains	Cadenas multiefecto
+	No chains yet. Press Ctrl+Space and click + Chain to create one.	Aún no hay cadenas. Pulsa Ctrl+Espacio y haz clic en + Cadena para crear una.
+	Aliases	Alias
+	No aliases yet. Right-click any item in the FX Palette to add one.	Aún no hay alias. Haz clic derecho en cualquier elemento de la paleta para añadir uno.
+	Keyboard-first floating palette (Ctrl+Space) for effects, transitions, presets, project items, labels, synthetic layers, and multi-effect chains.	Paleta flotante orientada al teclado (Ctrl+Espacio) para efectos, transiciones, preajustes, elementos del proyecto, etiquetas, capas sintéticas y cadenas multiefecto.
+	Close palette after applying an item (Shift+Enter keeps it open)	Cerrar la paleta tras aplicar un elemento (Mayús+Intro la mantiene abierta)
+	Remember the last search query when reopening	Recordar la última búsqueda al volver a abrir
+	Show legacy / obsolete effects in results	Mostrar efectos heredados / obsoletos en los resultados
+	Default duration for Adjustment Layer / Color Matte / Text	Duración predeterminada para Capa de ajuste / Mate de color / Texto
