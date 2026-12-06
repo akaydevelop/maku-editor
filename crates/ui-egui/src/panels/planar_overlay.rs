@@ -29,6 +29,11 @@ fn draw_pill_button(ui: &mut egui::Ui, id: egui::Id, rect: Rect, label: &str, ti
     resp
 }
 
+fn pill_width(ui: &egui::Ui, label: &str, min_w: f32) -> f32 {
+    let text_w = ui.painter().layout_no_wrap(label.to_string(), Tokens::ui(11.0), Color32::WHITE).size().x;
+    (text_w + 14.0).max(min_w)
+}
+
 /// Action rows shown at the top of a `planar_tracker` effect in Effect Controls.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn effect_controls_rows(
@@ -58,10 +63,11 @@ pub(crate) fn effect_controls_rows(
             .unwrap_or((0, 0));
         let msg = tlf!("Tracking {done}/{total}…", done = done, total = total);
         ui.painter().text(pos2(r1.min.x + 28.0, r1.center().y), Align2::LEFT_CENTER, &msg, Tokens::ui(11.5), t.accent);
-        let stop_r = Rect::from_min_size(pos2(r1.max.x - 66.0, r1.min.y + 3.0), vec2(58.0, ROW_H - 6.0));
         let stop_lbl = tl!("Stop");
+        let stop_w = pill_width(ui, stop_lbl, 52.0);
+        let stop_r = Rect::from_min_size(pos2((r1.max.x - stop_w - 8.0).max(r1.min.x + 120.0), r1.min.y + 3.0), vec2(stop_w, ROW_H - 6.0));
         if draw_pill_button(ui, egui::Id::unique(("planar-stop", clip.0, idx)), stop_r, stop_lbl, stop_lbl, true, &t).clicked() {
-            actions.push(("jobs.cancel".into(), json!({"id": job_id})));
+            actions.push(("jobs.cancel".into(), json!({"job": job_id})));
         }
         ui.ctx().request_repaint();
     } else {
@@ -69,10 +75,10 @@ pub(crate) fn effect_controls_rows(
         let y = r1.min.y + 3.0;
         let h = ROW_H - 6.0;
         let buttons = [
-            ("<<", tl!("Track backward"), "backward", None, 32.0),
-            ("<1", tl!("Track 1 frame backward"), "backward", Some(1u64), 28.0),
-            ("1>", tl!("Track 1 frame forward"), "forward", Some(1u64), 28.0),
-            (">>", tl!("Track forward"), "forward", None, 32.0),
+            ("<<", tl!("Track backward"), "backward", None, 28.0),
+            ("<1", tl!("Track 1 frame backward"), "backward", Some(1u64), 26.0),
+            ("1>", tl!("Track 1 frame forward"), "forward", Some(1u64), 26.0),
+            (">>", tl!("Track forward"), "forward", None, 28.0),
         ];
         for (i, (lbl, tip, dir, frames, w)) in buttons.into_iter().enumerate() {
             let br = Rect::from_min_size(pos2(x, y), vec2(w, h));
@@ -86,37 +92,55 @@ pub(crate) fn effect_controls_rows(
             }
             x += w + 4.0;
         }
-        let exp_w = (r1.max.x - x - 6.0).clamp(64.0, 120.0);
-        let exp_r = Rect::from_min_size(pos2(x + 4.0, y), vec2(exp_w, h));
         let exp_lbl = tl!("Expand Surface");
-        if draw_pill_button(ui, egui::Id::unique(("planar-exp", clip.0, idx)), exp_r, exp_lbl, tl!("Fit planar surface to full frame"), false, &t).clicked() {
-            actions.push(("planar.expandSurface".into(), json!({"clip": clip.0, "effect": idx})));
+        let avail = (r1.max.x - x - 8.0).max(0.0);
+        let exp_w = pill_width(ui, exp_lbl, 64.0).min(avail);
+        if exp_w >= 48.0 {
+            let exp_r = Rect::from_min_size(pos2(x + 2.0, y), vec2(exp_w, h));
+            if draw_pill_button(ui, egui::Id::unique(("planar-exp", clip.0, idx)), exp_r, exp_lbl, tl!("Fit planar surface to full frame"), false, &t).clicked() {
+                actions.push(("planar.expandSurface".into(), json!({"clip": clip.0, "effect": idx})));
+            }
         }
     }
 
-    // Row 2: Search Mask + Bake outputs
-    let (r2, _) = ui.allocate_exact_size(vec2(body.width(), ROW_H), Sense::hover());
-    crate::panels::effect_controls::row_line(ui, r2, &lane.vis, &t);
-    let y2 = r2.min.y + 3.0;
-    let h2 = ROW_H - 6.0;
-    let mut x2 = r2.min.x + 26.0;
+    // Row 2+: Search Mask + Bake outputs — measure labels dynamically and wrap cleanly onto rows
     let bake_btns = [
-        (tl!("+ Search Mask"), tl!("Add polygon search spline to Planar Tracker"), "mask", 96.0),
-        (tl!("Bake Corner Pin"), tl!("Bake planar track to Corner Pin keyframes"), "cornerPin", 98.0),
-        (tl!("Bake Motion"), tl!("Bake planar track to Motion Position/Scale/Rotation"), "motion", 82.0),
+        (tl!("+ Search Mask"), tl!("Add polygon search spline to Planar Tracker"), "mask"),
+        (tl!("Bake Corner Pin"), tl!("Bake planar track to Corner Pin keyframes"), "cornerPin"),
+        (tl!("Bake Motion"), tl!("Bake planar track to Motion Position/Scale/Rotation"), "motion"),
     ];
-    for (lbl, tip, kind, w) in bake_btns {
-        if x2 + w > r2.max.x - 4.0 {
-            break;
+    let left_pad = 26.0;
+    let right_pad = 6.0;
+    let max_row_w = (body.width() - left_pad - right_pad).max(80.0);
+    let mut rows_layout: Vec<Vec<(&str, &str, &str, f32)>> = vec![Vec::new()];
+    let mut cur_w = 0.0f32;
+    for (lbl, tip, kind) in bake_btns {
+        let w = pill_width(ui, lbl, 56.0).min(max_row_w);
+        if cur_w > 0.0 && cur_w + 4.0 + w > max_row_w {
+            rows_layout.push(Vec::new());
+            cur_w = 0.0;
         }
-        let br = Rect::from_min_size(pos2(x2, y2), vec2(w, h2));
-        if draw_pill_button(ui, egui::Id::unique(("planar-act", clip.0, idx, kind)), br, lbl, tip, false, &t).clicked() {
-            match kind {
-                "mask" => actions.push(("masks.add".into(), json!({"clip": clip.0, "effect": idx, "shape": "polygon"}))),
-                _ => actions.push(("planar.bake".into(), json!({"clip": clip.0, "effect": idx, "target": kind}))),
+        if let Some(last) = rows_layout.last_mut() {
+            last.push((lbl, tip, kind, w));
+        }
+        cur_w += if cur_w > 0.0 { 4.0 + w } else { w };
+    }
+    for row_items in rows_layout {
+        let (rr, _) = ui.allocate_exact_size(vec2(body.width(), ROW_H), Sense::hover());
+        crate::panels::effect_controls::row_line(ui, rr, &lane.vis, &t);
+        let y2 = rr.min.y + 3.0;
+        let h2 = ROW_H - 6.0;
+        let mut x2 = rr.min.x + left_pad;
+        for (lbl, tip, kind, w) in row_items {
+            let br = Rect::from_min_size(pos2(x2, y2), vec2(w, h2));
+            if draw_pill_button(ui, egui::Id::unique(("planar-act", clip.0, idx, kind)), br, lbl, tip, false, &t).clicked() {
+                match kind {
+                    "mask" => actions.push(("masks.add".into(), json!({"clip": clip.0, "effect": idx, "shape": "polygon"}))),
+                    _ => actions.push(("planar.bake".into(), json!({"clip": clip.0, "effect": idx, "target": kind}))),
+                }
             }
+            x2 += w + 4.0;
         }
-        x2 += w + 4.0;
     }
 }
 
@@ -200,7 +224,7 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
         for (ci, sp) in screen_q.iter().enumerate() {
             let hr = Rect::from_center_size(*sp, vec2(14.0, 14.0));
             let resp = ui.interact(hr, egui::Id::unique(("planar-corner", clip.0, ei, ci)), Sense::drag());
-            if resp.dragged()
+            if resp.dragged_by(egui::PointerButton::Primary)
                 && let Some(pos) = resp.interact_pointer_pos()
             {
                 quad[ci] = to_vec(pos);

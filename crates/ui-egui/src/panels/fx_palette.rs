@@ -200,6 +200,7 @@ pub fn close(app: &mut FilmcraftApp, ctx: &egui::Context) {
 struct Entry {
     item: FxItemRef,
     name: String,
+    canonical: String,
     subtitle: String,
     badge: &'static str,
     tab: FxPaletteTab,
@@ -302,35 +303,60 @@ fn parse_slash_filter(raw: &str) -> (Option<FxPaletteTab>, &str) {
     }
 }
 
+/// Replace glyphs missing from egui's bundled font (e.g., `▸` in `.prfpset` folder chains) so no
+/// tofu boxes appear in FX Palette rows.
+fn sanitize_display(s: &str) -> String {
+    s.replace('▸', ">").replace('‣', ">").replace('▶', ">")
+}
+
 /// Fuzzy + acronym + substring scorer (returns `None` when no match).
-fn match_score(name: &str, extra: &str, query: &str) -> Option<i32> {
+/// `canonical` holds alternative full names (e.g. English name when UI is localized to PT-BR/ES)
+/// separated by `|`, scored at the same exact/prefix tier as `name`.
+fn match_score(name: &str, canonical: &str, extra: &str, query: &str) -> Option<i32> {
     if query.is_empty() {
         return Some(0);
     }
     let nf = fold_text(name);
     let qf = fold_text(query);
-    if nf == qf {
-        return Some(500);
+    let score_primary = |cand: &str| -> Option<i32> {
+        if cand.is_empty() {
+            return None;
+        }
+        if cand == qf {
+            return Some(500);
+        }
+        if cand.starts_with(&qf) {
+            return Some(410 - (cand.len() as i32).min(80));
+        }
+        let initials: String = cand.split(|c: char| !c.is_alphanumeric()).filter_map(|w| w.chars().next()).collect();
+        if !initials.is_empty() && initials.starts_with(&qf) {
+            return Some(340 - (initials.len() as i32).min(40));
+        }
+        if cand.contains(&qf) {
+            let pos = cand.find(&qf).unwrap_or(0) as i32;
+            return Some(290 - pos.min(60));
+        }
+        None
+    };
+
+    let mut best = score_primary(&nf);
+    for alt in canonical.split('|') {
+        let af = fold_text(alt.trim());
+        if let Some(s) = score_primary(&af) {
+            best = Some(best.map_or(s, |b| b.max(s)));
+        }
     }
-    if nf.starts_with(&qf) {
-        return Some(400 - (nf.len() as i32).min(80));
+    if let Some(s) = best {
+        return Some(s);
     }
-    // Acronym / word-boundary initials match ("gb" -> "Gaussian Blur", "cd" -> "Cross Dissolve").
-    let initials: String = nf.split(|c: char| !c.is_alphanumeric()).filter_map(|w| w.chars().next()).collect();
-    if !initials.is_empty() && initials.starts_with(&qf) {
-        return Some(340 - (initials.len() as i32).min(40));
-    }
-    if nf.contains(&qf) {
-        let pos = nf.find(&qf).unwrap_or(0) as i32;
-        return Some(280 - pos.min(60));
-    }
-    // Multi-word token match across name + extra (aliases, category, id).
-    let combined = format!("{nf} {}", fold_text(extra));
+
+    // Multi-word token match across name + canonical + extra (aliases, category, id).
+    let combined = format!("{nf} {} {}", fold_text(canonical), fold_text(extra));
     let tokens: Vec<&str> = qf.split_whitespace().collect();
     if tokens.len() > 1 && tokens.iter().all(|tok| combined.contains(tok)) {
         return Some(240);
     }
-    if !extra.is_empty() && combined.contains(&qf) {
+    if (!extra.is_empty() || !canonical.is_empty()) && combined.contains(&qf) {
         return Some(210);
     }
     // Ordered subsequence match on name (typo-tolerant / fast initials).
@@ -397,6 +423,7 @@ fn build_catalog(app: &FilmcraftApp, active_tab: FxPaletteTab, query: &str, sel:
         entries.push(Entry {
             item: FxItemRef::Action { command: "fxPalette.repeatLast".into() },
             name: tlf!("Repeat: {name}", name = last_name),
+            canonical: format!("Repeat: {last_name}"),
             subtitle: tl!("Repeat last FX Palette action").to_string(),
             badge: tl!("Repeat"),
             tab: FxPaletteTab::Chains,
@@ -414,7 +441,8 @@ fn build_catalog(app: &FilmcraftApp, active_tab: FxPaletteTab, query: &str, sel:
         let cat = if chain.category.is_empty() { tl!("Multi-Effect Chain").to_string() } else { chain.category.clone() };
         entries.push(Entry {
             item: FxItemRef::Chain { id: chain.id.clone() },
-            name: chain.name.clone(),
+            name: sanitize_display(&chain.name),
+            canonical: chain.name.clone(),
             subtitle: tlf!("{cat} · {n} step(s)", cat = cat, n = chain.steps.len()),
             badge: tl!("Chain"),
             tab: FxPaletteTab::Chains,
@@ -433,6 +461,7 @@ fn build_catalog(app: &FilmcraftApp, active_tab: FxPaletteTab, query: &str, sel:
         entries.push(Entry {
             item: alias.target.clone(),
             name: format!("{} → {}", alias.trigger, target_label),
+            canonical: alias.trigger.clone(),
             subtitle: tl!("Alias").to_string(),
             badge: tl!("Alias"),
             tab: FxPaletteTab::Chains,
@@ -446,14 +475,15 @@ fn build_catalog(app: &FilmcraftApp, active_tab: FxPaletteTab, query: &str, sel:
     }
 
     // 4. Smart Synthetic Assets & Quick Timeline Actions
-    for (synth, title, sub, icon, extra) in [
-        ("adjustment_layer", tl!("Adjustment Layer"), tl!("Smart placement above selection"), Icon::Adjust, "adjustment layer camada ajuste synthetic"),
-        ("color_matte", tl!("Color Matte"), tl!("Smart placement above selection"), Icon::Square, "color matte fosco cores solid synthetic"),
-        ("text_layer", tl!("Text Layer"), tl!("Smart placement above selection"), Icon::Type, "text title layer texto synthetic"),
+    for (synth, title, canonical, sub, icon, extra) in [
+        ("adjustment_layer", tl!("Adjustment Layer"), "Adjustment Layer|Camada de ajuste|Capa de ajuste", tl!("Smart placement above selection"), Icon::Adjust, "adjustment layer camada ajuste synthetic"),
+        ("color_matte", tl!("Color Matte"), "Color Matte|Cor fosca|Color mate", tl!("Smart placement above selection"), Icon::Square, "color matte fosco cores solid synthetic"),
+        ("text_layer", tl!("Text Layer"), "Text Layer|Camada de texto|Capa de texto", tl!("Smart placement above selection"), Icon::Type, "text title layer texto titulo synthetic"),
     ] {
         entries.push(Entry {
             item: FxItemRef::Synthetic { synthetic: synth.into() },
             name: title.to_string(),
+            canonical: canonical.to_string(),
             subtitle: sub.to_string(),
             badge: tl!("Asset"),
             tab: FxPaletteTab::All,
@@ -468,6 +498,7 @@ fn build_catalog(app: &FilmcraftApp, active_tab: FxPaletteTab, query: &str, sel:
     entries.push(Entry {
         item: FxItemRef::Action { command: "clip.nest".into() },
         name: tl!("Nest Selected Clips").to_string(),
+        canonical: "Nest Selected Clips|Aninhar clipes".into(),
         subtitle: tl!("Group selected clips into a nested sequence").to_string(),
         badge: tl!("Nest"),
         tab: FxPaletteTab::Chains,
@@ -481,6 +512,7 @@ fn build_catalog(app: &FilmcraftApp, active_tab: FxPaletteTab, query: &str, sel:
     entries.push(Entry {
         item: FxItemRef::Action { command: "mode.export".into() },
         name: tl!("Export Media").to_string(),
+        canonical: "Export Media|Exportar mídia".into(),
         subtitle: tl!("Open Export mode").to_string(),
         badge: tl!("Export"),
         tab: FxPaletteTab::Chains,
@@ -511,11 +543,12 @@ fn build_catalog(app: &FilmcraftApp, active_tab: FxPaletteTab, query: &str, sel:
                 (FxPaletteTab::Transitions, COL_TRANSITION, tl!("Transition"), Icon::Rolling, FxItemRef::Transition { id: d.id.into() })
             }
         };
-        let cat_path = d.category.iter().map(|c| crate::i18n::t(c)).collect::<Vec<_>>().join(" › ");
+        let cat_path = d.category.iter().map(|c| crate::i18n::t(c)).collect::<Vec<_>>().join(" > ");
         let aliases = search_aliases(d).join(" ");
         entries.push(Entry {
             item,
             name: crate::i18n::t(d.name).to_string(),
+            canonical: d.name.to_string(),
             subtitle: cat_path.clone(),
             badge,
             tab,
@@ -530,9 +563,11 @@ fn build_catalog(app: &FilmcraftApp, active_tab: FxPaletteTab, query: &str, sel:
 
     // 6. Effect Presets (user + imported .prfpset + built-in)
     for preset in app.session.presets.all() {
+        let clean = sanitize_display(&preset.name);
         entries.push(Entry {
             item: FxItemRef::Preset { name: preset.name.clone() },
-            name: preset.name,
+            name: clean,
+            canonical: String::new(),
             subtitle: tlf!("Preset · {n} effect(s)", n = preset.effects.len()),
             badge: tl!("Preset"),
             tab: FxPaletteTab::Presets,
@@ -550,7 +585,8 @@ fn build_catalog(app: &FilmcraftApp, active_tab: FxPaletteTab, query: &str, sel:
         entries.push(Entry {
             item: FxItemRef::LumetriPreset { name: lp.name.to_string() },
             name: crate::i18n::t(lp.name).to_string(),
-            subtitle: format!("{} › {}", tl!("Color Grading"), crate::i18n::t(lp.folder)),
+            canonical: lp.name.to_string(),
+            subtitle: format!("{} > {}", tl!("Color Grading"), crate::i18n::t(lp.folder)),
             badge: tl!("Color"),
             tab: FxPaletteTab::Presets,
             color: COL_PRESET,
@@ -575,7 +611,8 @@ fn build_catalog(app: &FilmcraftApp, active_tab: FxPaletteTab, query: &str, sel:
         };
         entries.push(Entry {
             item: FxItemRef::ProjectItem { id: pi.id.0 },
-            name: pi.name.clone(),
+            name: sanitize_display(&pi.name),
+            canonical: String::new(),
             subtitle: tl!("Project item").to_string(),
             badge,
             tab: FxPaletteTab::Project,
@@ -594,6 +631,7 @@ fn build_catalog(app: &FilmcraftApp, active_tab: FxPaletteTab, query: &str, sel:
         entries.push(Entry {
             item: FxItemRef::Label { name: label.name().to_string() },
             name: crate::i18n::t(label.name()).to_string(),
+            canonical: label.name().to_string(),
             subtitle: tl!("Set clip label color").to_string(),
             badge: tl!("Label"),
             tab: FxPaletteTab::Labels,
@@ -608,6 +646,7 @@ fn build_catalog(app: &FilmcraftApp, active_tab: FxPaletteTab, query: &str, sel:
 
     // Filter + Score
     let mut ranked = Vec::new();
+    let q_chars_len = query.trim().chars().count();
     for mut e in entries {
         let is_fav = prefs.is_favorite(&e.item);
         let tab_ok = match active_tab {
@@ -618,7 +657,12 @@ fn build_catalog(app: &FilmcraftApp, active_tab: FxPaletteTab, query: &str, sel:
         if !tab_ok {
             continue;
         }
-        let Some(mut score) = match_score(&e.name, &e.search_extra, query) else { continue };
+        let Some(mut score) = match_score(&e.name, &e.canonical, &e.search_extra, query) else { continue };
+        // Promote native Smart Synthetic Layer creators (Adjustment Layer / Color Matte / Text Layer)
+        // to the top once the user types >= 3 characters matching them.
+        if matches!(e.item, FxItemRef::Synthetic { .. }) && q_chars_len >= 3 {
+            score += 220;
+        }
         // Exact alias boost so user aliases win immediately.
         if e.badge == tl!("Alias") && !query.is_empty() && fold_text(&e.name).starts_with(&fold_text(query)) {
             score += 180;
@@ -733,19 +777,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let top_y = screen.top() + (screen.height() * 0.14).clamp(28.0, 120.0) + (1.0 - alpha_mul) * 8.0;
     let card_rect = Rect::from_min_size(pos2(screen.center().x - width * 0.5, top_y), vec2(width, max_h));
 
-    // Dimmed click-outside scrim.
     let mut should_close = false;
-    egui::Area::new(egui::Id::unique("fx-palette-scrim"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| {
-            let resp = ui.allocate_rect(screen, Sense::click());
-            let scrim_alpha = (110.0 * alpha_mul) as u8;
-            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(scrim_alpha));
-            if resp.clicked() {
-                should_close = true;
-            }
-        });
 
     let (slash_tab, effective_query) = {
         let (t, q) = parse_slash_filter(&state.query);
@@ -771,8 +803,20 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             let up = i.consume_key(Modifiers::NONE, Key::ArrowUp) || i.consume_key(Modifiers::CTRL, Key::P);
             let pgdn = i.consume_key(Modifiers::NONE, Key::PageDown);
             let pgup = i.consume_key(Modifiers::NONE, Key::PageUp);
-            let tab_fwd = i.consume_key(Modifiers::NONE, Key::Tab);
-            let tab_back = i.consume_key(Modifiers::SHIFT, Key::Tab);
+            // Match exact Shift+Tab vs plain Tab via raw events so `NONE` never swallows `Shift+Tab`.
+            let mut tab_back = false;
+            let mut tab_fwd = false;
+            i.events.retain(|e| match e {
+                egui::Event::Key { key: Key::Tab, pressed: true, modifiers: m, .. } if !m.ctrl && !m.command && !m.alt => {
+                    if m.shift {
+                        tab_back = true;
+                    } else {
+                        tab_fwd = true;
+                    }
+                    false
+                }
+                _ => true,
+            });
             let shift_enter = i.consume_key(Modifiers::SHIFT, Key::Enter);
             let plain_enter = i.consume_key(Modifiers::NONE, Key::Enter);
             let toggle_fav = i.consume_key(Modifiers::COMMAND, Key::D) || i.consume_key(Modifiers::CTRL, Key::D);
@@ -814,12 +858,12 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     }
                 }
             }
-            if tab_fwd {
-                state.tab = state.tab.step(1);
+            if tab_back {
+                state.tab = state.tab.step(-1);
                 state.selected = 0;
                 state.scroll_to_selected = true;
-            } else if tab_back {
-                state.tab = state.tab.step(-1);
+            } else if tab_fwd {
+                state.tab = state.tab.step(1);
                 state.selected = 0;
                 state.scroll_to_selected = true;
             }
@@ -829,15 +873,32 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let mut open_settings = false;
     let mut started_drag = false;
 
+    // Paint frosted backdrop and modal card in ONE Order::Foreground Area so the backdrop is
+    // strictly behind the modal card and can never obfuscate it.
     egui::Area::new(egui::Id::unique("fx-palette-modal"))
         .order(egui::Order::Foreground)
-        .fixed_pos(card_rect.min)
+        .fixed_pos(screen.min)
         .show(ctx, |ui| {
+            crate::widgets::paint_modal_backdrop(ui.painter(), screen, alpha_mul);
+            // Four click-outside strips around card_rect block clicks from leaking to panels behind.
+            let strips = [
+                Rect::from_min_max(screen.min, pos2(screen.max.x, card_rect.min.y)),
+                Rect::from_min_max(pos2(screen.min.x, card_rect.max.y), screen.max),
+                Rect::from_min_max(pos2(screen.min.x, card_rect.min.y), pos2(card_rect.min.x, card_rect.max.y)),
+                Rect::from_min_max(pos2(card_rect.max.x, card_rect.min.y), pos2(screen.max.x, card_rect.max.y)),
+            ];
+            for (si, strip) in strips.into_iter().enumerate() {
+                if strip.is_positive() && ui.interact(strip, egui::Id::unique(("fx-palette-scrim-strip", si)), Sense::click()).clicked() {
+                    should_close = true;
+                }
+            }
+
+            let card_res = ui.scope_builder(egui::UiBuilder::new().max_rect(card_rect), |ui| {
             let frame = egui::Frame::new()
                 .fill(t.panel_bg)
-                .stroke(Stroke::new(1.0, effective_tab.color().gamma_multiply(0.45)))
+                .stroke(Stroke::new(1.25, effective_tab.color().gamma_multiply(0.65)))
                 .corner_radius(10.0)
-                .shadow(egui::Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(150) })
+                .shadow(egui::Shadow { offset: [0, 14], blur: 36, spread: 2, color: Color32::from_black_alpha(190) })
                 .inner_margin(egui::Margin::same(10));
 
             let frame_resp = frame.show(ui, |ui| {
@@ -1094,6 +1155,8 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 });
             });
             app.auto.add("fxPalette.modal", frame_resp.response.rect, tl!("FX Palette"));
+            });
+            let _ = card_res;
         });
 
     if let Some(fav_item) = trigger_fav
@@ -1311,14 +1374,22 @@ mod tests {
         assert_eq!(parse_slash_filter("/l rose"), (Some(FxPaletteTab::Labels), "rose"));
         assert_eq!(parse_slash_filter("gaussian"), (None, "gaussian"));
 
-        let s_exact = match_score("Gaussian Blur", "", "gaussian blur").unwrap();
-        let s_prefix = match_score("Gaussian Blur", "", "gaus").unwrap();
-        let s_acronym = match_score("Gaussian Blur", "", "gb").unwrap();
-        let s_sub = match_score("Gaussian Blur", "", "blur").unwrap();
+        let s_exact = match_score("Gaussian Blur", "Gaussian Blur", "", "gaussian blur").unwrap();
+        let s_prefix = match_score("Gaussian Blur", "Gaussian Blur", "", "gaus").unwrap();
+        let s_acronym = match_score("Gaussian Blur", "Gaussian Blur", "", "gb").unwrap();
+        let s_sub = match_score("Gaussian Blur", "Gaussian Blur", "", "blur").unwrap();
         assert!(s_exact > s_prefix);
         assert!(s_prefix > s_acronym);
         assert!(s_acronym > s_sub);
-        assert!(match_score("Ajuste de Cores", "", "ajuste").is_some());
-        assert!(match_score("Sequência", "", "sequencia").is_some());
+        assert!(match_score("Ajuste de Cores", "", "", "ajuste").is_some());
+        assert!(match_score("Sequência", "", "", "sequencia").is_some());
+        // Localized Adjustment Layer still scores as exact match when searched in English
+        let s_adj = match_score("Camada de ajuste", "Adjustment Layer|Camada de ajuste", "adjustment layer", "adjustment layer").unwrap();
+        assert_eq!(s_adj, 500);
+        // Tab forward and Shift+Tab backward wrap cleanly
+        assert_eq!(FxPaletteTab::All.step(1), FxPaletteTab::Favorites);
+        assert_eq!(FxPaletteTab::Favorites.step(-1), FxPaletteTab::All);
+        assert_eq!(FxPaletteTab::All.step(-1), FxPaletteTab::Chains);
+        assert_eq!(sanitize_display("Finzar ▸ Intro Shakes"), "Finzar > Intro Shakes");
     }
 }

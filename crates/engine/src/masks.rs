@@ -678,46 +678,77 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
             None => err = Some("can't decode the clip".into()),
             Some((mut prev, mut k_prev)) => {
                 lock(&out).push((mt0, path.clone()));
-                for step in 1..=steps {
+                // Mod: when tracking backward, decode frames in ascending 24-frame chunks so
+                // long-GOP H.264/MKV decoders step sequentially forward instead of cold-seeking on
+                // every frame, then track each chunk in reverse order.
+                const BACK_CHUNK: usize = 24;
+                let mut step = 1usize;
+                'track_loop: while step <= steps {
                     if prog.cancel.load(Ordering::Relaxed) {
                         err = Some("stopped".into());
                         break;
                     }
-                    let t = if backward { mt0 - Tick(fd.0 * step as i64) } else { mt0 + Tick(fd.0 * step as i64) };
-                    let Some((next, k)) = gray(t) else {
-                        err = Some(format!("can't decode frame {step}"));
-                        break;
-                    };
-                    let region: Vec<Vec2> = path.flatten(0.5).into_iter().map(|q| q * k_prev).collect();
-                    let inliers = match method {
-                        TrackMethod::Affine | TrackMethod::Perspective => {
-                            let Some(st) = filmcraft_render::planar::track_planar_step(&prev, &next, &[], Some(&region), method) else {
-                                err = Some(format!("lost track after {} frame(s): not enough detail inside the mask", step - 1));
-                                break;
-                            };
-                            let h_clip = Homography::from_affine(&Affine::scale(1.0 / k, 1.0 / k))
-                                .then_apply(&st.homography)
-                                .then_apply(&Homography::from_affine(&Affine::scale(k_prev, k_prev)));
-                            path = path.transformed_homography(&h_clip);
-                            st.inliers
+                    let batch: Vec<(usize, Tick, Option<(filmcraft_render::track::Prepared, f64)>)> = if backward {
+                        let end_step = (step + BACK_CHUNK - 1).min(steps);
+                        let mut decoded = Vec::with_capacity(end_step - step + 1);
+                        // Decode oldest -> newest (forward GOP order)
+                        for s_idx in (step..=end_step).rev() {
+                            if prog.cancel.load(Ordering::Relaxed) {
+                                err = Some("stopped".into());
+                                break 'track_loop;
+                            }
+                            let t = mt0 - Tick(fd.0 * s_idx as i64);
+                            decoded.push((s_idx, t, gray(t)));
                         }
-                        _ => {
-                            let Some(st) = filmcraft_render::track::track_step(&prev, &next, &region, method) else {
-                                err = Some(format!("lost track after {} frame(s): not enough detail inside the mask", step - 1));
-                                break;
-                            };
-                            // frame pixels → clip pixels
-                            let m = Affine::scale(1.0 / k, 1.0 / k).then_apply(&st.transform).then_apply(&Affine::scale(k_prev, k_prev));
-                            path = path.transformed(&m);
-                            st.inliers
-                        }
+                        // Track newest -> oldest (backward tracking order)
+                        decoded.reverse();
+                        decoded
+                    } else {
+                        let t = mt0 + Tick(fd.0 * step as i64);
+                        vec![(step, t, gray(t))]
                     };
-                    lock(&out).push((t, path.clone()));
-                    done += 1;
-                    prog.done.store(done, Ordering::Relaxed);
-                    *lock(&prog.status) = format!("Frame {step} of {steps} · {inliers} features");
-                    prev = next;
-                    k_prev = k;
+
+                    for (s_idx, t, frame_opt) in batch {
+                        if prog.cancel.load(Ordering::Relaxed) {
+                            err = Some("stopped".into());
+                            break 'track_loop;
+                        }
+                        let Some((next, k)) = frame_opt else {
+                            err = Some(format!("can't decode frame {s_idx}"));
+                            break 'track_loop;
+                        };
+                        let region: Vec<Vec2> = path.flatten(0.5).into_iter().map(|q| q * k_prev).collect();
+                        let inliers = match method {
+                            TrackMethod::Affine | TrackMethod::Perspective => {
+                                let Some(st) = filmcraft_render::planar::track_planar_step(&prev, &next, &[], Some(&region), method) else {
+                                    err = Some(format!("lost track after {} frame(s): not enough detail inside the mask", s_idx - 1));
+                                    break 'track_loop;
+                                };
+                                let h_clip = Homography::from_affine(&Affine::scale(1.0 / k, 1.0 / k))
+                                    .then_apply(&st.homography)
+                                    .then_apply(&Homography::from_affine(&Affine::scale(k_prev, k_prev)));
+                                path = path.transformed_homography(&h_clip);
+                                st.inliers
+                            }
+                            _ => {
+                                let Some(st) = filmcraft_render::track::track_step(&prev, &next, &region, method) else {
+                                    err = Some(format!("lost track after {} frame(s): not enough detail inside the mask", s_idx - 1));
+                                    break 'track_loop;
+                                };
+                                // frame pixels → clip pixels
+                                let m = Affine::scale(1.0 / k, 1.0 / k).then_apply(&st.transform).then_apply(&Affine::scale(k_prev, k_prev));
+                                path = path.transformed(&m);
+                                st.inliers
+                            }
+                        };
+                        lock(&out).push((t, path.clone()));
+                        done += 1;
+                        prog.done.store(done, Ordering::Relaxed);
+                        *lock(&prog.status) = format!("Frame {s_idx} of {steps} · {inliers} features");
+                        prev = next;
+                        k_prev = k;
+                        step = s_idx + 1;
+                    }
                 }
             }
         }

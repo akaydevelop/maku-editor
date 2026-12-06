@@ -466,6 +466,46 @@ pub struct PlanarStep {
     pub inliers: usize,
 }
 
+/// Sanity guard for single-frame homographies so an ill-conditioned 8-DOF fit on a tiny search
+/// mask (e.g. a small eye region) can never blow up distant frame corners off-screen.
+fn homography_is_sane(h: &Homography, w: f64, h_px: f64) -> bool {
+    if !h.is_finite() || h.0[8].abs() < 1e-6 {
+        return false;
+    }
+    let scale = 1.0 / h.0[8];
+    let m = h.0.map(|v| v * scale);
+    let corners = [Vec2::new(0.0, 0.0), Vec2::new(w, 0.0), Vec2::new(w, h_px), Vec2::new(0.0, h_px)];
+    let max_shift = w.max(h_px) * 0.28;
+    let mut dst = [Vec2::ZERO; 4];
+    for (i, c) in corners.iter().enumerate() {
+        let wp = m[6] * c.x + m[7] * c.y + 1.0;
+        if !(0.60..=1.65).contains(&wp) {
+            return false;
+        }
+        let q = Vec2::new((m[0] * c.x + m[1] * c.y + m[2]) / wp, (m[3] * c.x + m[4] * c.y + m[5]) / wp);
+        if !q.x.is_finite() || !q.y.is_finite() || (q - *c).length() > max_shift {
+            return false;
+        }
+        dst[i] = q;
+    }
+    // Preserve positive orientation (non-self-intersecting convex frame warp)
+    let cross = |a: Vec2, b: Vec2, c: Vec2| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    for i in 0..4 {
+        if cross(dst[i], dst[(i + 1) % 4], dst[(i + 2) % 4]) <= 0.0 {
+            return false;
+        }
+    }
+    if let Some(j) = h.jacobian_at(Vec2::new(w * 0.5, h_px * 0.5)) {
+        let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+        if !(0.65..=1.55).contains(&det) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    true
+}
+
 /// Track a plane from frame `a` to frame `b` using either flattened `masks` (supporting `Add`
 /// search splines and `Subtract` occluder splines) or a fallback polygon `fallback_region`.
 pub fn track_planar_step(
@@ -493,7 +533,10 @@ pub fn track_planar_step(
         vec![1.0f32; w * h]
     };
 
-    let feats = features_in_mask(base, &cov, MAX_FEATURES, 5.0);
+    // Adaptive feature spacing: small masks (e.g. eyes/logos) need denser corner sampling.
+    let mask_px = cov.iter().filter(|&&v| v >= 0.5).count();
+    let min_dist = if mask_px < 2500 { 2.5 } else { 5.0 };
+    let feats = features_in_mask(base, &cov, MAX_FEATURES, min_dist);
     if feats.len() < 4 {
         return None;
     }
@@ -505,9 +548,33 @@ pub fn track_planar_step(
         })
         .collect();
     let (src, dst): (Vec<Vec2>, Vec<Vec2>) = pairs.into_iter().unzip();
-    let (coarse, inliers) = fit_homography_robust(method, &src, &dst)?;
-    let homography = match method {
-        TrackMethod::Affine | TrackMethod::Perspective => refine_ic_lk(a, b, &cov, coarse, method),
+    let (wf, hf) = (w as f64, h as f64);
+
+    // Graceful model fallback if high-DOF Perspective/Affine is ill-conditioned on a small search region.
+    let (coarse, inliers, eff_method) = match fit_homography_robust(method, &src, &dst) {
+        Some((hm, inl)) if homography_is_sane(&hm, wf, hf) => (hm, inl, method),
+        _ if method == TrackMethod::Perspective => match fit_homography_robust(TrackMethod::Affine, &src, &dst) {
+            Some((hm, inl)) if homography_is_sane(&hm, wf, hf) => (hm, inl, TrackMethod::Affine),
+            _ => {
+                let (hm, inl) = fit_homography_robust(TrackMethod::PositionScaleRotation, &src, &dst)?;
+                (hm, inl, TrackMethod::PositionScaleRotation)
+            }
+        },
+        _ if method == TrackMethod::Affine => {
+            let (hm, inl) = fit_homography_robust(TrackMethod::PositionScaleRotation, &src, &dst)?;
+            (hm, inl, TrackMethod::PositionScaleRotation)
+        }
+        other => {
+            let (hm, inl) = other?;
+            (hm, inl, method)
+        }
+    };
+
+    let homography = match eff_method {
+        TrackMethod::Affine | TrackMethod::Perspective => {
+            let refined = refine_ic_lk(a, b, &cov, coarse, eff_method);
+            if homography_is_sane(&refined, wf, hf) { refined } else { coarse }
+        }
         _ => coarse,
     };
     Some(PlanarStep { homography, features: feats.len(), tracked: src.len(), inliers })

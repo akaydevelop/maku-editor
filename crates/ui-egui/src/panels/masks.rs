@@ -944,18 +944,19 @@ pub fn path_value(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, effec
     let base = format!("effectControls.{}.mask{k}", e.effect);
     let target = filmcraft_engine::masks::MaskSel { clip, effect, mask: k };
     let running = app.session.mask_jobs.iter().find(|j| j.target == target).map(|j| j.job);
+    ui.spacing_mut().item_spacing.x = 2.0;
     for (icon, dir, frames, id, tip) in [
         (Icon::TrackMaskBack, "backward", None, "back", tl!("Track selected mask backward")),
         (Icon::TrackMaskBackFrame, "backward", Some(1), "backFrame", tl!("Track selected mask backward 1 frame")),
         (Icon::TrackMaskFwdFrame, "forward", Some(1), "fwdFrame", tl!("Track selected mask forward 1 frame")),
         (Icon::TrackMaskFwd, "forward", None, "fwd", tl!("Track selected mask forward")),
     ] {
-        let (r, resp) = ui.allocate_exact_size(vec2(20.0, 18.0), Sense::click());
+        let (r, resp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
         let resp = resp.on_hover_text(if running.is_some() { tl!("Stop tracking") } else { tip });
         if resp.hovered() {
             ui.painter().rect_filled(r, 3.0, t.hover);
         }
-        icons::paint(ui.painter(), r.shrink(3.0), icon, if running.is_some() { t.accent } else { t.icon });
+        icons::paint(ui.painter(), r.shrink(2.0), icon, if running.is_some() { t.accent } else { t.icon });
         app.auto.add(&format!("{base}.track.{id}"), r, tip);
         if resp.clicked() {
             match running {
@@ -971,8 +972,8 @@ pub fn path_value(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, effec
             }
         }
     }
-    let (r, resp) = ui.allocate_exact_size(vec2(20.0, 18.0), Sense::click());
-    icons::paint(ui.painter(), r.shrink(3.0), Icon::Wrench, if resp.hovered() { t.tab_text_active } else { t.icon });
+    let (r, resp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
+    icons::paint(ui.painter(), r.shrink(2.0), Icon::Wrench, if resp.hovered() { t.tab_text_active } else { t.icon });
     app.auto.add(&format!("{base}.trackMethod"), r, "Tracking method");
     let resp = resp.on_hover_text(tlf!("Tracking method: {method}", method = crate::i18n::t(m.track_method.label())));
     egui::Popup::menu(&resp).show(|ui| {
@@ -987,7 +988,7 @@ pub fn path_value(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, effec
     {
         let d = j.progress.done.load(std::sync::atomic::Ordering::Relaxed);
         let n = j.progress.total.load(std::sync::atomic::Ordering::Relaxed);
-        ui.label(egui::RichText::new(format!("{d}/{n}")).size(10.5).color(t.text_dim));
+        ui.label(egui::RichText::new(format!("{d}/{n}")).size(10.0).color(t.accent));
         ui.ctx().request_repaint();
     }
 }

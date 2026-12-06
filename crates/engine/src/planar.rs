@@ -214,50 +214,78 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
             None => err = Some("can't decode the clip".into()),
             Some((mut prev, mut k_prev)) => {
                 lock(&out).push(PlanarKey { time: mt0, quad, masks: masks.iter().map(|m| m.0.clone()).collect() });
-                for step in 1..=steps {
+                // Mod: decode backward tracks in ascending 24-frame chunks so long-GOP H.264/MKV
+                // decoders run sequentially forward, then track each chunk in reverse order.
+                const BACK_CHUNK: usize = 24;
+                let mut step = 1usize;
+                'track_loop: while step <= steps {
                     if prog.cancel.load(Ordering::Relaxed) {
                         err = Some("stopped".into());
                         break;
                     }
-                    let t = if backward { mt0 - Tick(fd.0 * step as i64) } else { mt0 + Tick(fd.0 * step as i64) };
-                    let Some((next, k)) = gray(t) else {
-                        err = Some(format!("can't decode frame {step}"));
-                        break;
-                    };
-                    let flat_masks: Vec<filmcraft_render::mask::FlatMask> = masks
-                        .iter()
-                        .map(|(mp, mode, inverted)| filmcraft_render::mask::FlatMask {
-                            pts: mp.flatten(0.5).into_iter().map(|q| [(q.x * k_prev) as f32, (q.y * k_prev) as f32]).collect(),
-                            feather: 0.0,
-                            expansion: 0.0,
-                            opacity: 1.0,
-                            inverted: *inverted,
-                            mode: *mode,
-                        })
-                        .collect();
-                    let fallback: [Vec2; 4] = [quad[0] * k_prev, quad[1] * k_prev, quad[2] * k_prev, quad[3] * k_prev];
-                    let fb_slice = if flat_masks.is_empty() { Some(&fallback[..]) } else { None };
-                    let Some(st) = filmcraft_render::planar::track_planar_step(&prev, &next, &flat_masks, fb_slice, method) else {
-                        err = Some(format!("lost planar track after {} frame(s): not enough texture in search region", step - 1));
-                        break;
-                    };
-                    let h_clip = Homography::from_affine(&Affine::scale(1.0 / k, 1.0 / k))
-                        .then_apply(&st.homography)
-                        .then_apply(&Homography::from_affine(&Affine::scale(k_prev, k_prev)));
-                    for corner in &mut quad {
-                        if let Some(q) = h_clip.apply(*corner) {
-                            *corner = q;
+                    let batch: Vec<(usize, Tick, Option<(filmcraft_render::track::Prepared, f64)>)> = if backward {
+                        let end_step = (step + BACK_CHUNK - 1).min(steps);
+                        let mut decoded = Vec::with_capacity(end_step - step + 1);
+                        for s_idx in (step..=end_step).rev() {
+                            if prog.cancel.load(Ordering::Relaxed) {
+                                err = Some("stopped".into());
+                                break 'track_loop;
+                            }
+                            let t = mt0 - Tick(fd.0 * s_idx as i64);
+                            decoded.push((s_idx, t, gray(t)));
                         }
+                        decoded.reverse();
+                        decoded
+                    } else {
+                        let t = mt0 + Tick(fd.0 * step as i64);
+                        vec![(step, t, gray(t))]
+                    };
+
+                    for (s_idx, t, frame_opt) in batch {
+                        if prog.cancel.load(Ordering::Relaxed) {
+                            err = Some("stopped".into());
+                            break 'track_loop;
+                        }
+                        let Some((next, k)) = frame_opt else {
+                            err = Some(format!("can't decode frame {s_idx}"));
+                            break 'track_loop;
+                        };
+                        let flat_masks: Vec<filmcraft_render::mask::FlatMask> = masks
+                            .iter()
+                            .map(|(mp, mode, inverted)| filmcraft_render::mask::FlatMask {
+                                pts: mp.flatten(0.5).into_iter().map(|q| [(q.x * k_prev) as f32, (q.y * k_prev) as f32]).collect(),
+                                feather: 0.0,
+                                expansion: 0.0,
+                                opacity: 1.0,
+                                inverted: *inverted,
+                                mode: *mode,
+                            })
+                            .collect();
+                        let fallback: [Vec2; 4] = [quad[0] * k_prev, quad[1] * k_prev, quad[2] * k_prev, quad[3] * k_prev];
+                        let fb_slice = if flat_masks.is_empty() { Some(&fallback[..]) } else { None };
+                        let Some(st) = filmcraft_render::planar::track_planar_step(&prev, &next, &flat_masks, fb_slice, method) else {
+                            err = Some(format!("lost planar track after {} frame(s): not enough texture in search region", s_idx - 1));
+                            break 'track_loop;
+                        };
+                        let h_clip = Homography::from_affine(&Affine::scale(1.0 / k, 1.0 / k))
+                            .then_apply(&st.homography)
+                            .then_apply(&Homography::from_affine(&Affine::scale(k_prev, k_prev)));
+                        for corner in &mut quad {
+                            if let Some(q) = h_clip.apply(*corner) {
+                                *corner = q;
+                            }
+                        }
+                        for (mp, _, _) in &mut masks {
+                            *mp = mp.transformed_homography(&h_clip);
+                        }
+                        lock(&out).push(PlanarKey { time: t, quad, masks: masks.iter().map(|m| m.0.clone()).collect() });
+                        done += 1;
+                        prog.done.store(done, Ordering::Relaxed);
+                        *lock(&prog.status) = format!("Frame {s_idx} of {steps} · {} inliers", st.inliers);
+                        prev = next;
+                        k_prev = k;
+                        step = s_idx + 1;
                     }
-                    for (mp, _, _) in &mut masks {
-                        *mp = mp.transformed_homography(&h_clip);
-                    }
-                    lock(&out).push(PlanarKey { time: t, quad, masks: masks.iter().map(|m| m.0.clone()).collect() });
-                    done += 1;
-                    prog.done.store(done, Ordering::Relaxed);
-                    *lock(&prog.status) = format!("Frame {step} of {steps} · {} inliers", st.inliers);
-                    prev = next;
-                    k_prev = k;
                 }
             }
         }

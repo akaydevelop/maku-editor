@@ -532,6 +532,24 @@ impl CenteredDialog for egui::Window<'_> {
     }
 }
 
+/// Mod: frosted-glass dimmed vignette backdrop painted strictly behind modal popup dialogs
+/// (never behind right-click context menus or hamburger menus).
+pub fn paint_modal_backdrop(painter: &egui::Painter, screen: Rect, alpha_mul: f32) {
+    let k = alpha_mul.clamp(0.0, 1.0);
+    // Deep frosted-charcoal dim that softens and recedes background workspace panels.
+    let base_a = (158.0 * k) as u8;
+    painter.rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(10, 11, 16, base_a));
+    // Subtle outer vignette bands so the center popup pops visually.
+    let edge_a = (46.0 * k) as u8;
+    let edge_col = Color32::from_rgba_unmultiplied(4, 5, 8, edge_a);
+    let band_x = (screen.width() * 0.14).clamp(24.0, 220.0);
+    let band_y = (screen.height() * 0.14).clamp(24.0, 160.0);
+    painter.rect_filled(Rect::from_min_max(screen.min, pos2(screen.max.x, screen.min.y + band_y)), 0.0, edge_col);
+    painter.rect_filled(Rect::from_min_max(pos2(screen.min.x, screen.max.y - band_y), screen.max), 0.0, edge_col);
+    painter.rect_filled(Rect::from_min_max(screen.min, pos2(screen.min.x + band_x, screen.max.y)), 0.0, edge_col);
+    painter.rect_filled(Rect::from_min_max(pos2(screen.max.x - band_x, screen.min.y), screen.max), 0.0, edge_col);
+}
+
 /// Level meter bar (dBFS), vertical.
 pub fn meter_bar(painter: &egui::Painter, rect: Rect, db: f32, peak_db: f32, t: &Tokens) {
     // Premiere: green gradient (#579f51 → #70dc5d), yellow above −12 dB, red above −3 dB.

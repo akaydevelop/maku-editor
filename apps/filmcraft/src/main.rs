@@ -861,22 +861,32 @@ fn clipboard_media() -> Option<filmcraft_ui_egui::ClipboardMedia> {
 /// Open a file in its default application, or reveal it in the file manager (Edit Original,
 /// Reveal Log Files).
 fn open_path(path: &str, reveal: bool) -> Result<(), String> {
-    let mut cmd = if cfg!(target_os = "macos") {
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
         let mut c = std::process::Command::new("open");
         if reveal {
             c.arg("-R");
         }
         c.arg(path);
         c
-    } else if cfg!(target_os = "windows") {
-        let mut c = std::process::Command::new("explorer");
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        // Explorer rejects forward slashes, `\\?\` verbatim prefixes, and `"/select,path with spaces"`
+        // (Rust's `.arg()` quotes the whole token when it contains spaces, breaking `/select,`).
+        let win_path = path.strip_prefix(r"\\?\").unwrap_or(path).replace('/', "\\");
+        let mut c = std::process::Command::new("explorer.exe");
         if reveal {
-            c.arg(format!("/select,{path}"));
+            let safe = win_path.replace('"', "");
+            c.raw_arg(format!("/select,\"{safe}\""));
         } else {
-            c.arg(path);
+            c.arg(&win_path);
         }
         c
-    } else {
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mut cmd = {
         // Linux file managers have no select-file flag: open the parent folder instead.
         let mut c = std::process::Command::new("xdg-open");
         let p = std::path::Path::new(path);

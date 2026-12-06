@@ -100,7 +100,7 @@ pub(crate) fn effect_controls_rows(
         let stop_r = Rect::from_min_size(pos2(r2.max.x - 66.0, y2), vec2(58.0, h2));
         let stop_lbl = tl!("Stop");
         if draw_pill(ui, egui::Id::unique(("roto-stop", clip.0, idx)), stop_r, stop_lbl, stop_lbl, Some(t.accent), &t).clicked() {
-            actions.push(("jobs.cancel".into(), json!({"id": job_id})));
+            actions.push(("jobs.cancel".into(), json!({"job": job_id})));
         }
         ui.ctx().request_repaint();
     } else {

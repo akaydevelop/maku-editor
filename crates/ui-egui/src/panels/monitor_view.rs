@@ -439,11 +439,8 @@ pub fn zoom_pan_input(app: &mut FilmcraftApp, ui: &mut egui::Ui, w: Which, area:
             return;
         }
     }
-    if view(app, w).zoom.is_none() {
-        return;
-    }
     let mut d = Vec2::ZERO;
-    // a middle-button drag that began over the picture pans it, whatever the tool
+    // a middle-button drag that began over the viewport pans it, whatever the tool (even from Fit)
     let held = egui::Id::unique((prefix(w), "middle-pan"));
     let (pressed, down, moved) = ui.input(|i| (i.pointer.button_pressed(egui::PointerButton::Middle), i.pointer.middle_down(), i.pointer.delta()));
     let panning = down && (ui.data(|m| m.get_temp::<bool>(held)).unwrap_or(false) || (pressed && ui.rect_contains_pointer(area)));
@@ -459,9 +456,13 @@ pub fn zoom_pan_input(app: &mut FilmcraftApp, ui: &mut egui::Ui, w: Which, area:
         }
         d += resp.drag_delta();
     }
-    if d != Vec2::ZERO {
-        let max = ((pic.size() - area.size()) / 2.0).max(Vec2::ZERO);
+    if d != Vec2::ZERO && pic.width() > 0.0 && fw > 0.0 {
+        let cur = pic.width() * ppp / fw;
+        let max = ((pic.size() - area.size()) / 2.0).max(Vec2::ZERO) + area.size() * 0.45;
         let v = view_mut(app, w);
+        if v.zoom.is_none() {
+            v.zoom = Some(cur.clamp(ZOOMS[0].1, ZOOMS[ZOOMS.len() - 1].1));
+        }
         v.pan = [(v.pan[0] + d.x).clamp(-max.x, max.x), (v.pan[1] + d.y).clamp(-max.y, max.y)];
     }
 }

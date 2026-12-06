@@ -927,11 +927,21 @@ pub(crate) fn param_row(
         }
     }
     let value = param.value_at(mt);
+    // Reserve space for the ◀ ◆ ▶ keyframe navigator when animated so value controls never overlap it.
+    let value_right = if pd.animatable && param.is_animated() {
+        (r.max.x - 66.0).max(vx + 24.0)
+    } else if mask.is_none() {
+        (r.max.x - 26.0).max(vx + 24.0)
+    } else {
+        (r.max.x - 8.0).max(vx + 24.0)
+    };
+    let vui_rect = Rect::from_min_max(pos2(vx, r.min.y + 1.0), pos2(value_right, r.max.y - 1.0));
     let mut vui = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(Rect::from_min_max(pos2(vx, r.min.y + 1.0), pos2(r.max.x - 26.0, r.max.y - 1.0)))
+            .max_rect(vui_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
+    vui.set_clip_rect(vui_rect.intersect(ui.clip_rect()));
     let id = egui::Id::unique(("pv", clip.0, idx, pkey));
     let set = param_value_widget(app, &mut vui, e, pd, &value, clip, idx, mask, pkey, id, t, actions);
     if let Some(v) = set {
