@@ -257,7 +257,7 @@ fn clipboard_events_as_keys(events: &mut Vec<egui::Event>, modifiers: egui::Modi
 /// toggle playback, so the OS key repeats of a held Space would flip Play/Stop many times a
 /// second; they run once per press. Stepping, nudging and the rest keep repeating.
 fn repeats_when_held(id: &str) -> bool {
-    !(id.starts_with("playback.") || id.starts_with("source.playback."))
+    !(id.starts_with("playback.") || id.starts_with("source.playback.") || id == "window.fxPalette")
 }
 
 /// Like `InputState::consume_key`, but the held modifiers must be exactly the chord's
@@ -483,6 +483,9 @@ mod exact_modifier_tests {
         assert_eq!(fired(PanelKind::Timeline, Key::Delete, Modifiers::NONE), ["edit.clear"]);
         assert_eq!(fired(PanelKind::Timeline, Key::L, Modifiers::SHIFT), ["playback.slowForward"], "Shift+L shuttles slowly");
         assert_eq!(fired(PanelKind::Timeline, Key::Space, Modifiers::SHIFT), ["playback.inToOutPreroll"]);
+        let ctrl_space = if cfg!(target_os = "macos") { Modifiers::CTRL } else { cmd() };
+        assert_eq!(fired(PanelKind::Timeline, Key::Space, ctrl_space), ["window.fxPalette"]);
+        assert_eq!(fired(PanelKind::Timeline, Key::Space, ctrl_space | Modifiers::SHIFT), ["playback.toOut"]);
     }
 
     /// Shifted punctuation keeps working: Shift+; arrives as `:`, and Cmd+Shift+= (the `+` key on

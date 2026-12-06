@@ -480,8 +480,13 @@ pub struct PresetFile {
     /// `active.json` only: the active set differs from the preset it started from.
     #[serde(default)]
     pub modified: bool,
+    /// Mod: one-time default-shortcut migrations already applied to this saved set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub migrations: Vec<String>,
     pub bindings: Vec<Binding>,
 }
+
+const MIGRATION_FX_PALETTE: &str = "fxPalette-ctrl-space";
 
 #[derive(Clone, Debug)]
 struct Snapshot {
@@ -506,6 +511,8 @@ pub struct Shortcuts {
     dir: Option<PathBuf>,
     /// The editor dialog's starting point (Cancel restores it).
     session_start: Option<Snapshot>,
+    /// Mod: one-time default-shortcut migrations already applied.
+    migrations: Vec<String>,
 }
 
 impl Default for Shortcuts {
@@ -526,6 +533,7 @@ impl Shortcuts {
             external: Vec::new(),
             dir: None,
             session_start: None,
+            migrations: Vec::new(),
         };
         s.bindings = s.builtin(DEFAULT_PRESET).unwrap_or_default();
         s
@@ -562,6 +570,62 @@ impl Shortcuts {
         {
             self.bindings = b;
             self.revision += 1;
+        }
+        self.apply_fx_palette_migration();
+    }
+
+    /// Mod: one-time migration for users whose saved `active.json` pre-dates the native FX Palette
+    /// (`window.fxPalette` = `Ctrl+Space`, with `playback.toOut` moved from `Ctrl+Space` to
+    /// `Ctrl+Shift+Space`). Never overrides explicit user rebindings once applied.
+    fn apply_fx_palette_migration(&mut self) {
+        if !self.external.iter().any(|c| c.id == "window.fxPalette") {
+            return;
+        }
+        if self.migrations.iter().any(|m| m == MIGRATION_FX_PALETTE) {
+            return;
+        }
+        let mut changed = false;
+        if self.modified && !self.bindings.iter().any(|b| b.command == "window.fxPalette") {
+            let p = Platform::current();
+            let ctrl_space = Chord::parse("Ctrl+Space").ok().map(|c| c.effective(p));
+            let ctrl_shift_space = Chord::parse("Ctrl+Shift+Space").ok().map(|c| c.effective(p));
+            // If `playback.toOut` is still holding the legacy default `Ctrl+Space`, move it to `Ctrl+Shift+Space`.
+            let moved_to_out = if let Some(ref cs) = ctrl_space {
+                let mut had_legacy = false;
+                let shift_free = ctrl_shift_space.as_ref().is_some_and(|css| {
+                    !self.bindings.iter().any(|b| b.context() == APPLICATION && b.chord().map(|c| c.effective(p)).as_ref() == Some(css))
+                });
+                for b in &mut self.bindings {
+                    if b.command == "playback.toOut" && b.context() == APPLICATION && b.chord().map(|c| c.effective(p)).as_ref() == Some(cs) {
+                        had_legacy = true;
+                        if shift_free {
+                            b.keys = "Ctrl+Shift+Space".into();
+                        }
+                    }
+                }
+                if had_legacy && !shift_free {
+                    self.bindings.retain(|b| !(b.command == "playback.toOut" && b.context() == APPLICATION && b.chord().map(|c| c.effective(p)).as_ref() == Some(cs)));
+                }
+                had_legacy
+            } else {
+                false
+            };
+            let free = ctrl_space.as_ref().is_some_and(|cs| {
+                !self.bindings.iter().any(|b| b.context() == APPLICATION && b.chord().map(|c| c.effective(p)).as_ref() == Some(cs))
+            });
+            if free {
+                self.bindings.push(Binding::new("window.fxPalette", "Ctrl+Space", None));
+                changed = true;
+            } else if moved_to_out {
+                changed = true;
+            }
+        }
+        self.migrations.push(MIGRATION_FX_PALETTE.into());
+        if changed {
+            self.revision += 1;
+        }
+        if self.dir.is_some() && (changed || self.modified) {
+            self.persist();
         }
     }
 
@@ -690,6 +754,7 @@ impl Shortcuts {
         match serde_json::from_slice::<PresetFile>(&bytes) {
             Ok(f) => {
                 self.preset = f.name.clone();
+                self.migrations = f.migrations;
                 if !f.modified
                     && let Some(b) = self.builtin(&f.name)
                 {
@@ -700,13 +765,22 @@ impl Shortcuts {
                     self.modified = f.modified;
                 }
                 self.revision += 1;
+                self.apply_fx_palette_migration();
             }
             Err(e) => log::warn!("{}: {e}", path.display()),
         }
     }
 
     fn file(&self, name: &str, modified: bool) -> PresetFile {
-        PresetFile { format: FILE_FORMAT.into(), version: 1, name: name.into(), platform: None, modified, bindings: self.bindings.clone() }
+        PresetFile {
+            format: FILE_FORMAT.into(),
+            version: 1,
+            name: name.into(),
+            platform: None,
+            modified,
+            migrations: self.migrations.clone(),
+            bindings: self.bindings.clone(),
+        }
     }
 
     fn persist(&self) {
@@ -917,7 +991,7 @@ impl Shortcuts {
         let name = import_name(&f.name, path);
         let bindings: Vec<Binding> = convert(f.bindings, f.platform).into_iter().filter(|b| self.known(&b.command)).collect();
         if let Some(p) = self.preset_path(&name) {
-            let file = PresetFile { format: FILE_FORMAT.into(), version: 1, name: name.clone(), platform: None, modified: false, bindings: bindings.clone() };
+            let file = PresetFile { format: FILE_FORMAT.into(), version: 1, name: name.clone(), platform: None, modified: false, migrations: Vec::new(), bindings: bindings.clone() };
             write_file(&p, &file)?;
         }
         if activate {
@@ -1296,5 +1370,45 @@ mod naming_tests {
             assert_eq!(bindings.len(), 1);
             assert_eq!(bindings[0].panel.as_deref(), Some("Color Grading"));
         }
+    }
+
+    #[test]
+    fn legacy_modified_active_json_migrates_ctrl_space_to_fx_palette_once() {
+        let dir = std::env::temp_dir().join(format!("maku-shortcuts-mig-{}", std::process::id()));
+        let kb = dir.join("Keyboard Shortcuts");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&kb).unwrap();
+        let legacy = serde_json::json!({
+            "format": "filmcraft-keyboard-shortcuts",
+            "version": 1,
+            "name": "FilmCraft Default",
+            "modified": true,
+            "bindings": [
+                {"command": "playback.toOut", "keys": "Ctrl+Space"},
+                {"command": "sequence.addEdit", "keys": "E"}
+            ]
+        });
+        std::fs::write(kb.join("active.json"), serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+
+        let ext = vec![
+            CommandInfo::new("playback.toOut", "Play to Out", &[], Some("Ctrl+Shift+Space")),
+            CommandInfo::new("window.fxPalette", "FX Palette…", &[], Some("Ctrl+Space")),
+        ];
+        let mut sc = super::Shortcuts::new();
+        sc.set_dir(&dir);
+        sc.register_external(ext.clone());
+
+        assert!(sc.bindings.iter().any(|b| b.command == "window.fxPalette" && b.keys == "Ctrl+Space"));
+        assert!(sc.bindings.iter().any(|b| b.command == "playback.toOut" && b.keys == "Ctrl+Shift+Space"));
+        assert!(sc.bindings.iter().any(|b| b.command == "sequence.addEdit" && b.keys == "E"));
+
+        // Explicit user clear must persist across reloads and NOT be overwritten by migration.
+        sc.clear("window.fxPalette", None, None).unwrap();
+        let mut sc2 = super::Shortcuts::new();
+        sc2.set_dir(&dir);
+        sc2.register_external(ext);
+        assert!(!sc2.bindings.iter().any(|b| b.command == "window.fxPalette"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -700,7 +700,19 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
 
     // Also allow Ctrl+Space again to toggle closed cleanly.
     let toggle_close = ctx.input_mut(|i| {
-        i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.shift && i.consume_key(Modifiers::CTRL, Key::Space)
+        let mut hit = false;
+        if let Some((pat, key)) = crate::menus::parse_shortcut("Ctrl+Space") {
+            i.events.retain(|e| match e {
+                egui::Event::Key { key: k, modifiers: m, pressed: true, repeat, .. }
+                    if *k == key && crate::menus::chord_held(*m, *k, pat) =>
+                {
+                    hit |= !repeat;
+                    false
+                }
+                _ => true,
+            });
+        }
+        hit
     });
     if toggle_close && !state.just_opened {
         app.ui.fx_palette = Some(state);
