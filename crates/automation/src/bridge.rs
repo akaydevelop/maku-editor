@@ -68,9 +68,7 @@ impl BridgeClient {
     /// Mod: like [`Self::new`] with the credential given instead of read from the environment (the
     /// one `--bridge auto` finds in the app's agent-control file).
     pub fn with_token(addr: impl Into<String>, token: String) -> Result<Self, AutomationError> {
-        let mut client = Self::new(addr)?;
-        client.token = Some(token);
-        Ok(client)
+        Self::with_auth(addr.into(), Auth::PerRequest(Some(token)))
     }
 
     /// Run engine command `id` in the app. A blocking export (`file.exportMedia` with

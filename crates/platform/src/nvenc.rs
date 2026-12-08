@@ -123,6 +123,7 @@ impl Default for Config {
             level: None,
             sar: None,
             bframes: false,
+            crf: None,
         }
     }
 }
@@ -295,6 +296,7 @@ pub fn av1_available() -> bool {
             level: None,
             sar: None,
             bframes: false,
+            crf: None,
             cqp: false,
             qp: 23,
             multipass: false,
@@ -351,6 +353,7 @@ pub fn av1_hdr_available() -> bool {
             level: None,
             sar: None,
             bframes: false,
+            crf: None,
             cqp: false,
             qp: 23,
             multipass: false,
