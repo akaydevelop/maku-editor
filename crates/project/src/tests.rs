@@ -458,6 +458,8 @@ fn reassigned_sequence_ids_are_all_new_and_its_references_follow_them() {
         speaker: None,
         cue_id: None,
         settings: String::new(),
+        style_override: None,
+        word_times: Vec::new(),
     });
     let seq_marker = marker(p.alloc_id());
     let q = p.sequence_mut(seq).unwrap();
