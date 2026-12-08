@@ -15,28 +15,35 @@ impl FilmcraftApp {
     /// Drain queued control requests without blocking: UI requests wait for a layout pass with a 3 s deadline (except screenshots), non-UI requests run now,
     /// and hidden windows are raised and repainted.
     pub(super) fn drain_control(&mut self, ctx: &egui::Context) {
-        if self.control_rx.is_none() && self.agents.rx.is_none() {
+        // The `--control` channel, Maku's built-in agent-control listener, and the Launcher agent
+        // link feed the same method table.
+        let rx = self.control_rx.take();
+        let agent_rx = self.agent_control.rx.take();
+        let mut incoming: Vec<ControlRequest> = rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        if let Some(arx) = agent_rx.as_ref() {
+            incoming.extend(arx.try_iter());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        incoming.extend(self.agents.sync(&self.session.prefs.integrations, ctx));
+        if incoming.is_empty() && self.deferred.is_empty() && self.ui_requests.is_empty() {
+            self.control_rx = rx;
+            self.agent_control.rx = agent_rx;
             return;
         }
-        let rx = self.control_rx.take();
-        let agent_rx = self.agents.rx.take();
         let now = self.now();
         let mut reqs: Vec<(ControlRequest, f64)> = std::mem::take(&mut self.deferred);
-        // Mod: drain both the startup/extension control channel and the agent-control listener.
-        for channel in rx.iter().chain(agent_rx.iter()) {
-            while let Ok(req) = channel.try_recv() {
-                // UI requests need rendered frames: raise the window if `ui` hasn't run recently
-                // (occluded macOS windows stop running `ui`).
-                if req.method.starts_with("ui.") && now - self.last_ui_time > 0.25 {
-                    self.raise_for_control(ctx);
-                    // A hidden native window still needs a real UI pass for widget state/geometry.
-                    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
-                }
-                reqs.push((req, now + 3.0));
+        for req in incoming {
+            // UI requests need rendered frames: raise the window if `ui` hasn't run recently
+            // (occluded macOS windows stop running `ui`).
+            if req.method.starts_with("ui.") && now - self.last_ui_time > 0.25 {
+                self.raise_for_control(ctx);
+                // A hidden native window still needs a real UI pass for widget state/geometry.
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
             }
+            reqs.push((req, now + 3.0));
         }
         self.control_rx = rx;
-        self.agents.rx = agent_rx;
+        self.agent_control.rx = agent_rx;
         for (req, deadline) in reqs {
             if req.method.starts_with("ui.") && req.method != "ui.screenshot" {
                 self.ui_requests.push((req, deadline));

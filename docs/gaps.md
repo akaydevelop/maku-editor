@@ -1,6 +1,6 @@
 # Where FilmCraft falls short of Premiere Pro
 
-> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-11-15 · **Change:** minor (Premiere import: web-link marker URLs available; bins and markers available; remaining gaps restated; G10: uncompressed / PackBits YCbCr TIFF stills apply their Orientation tag; G14 catalog counts refreshed; G13 GIF binary transparency retained) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
+> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-05 · **Change:** minor (G4: start-up fallbacks and pull-request CI brought up to date) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
 > **Naming update (2026-11-08):** First-party feature labels now follow the selected ArtCraft naming scheme in [PR #1880](https://github.com/storytold/filmcraft/pull/1880). Capabilities, estimates and parity scores were not re-measured.
 
@@ -17,9 +17,9 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | # | Gap | Kind | Blocks beta | Estimate |
 |---|---|---|---|---|
 | G1 | Nothing compares our output with Premiere's | measurement | no, but every ready number depends on it | 40–70 h |
-| G2 | Premiere `.prproj` import has fidelity gaps | file format | **yes** | remaining work not re-estimated |
+| G2 | Premiere's `.prproj` cannot be opened | file format | **yes** | 60–120 h |
 | G3 | 10-bit and 4:2:2 camera media needs hardware | codec | yes | 30–50 h |
-| G4 | Crashes at start-up, and no test CI on pull requests | stability | yes | 40–80 h |
+| G4 | Crashes at start-up, and no macOS test CI on pull requests | stability | yes | 40–80 h |
 | G5 | Hardware acceleration is partial | hardware | partly | 120–200 h |
 | G6 | No real-world media corpus or workflow acceptance tests | measurement | yes | 40–70 h |
 | G7 | No measured parity tool in CI | measurement | no | 10–20 h |
@@ -52,21 +52,18 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   from one command; Premiere output stays local in `plan/premiere/` (gitignored). Owner runs
   Premiere (installed). **40–70 h.** Doc: [target-app-parity.md](target-app-parity.md).
 
-<a id="g2-premieres-prproj-cannot-be-opened"></a>
-## G2. Premiere `.prproj` import has fidelity gaps
+## G2. Premiere's `.prproj` cannot be opened
 
-- **Have:** bounded native gzip/plain XML import with linked or copied media, nested sequences,
-  exact ticks, per-sequence frame rates and immutable source snapshots. Unreadable media stays
-  offline with diagnostics. Bins and their media, sequence and master-clip markers (with web-link
-  URLs) import.
-  Parser and engine regressions use hand-written fixtures; a 66-project truth corpus and real
-  Premiere projects (not committed) were also imported without changing their source hashes.
-- **Missing:** smart/search bins, full effect/font/transition fidelity,
-  reverse/time-remapped clips, settings-only projects and `.prproj` export. These imports do not
-  establish rendering parity with Premiere or the beta gate's broad reliability requirement.
-- **Next:** extend the sanitized corpus and supported object graph; keep unsupported details in
-  the original snapshot and report losses. Remaining effort has not been re-estimated.
-  Docs: [Premiere import](premiere-import.md), [file-format-parity.md](file-format-parity.md).
+- **Missing:** import of Premiere project files. `grep -ri prproj crates apps` finds nothing.
+  Today an editor must export FCP7 XML, AAF or OTIO from Premiere first, losing bins, effects and
+  most metadata; there is no "Selection as Premiere Project" export either.
+- **Impact:** the beta bar requires opening the target's main format; every switching editor's
+  existing work is behind this.
+- **Approach:** `.prproj` is gzip-compressed XML. Clean-room from projects we author ourselves in
+  Premiere (the owner has `plan/premiere/fixtures/filmcraft_ref.prproj`): sequences, tracks, clips,
+  in/out, speed, transitions, markers, bins, labels, then the common effect parameters (Motion,
+  Opacity, Color Grading basic, Volume). Report what was not imported. Export later. **60–120 h.**
+  Doc: [file-format-parity.md](file-format-parity.md).
 
 ## G3. 10-bit and 4:2:2 camera media needs hardware
 
@@ -82,7 +79,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 - **Estimate:** H.264 High 10 + High 4:2:2 (chroma geometry, deblocking, transforms) 15–25 h;
   HEVC Main 4:2:2 10 (RExt subset) 15–25 h. Doc: [codec-parity.md](codec-parity.md).
 
-## G4. Crashes at start-up, and no test CI on pull requests
+## G4. Crashes at start-up, and no macOS test CI on pull requests
 
 - **Have:** a graphics start-up fallback (#820): after two starts in a row that died within 15 s
   of launch without painting (a driver crash in wgpu instance / device creation; hangs, later
@@ -90,34 +87,46 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   (Windows) or the integrated GPU (Linux, #2553), then a software adapter (WARP, lavapipe,
   llvmpipe) with CPU compositing, and keeps the mode that works; a start-up error wgpu reports
   moves on in the same process, and a wgpu panic before the app exists saves the next mode and
-  starts FilmCraft again in it, once. A fallback mode shows a notice with Use Default Graphics;
-  `--graphics default|dx12|low-power|software` picks a mode by hand. An explicit `WGPU_BACKEND`
-  stays in charge. On Windows, a GPU that Vulkan lists through two
+  starts FilmCraft again in it, once. A saved fallback that no longer works goes back to the
+  default, and when every mode fails the message lists each one with its error (#4616, #2581). On
+  Windows, each mode is first tested in a child process with a time limit, so a driver that hangs
+  moves on instead of leaving FilmCraft with no window (#4617, #1061), and Intel Gen 9 to Gen 11
+  graphics draw through DirectX 12 by default (#2139, #512). A fallback mode shows a notice with
+  Use Default Graphics; `--graphics default|dx12|low-power|software` picks a mode by hand. An
+  explicit `WGPU_BACKEND` stays in charge. On Windows, a GPU that Vulkan lists through two
   installed versions of one driver (GPUs on different driver packages) draws with the newer one
-  instead of dying inside the stale one (`filmcraft_gpu::adapter`).
-- **Missing:** a launch that never fails, and CI that runs the gates.
-- **Evidence:** open issues: macOS 12 Monterey aborts on a missing VideoToolbox symbol (#468,
-  #661, #655), Intel UHD graphics (`igvk64.dll`, #512), Windows 11 does not run or fails after setup
-  (#380, #582, #413, #477), crash on new project + import (#439), "it just keeps crashing" (#687).
-  `.github/workflows/` holds release, packaging lint, FreeBSD and Windows ARM64 builds; **none runs
-  `cargo test` or `cargo xtask ci` on a pull request**, so 243 PRs merged since 10-05 were gated by
-  contributors' local runs (main needed "green again after the batch merges" on 10-10).
-- **Impact:** a user who cannot start the app gets zero value; regressions land unnoticed.
-- **Done when:** weak-linked or runtime-loaded OS symbols on old macOS, ~~a software / safe-mode
-  start when the GPU adapter fails~~ (done, #820), a PR workflow running `cargo xtask ci`
-  on macOS, Windows and Linux, and a crash-report triage pass. **40–80 h.**
+  instead of dying inside the stale one (`filmcraft_gpu::adapter`). On macOS, the one OS symbol
+  newer than macOS 11 that was linked directly (`kVTCompressionPropertyKey_ConstantBitRate`) is
+  looked up at run time (#673, #661). Pull-request CI: `cargo xtask ci` on Linux for every pull
+  request (`ci.yml`), clippy and the tests of the crates with Windows-only code on Windows for pull
+  requests that touch them (`ci-windows.yml`, #4649), and with the `full-ci` label the unsigned
+  Nightly built and checked on all three platforms (`nightly-build.yml`).
+- **Missing:** a launch that never fails; tests on macOS for pull requests, and on Windows beyond
+  the crates with Windows-only code.
+- **Evidence:** open reports: Windows 11 does not run or fails after setup (#380, #582), Intel HD
+  graphics (#2205), crash on new project + import (#439), "it just keeps crashing" (#687); the
+  Windows start-up reports date from before the fallbacks above, and several are waiting on their
+  reporters to retry. The macOS 12 VideoToolbox crash (#468) is fixed in 0.6.0, awaiting the
+  reporter. macOS code (VideoToolbox in `crates/platform`, AppKit and Metal through winit and wgpu)
+  is tested only on contributors' machines, and only the Linux gate runs every test.
+- **Impact:** a user who cannot start the app gets zero value; macOS-only regressions land
+  unnoticed.
+- **Done when:** ~~weak-linked or runtime-loaded OS symbols on old macOS~~ (done, #673), ~~a
+  software / safe-mode start when the GPU adapter fails~~ (done, #820), a PR workflow running the
+  tests on macOS, Windows and Linux (Linux done; Windows for the crates with Windows-only code,
+  #4649), and a crash-report triage pass. **40–80 h.**
 
 ## G5. Hardware acceleration is partial
 
 - **Have:** hardware decode on macOS (VideoToolbox H.264 / HEVC), Windows (Media Foundation /
   D3D11: H.264, HEVC, VP9, AV1) and Linux (VA-API and NVDEC: H.264, HEVC); hardware encode
   VideoToolbox H.264 / HEVC 8-bit, NVENC H.264 (Windows, Linux) and HEVC incl. Main 10 HDR
-  (Windows); GPU compositing, blend modes, 34 effect ids incl. Color Grading basic / creative / vignette,
+  (Windows), and AV1 Main 8-bit / Main 10 HDR (Windows only); GPU compositing, blend modes, 34 effect ids incl. Color Grading basic / creative / vignette,
   GPU export rendering (#421).
 - **Missing:** zero-copy decoded frames into wgpu (every frame is read back to the CPU and
   re-uploaded); VideoToolbox Main 10 / HDR HEVC encode and B-frames; ProRes hardware decode /
   encode on Apple silicon; Intel Quick Sync and AMD AMF encoders (and their 4:2:2 decode);
-  VA-API VP9 / AV1 and VA-API encode; HEVC encode on Linux; AV1 hardware encode; ~48 of Premiere's
+  VA-API VP9 / AV1 and VA-API encode; HEVC encode on Linux; ~48 of Premiere's
   ~82 accelerated effects (keys, masks, Color Grading curves / wheels / HSL, distortions, transitions);
   external video I/O (DeckLink / AJA, Mercury Transmit), control surfaces (EUCON / Mackie);
   a CPU fallback adapter renders everything on the CPU (#632).
@@ -127,7 +136,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 ## G6. No real-world media corpus or workflow acceptance tests
 
 - **Done:** first scripted MCP workflows (#835, `apps/filmcraft-cli/tests/it/workflows.rs`): the
-  `maku-editor-cli mcp` binary imports ffmpeg-made phone-like VFR H.264 + AAC MP4 and long-GOP
+  `filmcraft-cli mcp` binary imports ffmpeg-made phone-like VFR H.264 + AAC MP4 and long-GOP
   H.264 Matroska with two audio tracks (AAC, AC-3), edits (extract, audio gain, title; ripple
   trims, colour matte, cross dissolve), exports H.264 MP4, and saves a project that a new process
   exports as ProRes; ffprobe / ffmpeg check streams, frame count, duration, frame placement, A/V
@@ -176,7 +185,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 
 - **Have:** files given at launch (terminal, Open With, file associations) open whatever the case
   of `.fcproj` and are made absolute, and arguments that are not Unicode no longer stop the start;
-  `maku-editor-cli import` stores no Windows `\\?\` paths (#850).
+  `filmcraft-cli import` stores no Windows `\\?\` paths (#850).
 - **Missing:** routine runtime testing off macOS. Linux playback stutter (#617), Wayland title
   bar (#433), case-sensitive extensions (#593), "Report an issue" link (#642), Windows bins cannot
   be left (#587), Sequence Settings won't open on Windows (#586, #351), old hardware (#491).
@@ -241,14 +250,15 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 
 ## G13. Delivery formats
 
-- **Missing:** AV1 export (software or hardware), MPEG-2 / DVD / Blu-ray, DCP, JPEG 2000 MXF,
+- **Missing:** MPEG-2 / DVD / Blu-ray, DCP, JPEG 2000 MXF,
   AS-10 / AS-11, XDCAM HD MXF, P2, compressed (ZIP / PIZ / DWA) OpenEXR, interlaced encoding,
   smart render, HEVC software encoder (HEVC exists only where a hardware encoder does); MP3
   beyond CBR long blocks (block switching, VBR, Xing / LAME gapless tag, ID3 metadata).
 - **Have:** PNG, TIFF, BMP, JPEG, Targa and DPX (10-bit) image sequences (#779); OpenEXR
   sequences (half float, linear, uncompressed; #806); AAC Audio (audio-only `.m4a`, or ADTS
   `.aac`; #814); MP3 (`.mp3`, our own Layer III encoder, CBR 32-320 kbit/s, 16-48 kHz, mono /
-  joint stereo; #977); ProRes 4444 / 4444 XQ in the export UI (#342).
+  joint stereo; #977); ProRes 4444 / 4444 XQ in the export UI (#342); AV1 Main 8-bit and Main 10 HDR
+  hardware export through NVIDIA NVENC on Windows only.
   AS-10 / AS-11, XDCAM HD MXF, P2, PIZ / PXR24 / B44 / DWA OpenEXR compression, MP3 audio,
   interlaced encoding, smart render, HEVC software encoder (HEVC exists only where a hardware
   encoder does).
@@ -370,11 +380,9 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | 2026-10-10 | major | Created from ROADMAP.md's "Where we are lacking" (2026-10-05); re-ranked against Premiere 26.5.2 and the 188 open issues; added `.prproj`, 10-bit / 4:2:2 camera decode, launch crashes and missing PR CI, localization, delivery formats |
 | 2026-10-12 | minor | G10: MP1 (`A_MPEG/L1`) in Matroska imports (#1402) |
 | 2026-10-12 | minor | G10: OpenEXR PXR24 import |
-| 2026-10-17 | minor | G2: bounded native Premiere import with source provenance; document remaining fidelity/bin/export gaps. Readiness scores and effort totals not re-measured. |
 | 2026-10-21 | minor | G10: PSD stills import the flattened composite, 8/16-bit grayscale and RGB (#2116) |
 | 2026-10-24 | minor | G8: dragging the cut on a transition's timeline in Effect Controls moves the cut, and the transition moves with it (#577) |
 | 2026-10-26 | minor | G13: optional GIF binary transparency, threshold and frame-disposal regression coverage (#3396); estimates unchanged |
-| 2026-11-08 | minor | G2: bins and markers now import; remaining gaps are smart bins, marker URLs, effect fidelity, reverse/time-remapped clips and export. Readiness scores and effort totals not re-measured. |
-| 2026-11-15 | minor | G2: Premiere web-link marker URLs now import; removed from the missing list. Readiness scores and effort totals not re-measured. |
 | 2026-11-09 | minor | G10: uncompressed and PackBits YCbCr TIFF stills turn upright by their Orientation tag |
 | 2026-10-24 | minor | G16: Program playback on a source slower than real time drops frames instead of freezing (#2696) |
+| 2026-12-05 | minor | G4: start-up fallbacks since 10-12 (#2139, #4616, #4617, #673) and pull-request CI on Linux (`ci.yml`) and Windows (#4649); what is left: tests on macOS for pull requests, Windows tests beyond the crates with Windows-only code, and the crash-report triage pass; estimate unchanged |

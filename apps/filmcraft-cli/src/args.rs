@@ -30,6 +30,7 @@ const VALUED: &[&str] = &[
     "--crf",
     "--height",
     "--progress",
+    "--when-closed",
 ];
 
 #[derive(Debug, Default)]

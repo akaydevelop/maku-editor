@@ -71,7 +71,7 @@ mod source;
 mod track;
 mod view;
 
-pub use item::{AudioChannelMap, Bin, BinEntry, Interpretation, ItemKind, MediaClip, MediaIdentity, MediaRef, ProjectItem};
+pub use item::{AudioChannelMap, Bin, BinEntry, FREEFORM_STACK, Interpretation, ItemKind, MediaClip, MediaIdentity, MediaRef, ProjectItem};
 pub use label::Label;
 pub(crate) use sequence::bounded_time_range;
 pub use sequence::{
@@ -131,6 +131,23 @@ pub struct Project {
     /// Source import provenance; guarded by a distinct .fcproj format tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow: Option<std::sync::Arc<workflow::Workflow>>,
+    /// Where media and proxy files were when the project was saved, by media item: the absolute
+    /// path of each one the file stores relative to itself (#5568). Opening tries both, in the
+    /// order Settings ▸ Media ▸ Find media picks, so a project file copied away from its media
+    /// still finds it. Written on save and used up on open, so a loaded project has none. Builds
+    /// that don't know it ignore it, which costs only the fallback.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub saved_media_paths: BTreeMap<ItemId, SavedMediaPaths>,
+}
+
+/// The absolute paths a project file keeps beside a media item's relative ones
+/// ([`Project::saved_media_paths`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedMediaPaths {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
 }
 
 impl Default for Project {
@@ -161,6 +178,7 @@ impl Project {
             narrations: BTreeMap::new(),
             notes: String::new(),
             workflow: None,
+            saved_media_paths: BTreeMap::new(),
         }
     }
 

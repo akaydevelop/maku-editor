@@ -116,7 +116,7 @@ impl FilmcraftApp {
         }
         let hint = if !self.ui.status.is_empty() { self.ui.status.clone() } else { self.hint_text() };
         // Mod: say so while agents can control this window (the port only, never the token)
-        let hint = match self.agents.port {
+        let hint = match self.agent_control.port {
             Some(port) => format!("{} · {hint}", tlf!("Agent control on, port {port}", port = port)),
             None => hint,
         };

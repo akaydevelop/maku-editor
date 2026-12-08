@@ -81,56 +81,14 @@ pub fn install_headless_with(ctx: &Context, system: Arc<dyn WindowSystem>) {
 pub fn before_input(ctx: &Context, app: &FilmcraftApp) {
     let mode = if app.ui.dark { Mode::Dark } else { Mode::Light };
     let mut root = RootEnv::new().mode(mode).scale(Scale::new(ctx.zoom_factor()));
-    if let Some(def) = panel_theme(&app.tokens) {
-        root = root.library_theme(def);
+    if let Some(theme) = crate::theme::craft_theme(&app.tokens) {
+        let accent = app.tokens.accent;
+        root = root.library_theme(theme).accent(Some(craft_theme::Rgba([accent.r(), accent.g(), accent.b(), 255])));
     }
     let window_input = if app.control_input_only { WindowInput::Dropped } else { WindowInput::Live };
     embed::before_input(ctx, |_output| {
         FrameInput::new(root).commands(CommandInput::new().overrides(Arc::clone(&OVERRIDES))).host(Arc::clone(&HOST)).window_input(window_input)
     });
-}
-
-/// Mod: the suite's default theme with the dock's colours pinned to FilmCraft's own, so the frame,
-/// splitters and highlights the dock draws around each panel match every FilmCraft theme instead of
-/// the suite's greys and default blue: the panel surface (`surface.panel`, the padded frame around
-/// a panel body) is the panel background, the tab strip (`surface.background`, the group header's
-/// fill) is the tab background, the 1 px outline (`line.border`) is the separator colour, and the
-/// accent / focus tokens follow FilmCraft's theme accent (`t.accent`, `t.accent_hover`, `t.focus`).
-/// One `Arc` per set of colours for the app's life: the runtime caches tokens by the definition's `Arc`.
-fn panel_theme(t: &crate::theme::Tokens) -> Option<Arc<craft_theme::ThemeDef>> {
-    use craft_theme::ColorToken as C;
-    use std::sync::Mutex;
-    type Key = [egui::Color32; 6];
-    static CACHE: Mutex<Option<(Key, Arc<craft_theme::ThemeDef>)>> = Mutex::new(None);
-    let key: Key = [t.panel_bg, t.tab_bg, t.separator, t.accent, t.accent_hover, t.focus];
-    let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((k, def)) = cache.as_ref()
-        && *k == key
-    {
-        return Some(Arc::clone(def));
-    }
-    let rgb = |c: egui::Color32| {
-        let [r, g, b, _] = c.to_array();
-        craft_theme::Rgba::rgb(r, g, b)
-    };
-    let mut def = craft_theme::builtins().iter().find(|d| d.id.as_str() == craft_theme::SUITE_DEFAULT)?.with_accent(rgb(t.accent));
-    def.id = craft_theme::ThemeId::parse("filmcraft.panels").ok()?;
-    for pins in [&mut def.pins.dark, &mut def.pins.light] {
-        for (token, color) in [
-            (C::SurfacePanel, t.panel_bg),
-            (C::SurfaceBackground, t.tab_bg),
-            (C::LineBorder, t.separator),
-            (C::AccentSolid, t.accent),
-            (C::AccentHover, t.accent_hover),
-            (C::LineFocus, t.focus),
-        ] {
-            pins.colors.insert(token, rgb(color));
-            pins.refs.remove(&token);
-        }
-    }
-    let def = Arc::new(def);
-    *cache = Some((key, Arc::clone(&def)));
-    Some(def)
 }
 
 /// How many events of one frame's raw input came after its first pointer press: the runtime gives a pass at most one
@@ -320,7 +278,9 @@ pub fn keyboard_taken(ctx: &Context) -> bool {
         return false;
     }
     match craft_ui::runtime::focus::focused_rec(ctx) {
-        Some(rec) => craft_ui::runtime::focus::takes_letters(&rec.stop.keys),
+        // The runtime gives each of the app's own focusable widgets a stop of its own (`Stop::automatic`), which
+        // still reads its keys from egui, as it did when it had no stop.
+        Some(rec) => rec.stop.automatic() || craft_ui::runtime::focus::takes_letters(&rec.stop.keys),
         None => true,
     }
 }

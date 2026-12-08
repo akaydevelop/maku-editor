@@ -42,32 +42,32 @@ pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if app.hooks.agent_control.is_none() {
         return;
     }
-    if wanted && app.agents.port.is_none() && app.agents.error.is_none() {
+    if wanted && app.agent_control.port.is_none() && app.agent_control.error.is_none() {
         let result = match app.hooks.agent_control.as_mut() {
             Some(host) => (host.start)(ctx),
             None => return,
         };
         match result {
             Ok(started) => {
-                app.agents.rx = Some(started.rx);
-                app.agents.port = Some(started.port);
+                app.agent_control.rx = Some(started.rx);
+                app.agent_control.port = Some(started.port);
             }
             Err(e) => {
                 app.ui.status = tlf!("Agents cannot control this window: {error}", error = e);
-                app.agents.error = Some(e);
+                app.agent_control.error = Some(e);
             }
         }
     } else if !wanted {
         stop(app);
-        app.agents.error = None;
+        app.agent_control.error = None;
     }
 }
 
 /// Stop listening and unpublish (setting turned off, or the app is quitting).
 pub(crate) fn stop(app: &mut FilmcraftApp) {
-    if app.agents.port.take().is_some() {
+    if app.agent_control.port.take().is_some() {
         // dropping the receiver ends the connections that are still open
-        app.agents.rx = None;
+        app.agent_control.rx = None;
         if let Some(host) = app.hooks.agent_control.as_mut() {
             (host.stop)();
         }
@@ -78,11 +78,11 @@ pub(crate) fn stop(app: &mut FilmcraftApp) {
 impl FilmcraftApp {
     /// The port agents can connect to, while the setting is on and the listener is up.
     pub fn agent_control_port(&self) -> Option<u16> {
-        self.agents.port
+        self.agent_control.port
     }
 
     /// Why the listener could not start, if the setting is on but it failed.
     pub fn agent_control_error(&self) -> Option<&str> {
-        self.agents.error.as_deref()
+        self.agent_control.error.as_deref()
     }
 }

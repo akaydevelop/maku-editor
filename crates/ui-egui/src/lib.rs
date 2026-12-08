@@ -45,6 +45,8 @@ macro_rules! tlf {
 }
 
 pub mod agent_control;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agents;
 pub mod automation;
 pub mod backdrop;
 pub mod brand;
@@ -290,6 +292,9 @@ pub struct FilmcraftApp {
     pub control_status: Option<ControlStatus>,
     /// Mod: the CEP extension host the app started (Window ▸ Extensions), if one is installed.
     pub extensions: Option<crate::extensions::ExtensionHost>,
+    /// Agents in the open window through the ArtCraft Launcher's switch (set by the host).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub agents: agents::Agents,
     /// The workspace the dock area shows: `ui.dock` stays the saved source of truth, and this
     /// follows it (`dock_ui::sync_live`). One `Arc` across frames, so an idle pass reads no spec.
     pub(crate) dock_live: Arc<dock::Workspace>,
@@ -328,6 +333,9 @@ pub struct FilmcraftApp {
     /// Same for the `ModifiersChanged`/focus boundary events, which hidden ticks would otherwise
     /// accumulate without bound.
     synthetic_modifiers_offered: bool,
+    /// This frame's UI pass got control (synthetic) input: what it clicks or types is an agent's or a
+    /// script's, not the person's (Settings › AI Integrations refuses to save it).
+    pub(crate) synthetic_pass: bool,
     /// An image delivered by `Event::PasteImage` for the paste action this frame. Native and web
     /// hosts deliver the bytes in the event; re-reading the OS clipboard can see a different image
     /// (or none, on the web), so the menu path consumes this payload first.
@@ -380,7 +388,7 @@ pub struct FilmcraftApp {
     /// button back to the default mode (see [`graphics_notice`]).
     pub graphics_notice: Option<graphics_notice::GraphicsNotice>,
     /// Mod: "Let agents control this window": the listener's state (see [`agent_control`]).
-    pub(crate) agents: agent_control::State,
+    pub(crate) agent_control: agent_control::State,
     /// Mod: the project file changed under the window (see [`external_change`]).
     pub(crate) external_change: external_change::State,
     /// Mod: the one-time Start menu offer (see [`start_menu`]).

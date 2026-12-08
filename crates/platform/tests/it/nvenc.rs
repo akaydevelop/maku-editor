@@ -37,7 +37,7 @@ fn config(w: u32, h: u32) -> Config {
         level: None,
         sar: None,
         bframes: true,
-        crf: None,
+        ..Config::default()
     }
 }
 
@@ -105,18 +105,4 @@ fn the_stream_decodes_to_the_source() {
     }
     assert!(worst > 34.0, "luma PSNR {worst:.1} dB");
     eprintln!("worst luma PSNR {worst:.1} dB, {} bytes", packets.iter().map(|p| p.data.len()).sum::<usize>());
-}
-
-/// Constant quality: the export's CRF steers NVENC's target quality, not the bitrate target (which
-/// is the same in both runs), so a coarser CRF makes a smaller stream. Skips without NVENC.
-#[test]
-fn constant_quality_sets_the_size_of_the_stream() {
-    let _one = crate::common::NVENC_SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let size = |crf: f32| {
-        let cfg = Config { crf: Some(crf), ..config(640, 360) };
-        encode_all(&cfg, 48).map(|(_, packets, _)| packets.iter().map(|p| p.data.len()).sum::<usize>())
-    };
-    let (Some(fine), Some(coarse)) = (size(14.0), size(42.0)) else { return };
-    eprintln!("CRF 14: {fine} bytes, CRF 42: {coarse} bytes");
-    assert!(coarse * 2 < fine, "CRF 42 ({coarse} bytes) should be far smaller than CRF 14 ({fine} bytes)");
 }
