@@ -35,7 +35,7 @@ fn draw_pill(ui: &mut egui::Ui, id: egui::Id, rect: Rect, label: &str, tip: &str
     let fg = if active_col.is_some() { Color32::WHITE } else { t.text };
     ui.painter().rect_filled(rect, 3.0, bg);
     ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0, border), egui::StrokeKind::Inside);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, Tokens::ui(11.0), fg);
+    ui.painter().with_clip_rect(rect.shrink(2.0)).text(rect.center(), Align2::CENTER_CENTER, label, Tokens::ui(11.0), fg);
     resp
 }
 
@@ -60,32 +60,28 @@ pub(crate) fn effect_controls_rows(
         Some(ParamValue::Choice(c)) => *c,
         _ => 0,
     };
-    let mut x = r1.min.x + 26.0;
-    let y = r1.min.y + 3.0;
-    let h = ROW_H - 6.0;
+    let cells = |r: Rect, w: &[f32]| crate::panels::effect_controls::action_cells(r, w);
     let tools = [
-        (0u32, tl!("+ FG"), tl!("Paint Foreground (+) on Program Monitor (Alt flips to BG)"), RotoBrushKind::Fg, 52.0),
-        (1u32, tl!("− BG"), tl!("Paint Background (−) on Program Monitor"), RotoBrushKind::Bg, 52.0),
-        (2u32, tl!("Refine"), tl!("Paint Refine Edge brush for hair / soft edges"), RotoBrushKind::Refine, 58.0),
+        (0u32, tl!("+ FG"), tl!("Paint Foreground (+) on Program Monitor (Alt flips to BG)"), RotoBrushKind::Fg),
+        (1u32, tl!("− BG"), tl!("Paint Background (−) on Program Monitor"), RotoBrushKind::Bg),
+        (2u32, tl!("Refine"), tl!("Paint Refine Edge brush for hair / soft edges"), RotoBrushKind::Refine),
     ];
-    for (mode, lbl, tip, kind, w) in tools {
-        let br = Rect::from_min_size(pos2(x, y), vec2(w, h));
+    let c1 = cells(r1, &[1.0; 4]);
+    for ((mode, lbl, tip, kind), br) in tools.into_iter().zip(c1.iter().copied()) {
         let col = if cur_mode == mode { Some(brush_color(kind)) } else { None };
         if draw_pill(ui, egui::Id::unique(("roto-tool", clip.0, idx, mode)), br, lbl, tip, col, &t).clicked() {
             actions.push(("effects.setParam".into(), json!({"clip": clip.0, "effect": idx, "param": "brush_mode", "value": mode})));
         }
-        x += w + 4.0;
     }
     let total_strokes: usize = parse_strokes(strokes_json(e)).iter().map(|k| k.strokes.len()).sum();
     let badge = tlf!("{count} strokes", count = total_strokes);
-    ui.painter().text(pos2(x + 6.0, r1.center().y), Align2::LEFT_CENTER, &badge, Tokens::ui(11.0), t.text_dim);
+    if let Some(&bc) = c1.get(3) {
+        ui.painter().with_clip_rect(bc).text(bc.center(), Align2::CENTER_CENTER, &badge, Tokens::ui(11.0), t.text_dim);
+    }
 
-    // Row 2: Propagation controls + Clear + Convert to Bézier Mask
+    // Row 2: tracking (or its progress and Stop); row 3: Clear and To Mask.
     let (r2, _) = ui.allocate_exact_size(vec2(body.width(), ROW_H), Sense::hover());
     crate::panels::effect_controls::row_line(ui, r2, &lane.vis, &t);
-    let y2 = r2.min.y + 3.0;
-    let h2 = ROW_H - 6.0;
-
     let active_job = app.session.roto_jobs.iter().find(|j| j.clip == clip && j.effect == idx).map(|pj| pj.job);
     if let Some(job_id) = active_job {
         let (done, total) = app
@@ -95,38 +91,136 @@ pub(crate) fn effect_controls_rows(
             .find(|j| j.id == job_id)
             .map(|j| (j.progress.done.load(Ordering::Relaxed), j.progress.total.load(Ordering::Relaxed)))
             .unwrap_or((0, 0));
+        let c = cells(r2, &[3.0, 1.0]);
         let msg = tlf!("Propagating {done}/{total}…", done = done, total = total);
-        ui.painter().text(pos2(r2.min.x + 28.0, r2.center().y), Align2::LEFT_CENTER, &msg, Tokens::ui(11.5), t.accent);
-        let stop_r = Rect::from_min_size(pos2(r2.max.x - 66.0, y2), vec2(58.0, h2));
+        ui.painter().with_clip_rect(c[0]).text(c[0].left_center(), Align2::LEFT_CENTER, &msg, Tokens::ui(11.5), t.accent);
         let stop_lbl = tl!("Stop");
-        if draw_pill(ui, egui::Id::unique(("roto-stop", clip.0, idx)), stop_r, stop_lbl, stop_lbl, Some(t.accent), &t).clicked() {
+        if draw_pill(ui, egui::Id::unique(("roto-stop", clip.0, idx)), c[1], stop_lbl, stop_lbl, Some(t.accent), &t).clicked() {
             actions.push(("jobs.cancel".into(), json!({"job": job_id})));
         }
         ui.ctx().request_repaint();
     } else {
-        let mut x2 = r2.min.x + 26.0;
-        let acts = [
-            ("back", tl!("<< Back"), tl!("Propagate matte backward using optical flow"), 62.0, false),
-            ("fwd", tl!("Fwd >>"), tl!("Propagate matte forward using optical flow"), 62.0, true),
-            ("clear", tl!("Clear"), tl!("Clear strokes on current frame"), 48.0, false),
-            ("mask", tl!("To Mask"), tl!("Convert matte to editable Bézier Opacity mask"), 66.0, false),
-        ];
-        for (tag, lbl, tip, w, is_primary) in acts {
-            if x2 + w > r2.max.x - 4.0 {
-                break;
+        let sam = model_status(ui.ctx()).get("engine").and_then(Value::as_str) == Some("sam2");
+        let (back_tip, fwd_tip) = if sam {
+            (tl!("Track the object backward with SAM 2.1"), tl!("Track the object forward with SAM 2.1"))
+        } else {
+            (tl!("Propagate matte backward using optical flow"), tl!("Propagate matte forward using optical flow"))
+        };
+        let acts = [("backward", tl!("<< Back"), back_tip, false), ("forward", tl!("Fwd >>"), fwd_tip, true)];
+        for ((dir, lbl, tip, primary), br) in acts.into_iter().zip(cells(r2, &[1.0, 1.0])) {
+            let col = if primary { Some(t.accent) } else { None };
+            if draw_pill(ui, egui::Id::unique(("roto-act", clip.0, idx, dir)), br, lbl, tip, col, &t).clicked() {
+                actions.push(("roto.propagate".into(), json!({"clip": clip.0, "effect": idx, "direction": dir})));
             }
-            let br = Rect::from_min_size(pos2(x2, y2), vec2(w, h2));
-            let col = if is_primary { Some(t.accent) } else { None };
-            if draw_pill(ui, egui::Id::unique(("roto-act", clip.0, idx, tag)), br, lbl, tip, col, &t).clicked() {
-                match tag {
-                    "back" => actions.push(("roto.propagate".into(), json!({"clip": clip.0, "effect": idx, "direction": "backward"}))),
-                    "fwd" => actions.push(("roto.propagate".into(), json!({"clip": clip.0, "effect": idx, "direction": "forward"}))),
-                    "clear" => actions.push(("roto.clearStrokes".into(), json!({"clip": clip.0, "effect": idx, "all": false}))),
-                    _ => actions.push(("roto.toMask".into(), json!({"clip": clip.0, "effect": idx}))),
-                }
-            }
-            x2 += w + 4.0;
         }
+    }
+    let (r3, _) = ui.allocate_exact_size(vec2(body.width(), ROW_H), Sense::hover());
+    crate::panels::effect_controls::row_line(ui, r3, &lane.vis, &t);
+    let acts = [("clear", tl!("Clear"), tl!("Clear strokes on current frame")), ("mask", tl!("To Mask"), tl!("Convert matte to editable Bézier Opacity mask"))];
+    for ((tag, lbl, tip), br) in acts.into_iter().zip(cells(r3, &[1.0, 1.0])) {
+        if draw_pill(ui, egui::Id::unique(("roto-act", clip.0, idx, tag)), br, lbl, tip, None, &t).clicked() {
+            match tag {
+                "clear" => actions.push(("roto.clearStrokes".into(), json!({"clip": clip.0, "effect": idx, "all": false}))),
+                _ => actions.push(("roto.toMask".into(), json!({"clip": clip.0, "effect": idx}))),
+            }
+        }
+    }
+
+    model_row(app, ui, body, lane, actions);
+}
+
+/// `roto.modelStatus`, refreshed at most once a second (it checks files on disk).
+fn model_status(ctx: &egui::Context) -> Value {
+    let id = egui::Id::unique("roto-model-status");
+    let now = ctx.input(|i| i.time);
+    if let Some((at, v)) = ctx.data(|d| d.get_temp::<(f64, Value)>(id))
+        && now - at < 1.0
+    {
+        return v;
+    }
+    let v = filmcraft_engine::sam_roto::status_json();
+    ctx.data_mut(|d| d.insert_temp(id, (now, v.clone())));
+    v
+}
+
+/// Row 3: which model segments (SAM 2.1 or the classic colour matte) and its download.
+fn model_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: Rect, lane: &crate::panels::effect_controls::Lane, actions: &mut Vec<(String, Value)>) {
+    let t = app.tokens;
+    let st = model_status(ui.ctx());
+    let (r3, _) = ui.allocate_exact_size(vec2(body.width(), ROW_H), Sense::hover());
+    crate::panels::effect_controls::row_line(ui, r3, &lane.vis, &t);
+    let left = pos2(r3.min.x + 40.0, r3.center().y);
+    let right = (r3.max.x - 26.0).max(r3.min.x + 80.0);
+    // text up to `until` (the left of any button on the row), cut off there
+    let text_until = |ui: &mut egui::Ui, s: &str, col: Color32, until: f32| {
+        let clip = Rect::from_min_max(pos2(left.x, r3.min.y), pos2(until.max(left.x), r3.max.y));
+        ui.painter().with_clip_rect(clip).text(left, Align2::LEFT_CENTER, s, Tokens::ui(11.0), col);
+    };
+    let text = |ui: &mut egui::Ui, s: &str, col: Color32| text_until(ui, s, col, right);
+    let downloading = app.session.jobs.iter().find(|j| j.label.starts_with("Downloading SAM") && !j.progress.finished.load(Ordering::Relaxed));
+    if let Some(j) = downloading {
+        let (done, total) = (j.progress.done.load(Ordering::Relaxed), j.progress.total.load(Ordering::Relaxed).max(1));
+        let pct = (done as f64 / total as f64 * 100.0).round() as u32;
+        text_until(ui, &tlf!("Downloading SAM 2.1… {pct}%", pct = pct), t.accent, right - 64.0);
+        let stop = tl!("Stop");
+        let br = Rect::from_min_size(pos2(right - 58.0, r3.min.y + 3.0), vec2(58.0, ROW_H - 6.0));
+        if draw_pill(ui, egui::Id::unique("roto-model-stop"), br, stop, stop, None, &t).clicked() {
+            actions.push(("jobs.cancel".into(), json!({"job": j.id})));
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        return;
+    }
+    let available = st.get("available").and_then(Value::as_bool).unwrap_or(false);
+    let installed = st.get("installed").and_then(Value::as_bool).unwrap_or(false);
+    let error = st.get("error").and_then(Value::as_str);
+    if !available {
+        text(ui, tl!("Model: classic colour matte (this build has no SAM 2.1)"), t.text_dim);
+        return;
+    }
+    if let Some(e) = error {
+        ui.interact(r3, egui::Id::unique("roto-model-error"), Sense::hover()).on_hover_text(e);
+        text(ui, tl!("Model: classic colour matte (SAM 2.1 failed to start; hover for why)"), t.text_dim);
+        return;
+    }
+    if installed {
+        let label = match st.get("device").and_then(Value::as_str) {
+            Some("GPU") => tl!("Model: SAM 2.1 on the GPU"),
+            Some(_) => tl!("Model: SAM 2.1 on the CPU"),
+            None => tl!("Model: SAM 2.1 (starts on first use)"),
+        };
+        text(ui, label, t.text);
+        return;
+    }
+    let mb = st.get("missingBytes").and_then(Value::as_u64).unwrap_or(0).div_ceil(1_000_000);
+    let confirm_id = egui::Id::unique("roto-model-confirm");
+    let confirming = ui.ctx().data(|d| d.get_temp::<bool>(confirm_id)).unwrap_or(false);
+    let pill_w = |s: &str| (Tokens::ui(11.0).size * 0.6 * s.chars().count() as f32 + 18.0).max(58.0);
+    if confirming {
+        // The download needs a yes that names its size, source and licence.
+        let (yes, no) = (tl!("Download"), tl!("Cancel"));
+        let no_r = Rect::from_min_size(pos2(right - pill_w(no), r3.min.y + 3.0), vec2(pill_w(no), ROW_H - 6.0));
+        let yes_r = Rect::from_min_size(pos2(no_r.min.x - pill_w(yes) - 4.0, r3.min.y + 3.0), vec2(pill_w(yes), ROW_H - 6.0));
+        let ask = tlf!("Download {mb} MB from huggingface.co (Apache-2.0)?", mb = mb);
+        text_until(ui, &ask, t.text, yes_r.min.x - 6.0);
+        ui.interact(Rect::from_min_max(pos2(left.x, r3.min.y), pos2(yes_r.min.x - 6.0, r3.max.y)), egui::Id::unique("roto-model-ask"), Sense::hover())
+            .on_hover_text(&ask);
+        let src = st.get("source").and_then(Value::as_str).unwrap_or_default();
+        if draw_pill(ui, egui::Id::unique("roto-model-yes"), yes_r, yes, src, Some(t.accent), &t).clicked() {
+            actions.push(("roto.downloadModel".into(), json!({})));
+            ui.ctx().data_mut(|d| d.insert_temp(confirm_id, false));
+        }
+        if draw_pill(ui, egui::Id::unique("roto-model-no"), no_r, no, no, None, &t).clicked() {
+            ui.ctx().data_mut(|d| d.insert_temp(confirm_id, false));
+        }
+        return;
+    }
+    let lbl = tlf!("Get SAM 2.1 ({mb} MB)", mb = mb);
+    let w = pill_w(&lbl).max(96.0);
+    let br = Rect::from_min_size(pos2(right - w, r3.min.y + 3.0), vec2(w, ROW_H - 6.0));
+    text_until(ui, tl!("Model: classic colour matte"), t.text_dim, br.min.x - 6.0);
+    let tip = tl!("Download Meta's SAM 2.1 segmentation model (Apache-2.0) once; Roto Matte then finds objects from a few strokes");
+    if draw_pill(ui, egui::Id::unique("roto-model-get"), br, &lbl, tip, Some(t.accent), &t).clicked() {
+        ui.ctx().data_mut(|d| d.insert_temp(confirm_id, true));
     }
 }
 
@@ -169,8 +263,20 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
     };
     let alt_held = ui.input(|i| i.modifiers.alt);
     let active_kind = match base_mode {
-        0 => if alt_held { RotoBrushKind::Bg } else { RotoBrushKind::Fg },
-        1 => if alt_held { RotoBrushKind::Fg } else { RotoBrushKind::Bg },
+        0 => {
+            if alt_held {
+                RotoBrushKind::Bg
+            } else {
+                RotoBrushKind::Fg
+            }
+        }
+        1 => {
+            if alt_held {
+                RotoBrushKind::Fg
+            } else {
+                RotoBrushKind::Bg
+            }
+        }
         _ => RotoBrushKind::Refine,
     };
     let radius_px = eff.param("brush_radius").and_then(|p| p.value.as_f64()).unwrap_or(18.0).clamp(2.0, 200.0);
@@ -266,10 +372,7 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
             };
             let radius_norm = (radius_px / cw).clamp(0.002, 0.25);
             let pts_json: Vec<[f32; 2]> = std::mem::take(&mut draft.pts);
-            let _ = app.session.execute(
-                "roto.addStroke",
-                json!({"clip": clip.0, "effect": ei, "kind": kind_str, "radius": radius_norm, "points": pts_json}),
-            );
+            let _ = app.session.execute("roto.addStroke", json!({"clip": clip.0, "effect": ei, "kind": kind_str, "radius": radius_norm, "points": pts_json}));
         }
     }
 

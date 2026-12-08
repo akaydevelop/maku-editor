@@ -4329,6 +4329,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::masks::commands());
     v.extend(crate::planar::commands());
     v.extend(crate::roto::commands());
+    v.extend(crate::sam_roto::commands());
     v.extend(crate::presets::commands());
     v.extend(crate::export_tools::commands());
     v.extend(crate::transcript::commands());

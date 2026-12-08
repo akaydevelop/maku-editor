@@ -194,6 +194,20 @@ SHA-256 (`crates/speech/src/models.rs`, `docs/transcripts.md`).
 | Asset | Author | Source | Licence |
 |---|---|---|---|
 | Whisper tiny / base / small speech-recognition weights (`model.safetensors`, `config.json`, `generation_config.json`, `tokenizer.json`) | OpenAI | `https://huggingface.co/openai/whisper-{tiny,base,small}` (revisions `169d4a43…`, `e37978b9…`, `973afd24…`); weights released with `https://github.com/openai/whisper` | MIT (weights and code, github.com/openai/whisper); the Hugging Face conversion is labelled Apache-2.0 |
+| SAM 2.1 Hiera-Tiny segmentation model for Roto Matte (`vision_encoder.onnx`, `prompt_encoder_mask_decoder.onnx` and their `.onnx_data` weights) | Meta Platforms, Inc. (weights); ONNX export by the Hugging Face `onnx-community` | `https://huggingface.co/onnx-community/sam2.1-hiera-tiny-ONNX` (revision `b9034919…`), exported from `https://huggingface.co/facebook/sam2.1-hiera-tiny`; pinned in `crates/segment/src/catalog.rs` | Apache-2.0 |
+
+## Native libraries in the `maku-sam2` helper
+
+The Roto Matte helper (`maku-sam2`, built only with `filmcraft-segment/sam2`) links ONNX Runtime and ships
+the Dawn WebGPU library and, on Windows, the DirectX Shader Compiler next to it. Their licence texts and
+the ONNX Runtime third-party notices are in `packaging/third-party/sam2-helper/`, which also says what
+is deliberately not shipped.
+
+| Component | Author | Source | Licence |
+|---|---|---|---|
+| ONNX Runtime 1.28.0 (static in `maku-sam2`) | Microsoft Corporation | `ort` 2.0.0-rc.13 prebuilt `+webgpu` packages (`cdn.pyke.io`, SHA-256 pinned by `ort-sys`) | MIT, third-party parts per `ONNXRUNTIME-ThirdPartyNotices.txt` (includes MPL-2.0 Eigen, unmodified by us) |
+| `webgpu_dawn.dll` / `libwebgpu_dawn.so` | The Dawn & Tint Authors | Same packages | BSD-3-Clause (`DAWN-LICENSE.txt`) |
+| `dxcompiler.dll` (Windows) | Microsoft Corporation; LLVM Team | Same packages | NCSA and the permissive licences in `DXC-LICENSE.txt` |
 
 ## egui dependency fonts
 

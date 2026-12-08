@@ -46,6 +46,7 @@ macro_rules! tlf {
 
 pub mod agent_control;
 pub mod automation;
+pub mod backdrop;
 pub mod brand;
 pub mod calc;
 pub mod capture;

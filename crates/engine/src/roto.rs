@@ -5,8 +5,9 @@ use std::sync::atomic::Ordering;
 
 use filmcraft_project::{ClipId, ItemId, Mask, ParamValue};
 use filmcraft_render::roto::{
-    CachedMatte, ROTO_WORK_W, RotoBrushKind, RotoKeyStrokes, RotoStroke, encode_strokes, get_cached_matte, invalidate_matte_cache, matte_to_mask_path,
-    parse_strokes, propagate_step, put_cached_matte, segment_from_strokes, strokes_for_time, strokes_hash, strokes_json, work_from_rgba8,
+    CachedMatte, ROTO_MODEL_W, ROTO_WORK_W, RotoBrushKind, RotoKeyStrokes, RotoModel, RotoStroke, encode_strokes, get_cached_matte, invalidate_matte_cache,
+    luma_of_srgb8, matte_from_grid, matte_to_mask_path, parse_strokes, propagate_step, put_cached_matte, ready_model, segment_from_strokes, strokes_for_time,
+    strokes_hash, strokes_json, work_from_rgba8,
 };
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
@@ -28,24 +29,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             r#"{"clip":id?,"effect":index|id?="roto_matte","kind":"fg"|"bg"|"refine","radius":f32?,"points":[[nx,ny]…]}"#,
             add_stroke,
         ),
-        spec(
-            "roto.clearStrokes",
-            "Clear Roto Strokes",
-            r#"{"clip":id?,"effect":index|id?="roto_matte","all":bool?}"#,
-            clear_strokes,
-        ),
+        spec("roto.clearStrokes", "Clear Roto Strokes", r#"{"clip":id?,"effect":index|id?="roto_matte","all":bool?}"#, clear_strokes),
         spec(
             "roto.propagate",
             "Propagate Roto Matte",
             r#"{"clip":id?,"effect":index|id?="roto_matte","direction":"forward"|"backward"?,"frames":n?,"wait":bool?}"#,
             propagate,
         ),
-        spec(
-            "roto.toMask",
-            "Convert Roto Matte to Bézier Mask",
-            r#"{"clip":id?,"effect":index|id?="roto_matte"}"#,
-            to_mask,
-        ),
+        spec("roto.toMask", "Convert Roto Matte to Bézier Mask", r#"{"clip":id?,"effect":index|id?="roto_matte"}"#, to_mask),
     ]
 }
 
@@ -112,9 +103,7 @@ fn add_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let half_frame = (rate.frame_duration().0 / 2).max(1);
     let size = filmcraft_render::source_size(&s.project, it.item).unwrap_or((seq.settings.width, seq.settings.height));
     let def_radius_px = it.effects[ei].param("brush_radius").and_then(|p| p.value.as_f64()).unwrap_or(18.0);
-    let radius_norm = f64_p(p, "radius")
-        .map(|r| r as f32)
-        .unwrap_or_else(|| (def_radius_px as f32 / size.0.max(1) as f32).clamp(0.002, 0.25));
+    let radius_norm = f64_p(p, "radius").map(|r| r as f32).unwrap_or_else(|| (def_radius_px as f32 / size.0.max(1) as f32).clamp(0.002, 0.25));
     let ph = time_p(s, p, "").unwrap_or(s.playhead());
     let mt = it.source_time_at(ph.clamp(it.start, it.end() - Tick(1)));
     let old_hash = strokes_hash(strokes_json(&it.effects[ei]));
@@ -216,6 +205,8 @@ fn propagate(s: &mut Session, p: &Value) -> Result<Value> {
     let edge_r_px = eff.param("edge_radius").and_then(|p| p.value.as_f64()).unwrap_or(6.0) as f32;
     let edge_r_work = (edge_r_px * scale).round() as usize;
 
+    let model = ready_model();
+    let model_scale = (ROTO_MODEL_W as f64 / size.0.max(1) as f64).min(1.0) as f32;
     let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
     let label = format!("Roto Propagate ({})", if backward { "backward" } else { "forward" });
     let job = crate::Job { id, label, progress: Default::default(), result: Default::default() };
@@ -224,6 +215,12 @@ fn propagate(s: &mut Session, p: &Value) -> Result<Value> {
 
     let run = move || {
         let t0 = web_time::Instant::now();
+        if let Some(model) = model {
+            let plan = ModelPlan { mt0, fd, steps, backward, half_frame, s_hash, edge_r_px, scale: model_scale };
+            let (done, err) = propagate_with_model(&*model, &src, &keys, &plan, &prog);
+            finish_propagation(&prog, &res, done, err, t0);
+            return;
+        }
         let decode_work = |t: Tick| -> Option<(usize, usize, Vec<[f32; 3]>, filmcraft_render::track::Gray)> {
             let f = src.video_frame(filmcraft_media::FrameRequest { time: t, scale }).ok()?;
             Some(work_from_rgba8(f.width as usize, f.height as usize, &f.to_rgba8()))
@@ -272,24 +269,7 @@ fn propagate(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         }
-        let secs = t0.elapsed().as_secs_f64();
-        let r = match &err {
-            Some(e) if e != "stopped" => Err(e.clone()),
-            _ => Ok(filmcraft_export::Report {
-                path: String::new(),
-                frames: done,
-                seconds: secs,
-                bytes: 0,
-                render_fps: done as f64 / secs.max(1e-6),
-                ..Default::default()
-            }),
-        };
-        *prog.status.lock().unwrap_or_else(|e| e.into_inner()) = match &err {
-            Some(e) => format!("{e} ({done} frame(s) propagated)"),
-            None => format!("Propagated {done} frame(s) in {secs:.1}s"),
-        };
-        prog.finished.store(true, Ordering::Relaxed);
-        *res.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+        finish_propagation(&prog, &res, done, err, t0);
     };
 
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
@@ -304,6 +284,94 @@ fn propagate(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let st = s.jobs.iter().find(|j| j.id == id).map(crate::Job::to_json).unwrap_or(Value::Null);
     Ok(json!({"job": id, "frames": steps, "status": st}))
+}
+
+type JobResult = std::sync::Mutex<Option<std::result::Result<filmcraft_export::Report, String>>>;
+
+fn finish_propagation(prog: &filmcraft_export::Progress, res: &JobResult, done: u64, err: Option<String>, t0: web_time::Instant) {
+    let secs = t0.elapsed().as_secs_f64();
+    let r = match &err {
+        Some(e) if e != "stopped" => Err(e.clone()),
+        _ => Ok(filmcraft_export::Report {
+            path: String::new(),
+            frames: done,
+            seconds: secs,
+            bytes: 0,
+            render_fps: done as f64 / secs.max(1e-6),
+            ..Default::default()
+        }),
+    };
+    *prog.status.lock().unwrap_or_else(|e| e.into_inner()) = match &err {
+        Some(e) => format!("{e} ({done} frame(s) propagated)"),
+        None => format!("Propagated {done} frame(s) in {secs:.1}s"),
+    };
+    prog.finished.store(true, Ordering::Relaxed);
+    *res.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+}
+
+/// What a model propagation walks over.
+struct ModelPlan {
+    mt0: Tick,
+    fd: Tick,
+    steps: usize,
+    backward: bool,
+    half_frame: i64,
+    s_hash: u64,
+    edge_r_px: f32,
+    scale: f32,
+}
+
+/// Carry the matte frame by frame with the segmentation model: each frame is segmented from the
+/// previous frame's matte plus any strokes painted on it. Returns frames done and the error.
+fn propagate_with_model(
+    model: &dyn RotoModel,
+    src: &filmcraft_media::SharedSource,
+    keys: &[RotoKeyStrokes],
+    plan: &ModelPlan,
+    prog: &filmcraft_export::Progress,
+) -> (u64, Option<String>) {
+    let decode = |t: Tick| -> Option<(usize, usize, Vec<u8>)> {
+        let f = src.video_frame(filmcraft_media::FrameRequest { time: t, scale: plan.scale }).ok()?;
+        Some((f.width as usize, f.height as usize, f.to_rgba8()))
+    };
+    let segment = |w: usize, h: usize, rgba: &[u8], strokes: &[RotoStroke], prev: Option<(usize, usize, &[f32])>| -> Option<Vec<f32>> {
+        let (side, grid) = model.segment(w, h, rgba, strokes, prev)?;
+        let luma = luma_of_srgb8(w, h, rgba);
+        let r = (plan.edge_r_px * plan.scale).round() as usize;
+        Some(matte_from_grid(side, &grid, w, h, &luma, strokes, r))
+    };
+    let Some((w, h, rgba0)) = decode(plan.mt0) else { return (0, Some("can't decode the base frame".into())) };
+    let base_strokes = strokes_for_time(keys, plan.mt0.0, plan.half_frame).unwrap_or(&[]);
+    let mut cur = match get_cached_matte(plan.s_hash, plan.mt0.0).filter(|c| c.w == w && c.h == h) {
+        Some(c) => c.to_f32(),
+        None => match segment(w, h, &rgba0, base_strokes, None) {
+            Some(a) => {
+                put_cached_matte(plan.s_hash, plan.mt0.0, Arc::new(CachedMatte::from_f32(w, h, &a)));
+                a
+            }
+            None => return (0, Some("no foreground stroke on base frame".into())),
+        },
+    };
+    let mut done = 0u64;
+    for step in 1..=plan.steps {
+        if prog.cancel.load(Ordering::Relaxed) {
+            return (done, Some("stopped".into()));
+        }
+        let off = Tick(plan.fd.0 * step as i64);
+        let t = if plan.backward { plan.mt0 - off } else { plan.mt0 + off };
+        let Some((nw, nh, rgba)) = decode(t) else { return (done, Some(format!("can't decode frame {step}"))) };
+        if (nw, nh) != (w, h) {
+            return (done, Some("frame dimensions changed during propagation".into()));
+        }
+        let extra = keys.iter().find(|k| (k.time - t.0).abs() <= plan.half_frame).map(|k| k.strokes.as_slice()).unwrap_or(&[]);
+        let Some(next) = segment(w, h, &rgba, extra, Some((w, h, &cur))) else { return (done, Some(format!("the model could not segment frame {step}"))) };
+        put_cached_matte(plan.s_hash, t.0, Arc::new(CachedMatte::from_f32(w, h, &next)));
+        cur = next;
+        done += 1;
+        prog.done.store(done, Ordering::Relaxed);
+        *prog.status.lock().unwrap_or_else(|e| e.into_inner()) = format!("Frame {step} of {}", plan.steps);
+    }
+    (done, None)
 }
 
 fn to_mask(s: &mut Session, p: &Value) -> Result<Value> {
@@ -397,12 +465,7 @@ mod tests {
         s.state.selection = vec![cid];
         s.execute("effects.apply", json!({"clip": cid.0, "effect": "roto_matte"})).unwrap();
 
-        let r = s
-            .execute(
-                "roto.addStroke",
-                json!({"clip": cid.0, "kind": "fg", "radius": 0.03, "points": [[0.4, 0.4], [0.6, 0.6]]}),
-            )
-            .unwrap();
+        let r = s.execute("roto.addStroke", json!({"clip": cid.0, "kind": "fg", "radius": 0.03, "points": [[0.4, 0.4], [0.6, 0.6]]})).unwrap();
         assert_eq!(r["strokesAtFrame"], 1);
 
         s.execute("roto.clearStrokes", json!({"clip": cid.0})).unwrap();

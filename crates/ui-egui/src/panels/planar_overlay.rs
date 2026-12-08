@@ -9,9 +9,18 @@ use filmcraft_project::{ClipId, EffectInstance};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
+use crate::icons::{self, Icon};
 use crate::theme::Tokens;
 
 const ROW_H: f32 = 24.0;
+const BTN_W: f32 = 24.0;
+const BTN_H: f32 = 20.0;
+const BTN_GAP: f32 = 4.0;
+
+fn lerp_col(a: Color32, b: Color32, t: f32) -> Color32 {
+    let f = |x: u8, y: u8| -> u8 { (x as f32 + (y as f32 - x as f32) * t).clamp(0.0, 255.0).round() as u8 };
+    Color32::from_rgba_unmultiplied(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()), f(a.a(), b.a()))
+}
 
 fn draw_pill_button(ui: &mut egui::Ui, id: egui::Id, rect: Rect, label: &str, tip: &str, accent: bool, t: &Tokens) -> egui::Response {
     let resp = ui.interact(rect, id, Sense::click()).on_hover_text(tip);
@@ -23,18 +32,152 @@ fn draw_pill_button(ui: &mut egui::Ui, id: egui::Id, rect: Rect, label: &str, ti
         t.field_bg
     };
     let fg = if accent { Color32::WHITE } else { t.text };
-    ui.painter().rect_filled(rect, 3.0, bg);
-    ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0, if accent { t.accent } else { t.field_border }), egui::StrokeKind::Inside);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, Tokens::ui(11.0), fg);
+    ui.painter().rect_filled(rect, 4.0, bg);
+    ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0, if accent { t.accent } else { t.field_border }), egui::StrokeKind::Inside);
+    ui.painter().with_clip_rect(rect.shrink(2.0)).text(rect.center(), Align2::CENTER_CENTER, label, Tokens::ui(11.0), fg);
     resp
 }
 
-fn pill_width(ui: &egui::Ui, label: &str, min_w: f32) -> f32 {
-    let text_w = ui.painter().layout_no_wrap(label.to_string(), Tokens::ui(11.0), Color32::WHITE).size().x;
-    (text_w + 14.0).max(min_w)
+#[derive(Clone, Copy)]
+enum PlanarGlyph {
+    Std(Icon),
+    ExpandSurface,
+    SearchMask,
+    CornerPin,
+    Motion,
 }
 
-/// Action rows shown at the top of a `planar_tracker` effect in Effect Controls.
+fn paint_glyph(painter: &egui::Painter, rect: Rect, glyph: PlanarGlyph, color: Color32) {
+    let p = |x: f32, y: f32| pos2(rect.left() + rect.width() * (x / 16.0), rect.top() + rect.height() * (y / 16.0));
+    let r = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(p(x0, y0), p(x1, y1));
+    match glyph {
+        PlanarGlyph::Std(ic) => icons::paint(painter, rect, ic, color),
+        PlanarGlyph::ExpandSurface => {
+            // Four crisp filled corner frame brackets
+            painter.rect_filled(r(1.5, 2.0, 6.5, 4.2), 0.5, color);
+            painter.rect_filled(r(1.5, 2.0, 3.7, 7.0), 0.5, color);
+            painter.rect_filled(r(9.5, 2.0, 14.5, 4.2), 0.5, color);
+            painter.rect_filled(r(12.3, 2.0, 14.5, 7.0), 0.5, color);
+            painter.rect_filled(r(1.5, 9.0, 3.7, 14.0), 0.5, color);
+            painter.rect_filled(r(1.5, 11.8, 6.5, 14.0), 0.5, color);
+            painter.rect_filled(r(12.3, 9.0, 14.5, 14.0), 0.5, color);
+            painter.rect_filled(r(9.5, 11.8, 14.5, 14.0), 0.5, color);
+        }
+        PlanarGlyph::SearchMask => {
+            // Filled polygon silhouette + solid '+' badge in bottom-right
+            painter.add(egui::Shape::convex_polygon(
+                vec![p(7.0, 1.8), p(12.4, 5.6), p(10.6, 11.4), p(3.8, 11.4), p(1.8, 5.8)],
+                color.gamma_multiply(0.82),
+                Stroke::NONE,
+            ));
+            painter.rect_filled(r(10.0, 11.0, 15.2, 12.6), 0.5, color);
+            painter.rect_filled(r(11.8, 9.2, 13.4, 14.4), 0.5, color);
+        }
+        PlanarGlyph::CornerPin => {
+            // Filled tilted perspective quad + 4 bold solid corner pin dots
+            painter.add(egui::Shape::convex_polygon(
+                vec![p(4.8, 4.0), p(10.8, 4.9), p(12.4, 11.2), p(3.6, 12.2)],
+                color.gamma_multiply(0.75),
+                Stroke::NONE,
+            ));
+            painter.rect_filled(r(2.8, 1.8, 5.8, 4.8), 0.8, color);
+            painter.rect_filled(r(9.6, 2.8, 12.6, 5.8), 0.8, color);
+            painter.rect_filled(r(1.6, 10.6, 4.6, 13.6), 0.8, color);
+            painter.rect_filled(r(11.2, 9.6, 14.2, 12.6), 0.8, color);
+        }
+        PlanarGlyph::Motion => {
+            // Filled 4-way move arrows
+            painter.rect_filled(r(7.0, 3.6, 9.0, 12.4), 0.5, color);
+            painter.rect_filled(r(3.6, 7.0, 12.4, 9.0), 0.5, color);
+            painter.add(egui::Shape::convex_polygon(vec![p(8.0, 1.0), p(5.0, 4.4), p(11.0, 4.4)], color, Stroke::NONE));
+            painter.add(egui::Shape::convex_polygon(vec![p(8.0, 15.0), p(11.0, 11.6), p(5.0, 11.6)], color, Stroke::NONE));
+            painter.add(egui::Shape::convex_polygon(vec![p(1.0, 8.0), p(4.4, 11.0), p(4.4, 5.0)], color, Stroke::NONE));
+            painter.add(egui::Shape::convex_polygon(vec![p(15.0, 8.0), p(11.6, 5.0), p(11.6, 11.0)], color, Stroke::NONE));
+        }
+    }
+}
+
+fn draw_icon_button(ui: &mut egui::Ui, id: egui::Id, rect: Rect, glyph: PlanarGlyph, tip: &str, primary: bool, anim_on: bool, t: &Tokens) -> egui::Response {
+    let resp = ui.interact(rect, id, Sense::click()).on_hover_text(tip);
+    let hover_t = if anim_on {
+        ui.ctx().animate_bool_with_time(id.with("hov"), resp.hovered(), 0.12)
+    } else if resp.hovered() {
+        1.0
+    } else {
+        0.0
+    };
+    let (bg, fg) = if primary {
+        let base_bg = t.accent.gamma_multiply(0.22);
+        let hov_bg = t.accent;
+        let base_fg = t.accent;
+        let hov_fg = Color32::from_rgb(0x18, 0x12, 0x15);
+        (lerp_col(base_bg, hov_bg, hover_t), lerp_col(base_fg, hov_fg, hover_t))
+    } else {
+        let base_bg = Color32::from_white_alpha(12);
+        let hov_bg = t.accent.gamma_multiply(0.22);
+        let base_fg = t.text_dim;
+        let hov_fg = t.text;
+        (lerp_col(base_bg, hov_bg, hover_t), lerp_col(base_fg, hov_fg, hover_t))
+    };
+    ui.painter().rect_filled(rect, 5.0, bg);
+    let ico_r = Rect::from_center_size(rect.center(), vec2(13.0, 13.0));
+    paint_glyph(ui.painter(), ico_r, glyph, fg);
+    resp
+}
+
+fn bake_target_popup(
+    app: &FilmcraftApp,
+    resp: &egui::Response,
+    clip: ClipId,
+    idx: usize,
+    target_kind: &'static str,
+    header: &str,
+    actions: &mut Vec<(String, Value)>,
+) {
+    let ph = app.session.playhead();
+    let mut others: Vec<(ClipId, String)> = Vec::new();
+    let mut self_label = tl!("This clip").to_string();
+    if let Some(seq) = app.session.active_sequence() {
+        for (ti, tr) in seq.video_tracks.iter().enumerate().rev() {
+            let tname = if tr.name.is_empty() { format!("V{}", ti + 1) } else { tr.name.clone() };
+            for it in &tr.items {
+                if it.id == clip {
+                    self_label = format!("{tname} · {} ({})", it.name, tl!("this clip"));
+                } else if ph >= it.start && ph < it.end() {
+                    others.push((it.id, format!("{tname} · {}", it.name)));
+                }
+            }
+        }
+    }
+    egui::Popup::menu(resp).show(|ui| {
+        ui.label(egui::RichText::new(header).size(11.0).strong());
+        ui.separator();
+        if others.is_empty() {
+            ui.label(egui::RichText::new(tl!("Place a clip/image on another track (e.g. V2) at the playhead")).size(10.5).weak());
+        } else {
+            for (dest_id, label) in &others {
+                if ui.button(label).clicked() {
+                    actions.push((
+                        "planar.bake".into(),
+                        json!({"clip": clip.0, "effect": idx, "target": target_kind, "destClip": dest_id.0}),
+                    ));
+                    ui.close();
+                }
+            }
+        }
+        ui.separator();
+        if ui.button(&self_label).clicked() {
+            actions.push((
+                "planar.bake".into(),
+                json!({"clip": clip.0, "effect": idx, "target": target_kind, "destClip": clip.0}),
+            ));
+            ui.close();
+        }
+    });
+}
+
+/// Action rows shown at the top of a `planar_tracker` effect in Effect Controls (Option 2:
+/// native two-column Effect Controls grid with filled vector icons + hover tooltips).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn effect_controls_rows(
     app: &mut FilmcraftApp,
@@ -47,10 +190,14 @@ pub(crate) fn effect_controls_rows(
     actions: &mut Vec<(String, Value)>,
 ) {
     let t = app.tokens;
+    let anim_on = app.session.prefs.appearance.animations;
 
-    // Row 1: Track controls (or live progress + Stop while tracking)
+    // Row 1: Track | [<<] [<1] [1>] [>>]  (or live progress + Stop while tracking)
     let (r1, _) = ui.allocate_exact_size(vec2(body.width(), ROW_H), Sense::hover());
     crate::panels::effect_controls::row_line(ui, r1, &lane.vis, &t);
+    let lx = r1.min.x + 40.0;
+    let vx = r1.min.x + (r1.width() * 0.5).max(150.0);
+    crate::panels::effect_controls::row_label(ui, pos2(lx, r1.center().y), tl!("Track"), vx - 6.0 - lx, Tokens::ui(12.0), t.text);
 
     let active_job = app.session.planar_jobs.iter().find(|j| j.clip == clip && j.effect == idx).map(|pj| pj.job);
     if let Some(job_id) = active_job {
@@ -61,28 +208,28 @@ pub(crate) fn effect_controls_rows(
             .find(|j| j.id == job_id)
             .map(|j| (j.progress.done.load(Ordering::Relaxed), j.progress.total.load(Ordering::Relaxed)))
             .unwrap_or((0, 0));
+        let right = (r1.max.x - 10.0).max(vx + 72.0);
+        let stop_w = 50.0;
+        let stop_r = Rect::from_min_size(pos2(right - stop_w, r1.center().y - BTN_H * 0.5), vec2(stop_w, BTN_H));
+        let msg_r = Rect::from_min_max(pos2(vx, r1.min.y), pos2((stop_r.left() - 6.0).max(vx), r1.max.y));
         let msg = tlf!("Tracking {done}/{total}…", done = done, total = total);
-        ui.painter().text(pos2(r1.min.x + 28.0, r1.center().y), Align2::LEFT_CENTER, &msg, Tokens::ui(11.5), t.accent);
+        ui.painter().with_clip_rect(msg_r).text(msg_r.left_center(), Align2::LEFT_CENTER, &msg, Tokens::ui(11.0), t.accent);
         let stop_lbl = tl!("Stop");
-        let stop_w = pill_width(ui, stop_lbl, 52.0);
-        let stop_r = Rect::from_min_size(pos2((r1.max.x - stop_w - 8.0).max(r1.min.x + 120.0), r1.min.y + 3.0), vec2(stop_w, ROW_H - 6.0));
         if draw_pill_button(ui, egui::Id::unique(("planar-stop", clip.0, idx)), stop_r, stop_lbl, stop_lbl, true, &t).clicked() {
             actions.push(("jobs.cancel".into(), json!({"job": job_id})));
         }
         ui.ctx().request_repaint();
     } else {
-        let mut x = r1.min.x + 26.0;
-        let y = r1.min.y + 3.0;
-        let h = ROW_H - 6.0;
         let buttons = [
-            ("<<", tl!("Track backward"), "backward", None, 28.0),
-            ("<1", tl!("Track 1 frame backward"), "backward", Some(1u64), 26.0),
-            ("1>", tl!("Track 1 frame forward"), "forward", Some(1u64), 26.0),
-            (">>", tl!("Track forward"), "forward", None, 28.0),
+            (PlanarGlyph::Std(Icon::TrackMaskBack), tl!("Track backward"), "backward", None),
+            (PlanarGlyph::Std(Icon::TrackMaskBackFrame), tl!("Track 1 frame backward"), "backward", Some(1u64)),
+            (PlanarGlyph::Std(Icon::TrackMaskFwdFrame), tl!("Track 1 frame forward"), "forward", Some(1u64)),
+            (PlanarGlyph::Std(Icon::TrackMaskFwd), tl!("Track forward"), "forward", None),
         ];
-        for (i, (lbl, tip, dir, frames, w)) in buttons.into_iter().enumerate() {
-            let br = Rect::from_min_size(pos2(x, y), vec2(w, h));
-            let resp = draw_pill_button(ui, egui::Id::unique(("planar-trk", clip.0, idx, i)), br, lbl, tip, i == 3, &t);
+        let mut bx = vx;
+        for (i, (glyph, tip, dir, frames)) in buttons.into_iter().enumerate() {
+            let br = Rect::from_min_size(pos2(bx, r1.center().y - BTN_H * 0.5), vec2(BTN_W, BTN_H));
+            let resp = draw_icon_button(ui, egui::Id::unique(("planar-trk", clip.0, idx, i)), br, glyph, tip, i == 3, anim_on, &t);
             if resp.clicked() {
                 let mut payload = json!({"clip": clip.0, "effect": idx, "direction": dir});
                 if let Some(f) = frames {
@@ -90,58 +237,80 @@ pub(crate) fn effect_controls_rows(
                 }
                 actions.push(("planar.track".into(), payload));
             }
-            x += w + 4.0;
-        }
-        let exp_lbl = tl!("Expand Surface");
-        let avail = (r1.max.x - x - 8.0).max(0.0);
-        let exp_w = pill_width(ui, exp_lbl, 64.0).min(avail);
-        if exp_w >= 48.0 {
-            let exp_r = Rect::from_min_size(pos2(x + 2.0, y), vec2(exp_w, h));
-            if draw_pill_button(ui, egui::Id::unique(("planar-exp", clip.0, idx)), exp_r, exp_lbl, tl!("Fit planar surface to full frame"), false, &t).clicked() {
-                actions.push(("planar.expandSurface".into(), json!({"clip": clip.0, "effect": idx})));
-            }
+            bx += BTN_W + BTN_GAP;
         }
     }
 
-    // Row 2+: Search Mask + Bake outputs — measure labels dynamically and wrap cleanly onto rows
-    let bake_btns = [
-        (tl!("+ Search Mask"), tl!("Add polygon search spline to Planar Tracker"), "mask"),
-        (tl!("Bake Corner Pin"), tl!("Bake planar track to Corner Pin keyframes"), "cornerPin"),
-        (tl!("Bake Motion"), tl!("Bake planar track to Motion Position/Scale/Rotation"), "motion"),
-    ];
-    let left_pad = 26.0;
-    let right_pad = 6.0;
-    let max_row_w = (body.width() - left_pad - right_pad).max(80.0);
-    let mut rows_layout: Vec<Vec<(&str, &str, &str, f32)>> = vec![Vec::new()];
-    let mut cur_w = 0.0f32;
-    for (lbl, tip, kind) in bake_btns {
-        let w = pill_width(ui, lbl, 56.0).min(max_row_w);
-        if cur_w > 0.0 && cur_w + 4.0 + w > max_row_w {
-            rows_layout.push(Vec::new());
-            cur_w = 0.0;
-        }
-        if let Some(last) = rows_layout.last_mut() {
-            last.push((lbl, tip, kind, w));
-        }
-        cur_w += if cur_w > 0.0 { 4.0 + w } else { w };
+    // Row 2: Surface / Apply | [Expand] [+Mask] | [Corner Pin] [Motion]
+    let (r2, _) = ui.allocate_exact_size(vec2(body.width(), ROW_H), Sense::hover());
+    crate::panels::effect_controls::row_line(ui, r2, &lane.vis, &t);
+    crate::panels::effect_controls::row_label(ui, pos2(lx, r2.center().y), tl!("Surface / Apply"), vx - 6.0 - lx, Tokens::ui(12.0), t.text);
+
+    let mut bx = vx;
+    let expand_r = Rect::from_min_size(pos2(bx, r2.center().y - BTN_H * 0.5), vec2(BTN_W, BTN_H));
+    if draw_icon_button(
+        ui,
+        egui::Id::unique(("planar-act", clip.0, idx, "expand")),
+        expand_r,
+        PlanarGlyph::ExpandSurface,
+        tl!("Fit planar surface to full frame"),
+        false,
+        anim_on,
+        &t,
+    )
+    .clicked()
+    {
+        actions.push(("planar.expandSurface".into(), json!({"clip": clip.0, "effect": idx})));
     }
-    for row_items in rows_layout {
-        let (rr, _) = ui.allocate_exact_size(vec2(body.width(), ROW_H), Sense::hover());
-        crate::panels::effect_controls::row_line(ui, rr, &lane.vis, &t);
-        let y2 = rr.min.y + 3.0;
-        let h2 = ROW_H - 6.0;
-        let mut x2 = rr.min.x + left_pad;
-        for (lbl, tip, kind, w) in row_items {
-            let br = Rect::from_min_size(pos2(x2, y2), vec2(w, h2));
-            if draw_pill_button(ui, egui::Id::unique(("planar-act", clip.0, idx, kind)), br, lbl, tip, false, &t).clicked() {
-                match kind {
-                    "mask" => actions.push(("masks.add".into(), json!({"clip": clip.0, "effect": idx, "shape": "polygon"}))),
-                    _ => actions.push(("planar.bake".into(), json!({"clip": clip.0, "effect": idx, "target": kind}))),
-                }
-            }
-            x2 += w + 4.0;
-        }
+    bx += BTN_W + BTN_GAP;
+
+    let mask_r = Rect::from_min_size(pos2(bx, r2.center().y - BTN_H * 0.5), vec2(BTN_W, BTN_H));
+    if draw_icon_button(
+        ui,
+        egui::Id::unique(("planar-act", clip.0, idx, "mask")),
+        mask_r,
+        PlanarGlyph::SearchMask,
+        tl!("Add polygon search spline to Planar Tracker"),
+        false,
+        anim_on,
+        &t,
+    )
+    .clicked()
+    {
+        actions.push(("masks.add".into(), json!({"clip": clip.0, "effect": idx, "shape": "polygon"})));
     }
+    bx += BTN_W + 6.0;
+
+    // Subtle vertical divider separating surface tools from bake/apply actions
+    ui.painter().line_segment([pos2(bx, r2.center().y - 7.0), pos2(bx, r2.center().y + 7.0)], Stroke::new(1.0, t.separator));
+    bx += 7.0;
+
+    let cp_r = Rect::from_min_size(pos2(bx, r2.center().y - BTN_H * 0.5), vec2(BTN_W, BTN_H));
+    let cp_resp = draw_icon_button(
+        ui,
+        egui::Id::unique(("planar-act", clip.0, idx, "cornerPin")),
+        cp_r,
+        PlanarGlyph::CornerPin,
+        tl!("Bake planar track to Corner Pin keyframes"),
+        false,
+        anim_on,
+        &t,
+    );
+    bake_target_popup(app, &cp_resp, clip, idx, "cornerPin", tl!("Apply Corner Pin to…"), actions);
+    bx += BTN_W + BTN_GAP;
+
+    let mot_r = Rect::from_min_size(pos2(bx, r2.center().y - BTN_H * 0.5), vec2(BTN_W, BTN_H));
+    let mot_resp = draw_icon_button(
+        ui,
+        egui::Id::unique(("planar-act", clip.0, idx, "motion")),
+        mot_r,
+        PlanarGlyph::Motion,
+        tl!("Bake planar track to Motion Position/Scale/Rotation"),
+        false,
+        anim_on,
+        &t,
+    );
+    bake_target_popup(app, &mot_resp, clip, idx, "motion", tl!("Apply Motion to…"), actions);
 }
 
 /// Interactive Planar Surface & 8×8 perspective grid overlay on the Program Monitor.

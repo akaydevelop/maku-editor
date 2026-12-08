@@ -19,6 +19,10 @@ Builds made with craft-fonts (CRAFT_FONTS_DIR; all official releases) also embed
 https://github.com/storytold/craft-fonts/blob/main/ATTRIBUTION.md (BIZ UDPGothic, Shippori Mincho,
 BIZ UDMincho, Noto Sans CJK SC, Noto Sans Arabic, Noto Sans Thai, Noto Sans Georgian) — OFL-1.1. Their licence texts ship with the packages as OFL-<family>.txt.
 Public-domain film and NASA frames and CC0 music shown in README screenshots (docs/images/) — public domain / CC0-1.0. See ATTRIBUTION.md.
+Packages with the Roto Matte helper (maku-sam2) also ship ONNX Runtime (MIT; Microsoft Corporation) with
+its third-party notices, Dawn (BSD-3-Clause; The Dawn & Tint Authors) and, on Windows, the DirectX Shader
+Compiler (NCSA; Microsoft Corporation, LLVM Team). Their texts are in packaging/third-party/sam2-helper/
+and ship next to the helper. ONNX Runtime contains Eigen (MPL-2.0), source at https://gitlab.com/libeigen/eigen.
 
 
 egui icon font subset (dependency asset)

@@ -401,13 +401,20 @@ pub fn transparency_grid(p: &egui::Painter, pic: Rect, visible: Rect) {
     p.add(egui::Shape::mesh(mesh));
 }
 
+/// How far the picture of `size` may be panned from the centre of `area`, per axis: anywhere
+/// that keeps a fifth of it (or of the area, when the picture is larger) in view, so a picture
+/// smaller than the monitor can be moved too.
+pub fn pan_limit(size: Vec2, area: Vec2) -> Vec2 {
+    ((size + area) / 2.0 - size.min(area) * 0.2).max(Vec2::ZERO)
+}
+
 /// The on-screen picture rect: fitted, or magnified about the area centre plus the (clamped) pan.
 pub fn picture_rect(area: Rect, fw: f32, fh: f32, v: &MonitorView, ppp: f32) -> Rect {
     match v.zoom {
         None => crate::panels::monitor::fit(area, fw, fh),
         Some(z) => {
             let size = vec2(fw * z / ppp.max(0.1), fh * z / ppp.max(0.1));
-            let max = ((size - area.size()) / 2.0).max(Vec2::ZERO);
+            let max = pan_limit(size, area.size());
             let pan = vec2(v.pan[0].clamp(-max.x, max.x), v.pan[1].clamp(-max.y, max.y));
             Rect::from_center_size(area.center() + pan, size)
         }
@@ -432,7 +439,7 @@ pub fn zoom_pan_input(app: &mut FilmcraftApp, ui: &mut egui::Ui, w: Which, area:
             let k = z / cur;
             // the point of the picture under the pointer stays under it
             let centre = p - (p - pic.center()) * k;
-            let max = ((pic.size() * k - area.size()) / 2.0).max(Vec2::ZERO);
+            let max = pan_limit(pic.size() * k, area.size());
             let v = view_mut(app, w);
             v.zoom = Some(z);
             v.pan = [(centre.x - area.center().x).clamp(-max.x, max.x), (centre.y - area.center().y).clamp(-max.y, max.y)];
@@ -458,7 +465,7 @@ pub fn zoom_pan_input(app: &mut FilmcraftApp, ui: &mut egui::Ui, w: Which, area:
     }
     if d != Vec2::ZERO && pic.width() > 0.0 && fw > 0.0 {
         let cur = pic.width() * ppp / fw;
-        let max = ((pic.size() - area.size()) / 2.0).max(Vec2::ZERO) + area.size() * 0.45;
+        let max = pan_limit(pic.size(), area.size());
         let v = view_mut(app, w);
         if v.zoom.is_none() {
             v.zoom = Some(cur.clamp(ZOOMS[0].1, ZOOMS[ZOOMS.len() - 1].1));
@@ -1050,10 +1057,15 @@ mod tests {
         v.pan = [10_000.0, 0.0];
         let r = picture_rect(area, 1920.0, 1080.0, &v, 2.0);
         assert!((r.width() - 960.0).abs() < 1e-3, "100% = one frame pixel per physical pixel");
-        assert!((r.min.x - 0.0).abs() < 1e-3, "pan clamped so the picture's left edge stays at the area's");
+        assert!(r.min.x > 0.0 && r.min.x < area.max.x, "pan clamped so part of the picture stays in view");
         v.zoom = Some(0.1);
+        v.pan = [0.0, 0.0];
+        let centred = picture_rect(area, 1920.0, 1080.0, &v, 1.0);
+        assert!((centred.center().x - 200.0).abs() < 1e-3, "an unpanned small picture is centred");
+        v.pan = [10_000.0, 0.0];
         let r = picture_rect(area, 1920.0, 1080.0, &v, 1.0);
-        assert!((r.center().x - 200.0).abs() < 1e-3, "a small picture stays centred");
+        assert!(r.center().x > centred.center().x, "a picture smaller than the monitor pans too");
+        assert!(r.intersects(area), "but never out of view");
     }
 
     #[test]

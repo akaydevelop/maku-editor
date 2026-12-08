@@ -1218,8 +1218,49 @@ fn panel_menu_path(p: PanelKind) -> &'static [&'static str] {
         | PanelKind::DialogueLeveler
         | PanelKind::FrameClipboard
         | PanelKind::Notebook => &["Window", "Extensions", NATIVE_GROUP],
+        // Mod: the everyday editing panels stay at the top of Window; the rest go in three
+        // submenus so the menu is a short list, not every panel at once.
+        PanelKind::AudioClipMixer | PanelKind::AudioTrackMixer | PanelKind::AudioMeters | PanelKind::EssentialSound | PanelKind::TextToSpeech => {
+            &["Window", "Audio Panels"]
+        }
+        PanelKind::LumetriColor | PanelKind::LumetriScopes | PanelKind::EssentialGraphics | PanelKind::Properties | PanelKind::Text => {
+            &["Window", "Color and Graphics"]
+        }
+        PanelKind::Libraries
+        | PanelKind::Metadata
+        | PanelKind::Events
+        | PanelKind::Progress
+        | PanelKind::Timecode
+        | PanelKind::ReferenceMonitor
+        | PanelKind::Script
+        | PanelKind::ProjectNotes => &["Window", "More Panels"],
         _ => &["Window"],
     }
+}
+
+/// Mod: the order of the panels at the top of Window: the editing panels in the order of the
+/// workflow (find media, look at it, cut it, adjust it), then the panels about the edit.
+fn panel_menu_rank(p: PanelKind) -> usize {
+    const TOP: [PanelKind; 11] = [
+        PanelKind::Project,
+        PanelKind::MediaBrowser,
+        PanelKind::Source,
+        PanelKind::Program,
+        PanelKind::Timeline,
+        PanelKind::Tools,
+        PanelKind::Effects,
+        PanelKind::EffectControls,
+        PanelKind::Markers,
+        PanelKind::History,
+        PanelKind::Info,
+    ];
+    let group = match panel_menu_path(p).get(1).copied() {
+        Some("Audio Panels") => 0,
+        Some("Color and Graphics") => 1,
+        Some("More Panels") => 2,
+        _ => 3,
+    };
+    TOP.iter().position(|&k| k == p).unwrap_or(TOP.len() + group)
 }
 
 /// Mod: Window ▸ Extensions groups, by what the extension does, matched on its id (vendor and
@@ -1434,7 +1475,9 @@ pub fn menu_items_for(session: &filmcraft_engine::Session) -> Vec<MenuItem> {
             checked: None,
         });
     }
-    for p in PanelKind::ALL {
+    let mut panels = PanelKind::ALL;
+    panels.sort_by_key(|&p| panel_menu_rank(p));
+    for p in panels {
         out.push(MenuItem {
             id: panel_command_id(p),
             label: p.title().into(),
@@ -1669,11 +1712,19 @@ fn menu_level(
     labels: &filmcraft_engine::settings::LabelPrefs,
 ) {
     let mut subs: Vec<&str> = Vec::new();
+    // Mod: Window's top level separates its runs of submenus from its runs of panels.
+    let separate = depth == 1 && items.first().and_then(|it| it.path.first()).is_some_and(|top| top == "Window");
+    let mut last_was_sub: Option<bool> = None;
     for it in items {
-        if let Some(sub) = it.path.get(depth).map(String::as_str) {
-            if subs.contains(&sub) {
-                continue;
-            }
+        let sub = it.path.get(depth).map(String::as_str);
+        if sub.is_some_and(|s| subs.contains(&s)) {
+            continue;
+        }
+        if separate && last_was_sub.is_some_and(|was| was != sub.is_some()) {
+            ui.separator();
+        }
+        last_was_sub = Some(sub.is_some());
+        if let Some(sub) = sub {
             subs.push(sub);
             let inner: Vec<&MenuItem> = items.iter().copied().filter(|x| x.path.get(depth).map(String::as_str) == Some(sub)).collect();
             let language = ui.ctx().data(|d| d.get_temp::<crate::i18n::Language>(egui::Id::unique("interface-language"))).unwrap_or_default();
@@ -1961,7 +2012,8 @@ mod tests {
             assert!(ws.iter().any(|it| it.id == id && it.checked.is_none()), "no workspace {name}");
         }
         assert!(!ws.iter().any(|it| it.id == "window.workspace.script"));
-        assert!(items.iter().any(|it| it.id == "window.panel.Script" && it.path == ["Window"] && it.label == "Lined Script"));
+        assert!(items.iter().any(|it| it.id == "window.panel.Script" && it.path == ["Window", "More Panels"] && it.label == "Lined Script"));
+        assert!(items.iter().any(|it| it.id == "window.panel.Timeline" && it.path == ["Window"]));
         let editing = ws.iter().position(|it| it.label == "Editing");
         let reset = ws.iter().position(|it| it.id == "window.workspace.reset");
         assert!(matches!((editing, reset), (Some(e), Some(r)) if e < r), "workspaces come before the layout commands");

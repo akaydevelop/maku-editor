@@ -20,8 +20,8 @@ use crate::dock::PanelKind;
 use crate::icons::{self, Icon};
 use crate::theme::Tokens;
 
-// Category accent colors matching FX.palette's `ItemAppearance.cs`.
-const COL_ALL: Color32 = Color32::from_rgb(0xAD, 0xB5, 0xFF);
+// Category accent colors (All uses Maku's #EC7F94 brand pink).
+const COL_ALL: Color32 = Color32::from_rgb(0xEC, 0x7F, 0x94);
 const COL_VIDEO: Color32 = Color32::from_rgb(0x58, 0xE0, 0xB5);
 const COL_AUDIO: Color32 = Color32::from_rgb(0xFF, 0xBC, 0x70);
 const COL_TRANSITION: Color32 = Color32::from_rgb(0xFF, 0x88, 0xB0);
@@ -30,6 +30,42 @@ const COL_PROJECT: Color32 = Color32::from_rgb(0x73, 0xBC, 0xFF);
 const COL_FAVORITE: Color32 = Color32::from_rgb(0xF4, 0xD2, 0x6A);
 const COL_LABEL: Color32 = Color32::from_rgb(0xE5, 0xA1, 0xED);
 const COL_CHAIN: Color32 = Color32::from_rgb(0x73, 0xDC, 0xEC);
+const COL_ASSET: Color32 = Color32::from_rgb(0xA8, 0xE0, 0x6C);
+
+fn lighten(c: Color32, t: f32) -> Color32 {
+    let blend = |ch: u8| -> u8 { (ch as f32 + (255.0 - ch as f32) * t).clamp(0.0, 255.0).round() as u8 };
+    Color32::from_rgba_unmultiplied(blend(c.r()), blend(c.g()), blend(c.b()), c.a())
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let f = |x: u8, y: u8| -> u8 { (x as f32 + (y as f32 - x as f32) * t).clamp(0.0, 255.0).round() as u8 };
+    Color32::from_rgba_unmultiplied(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()), f(a.a(), b.a()))
+}
+
+/// Draw a crisp filled 5-point star centered at `center` (triangulated from center so it renders
+/// cleanly without convex-hull artifacts).
+fn paint_filled_star(painter: &egui::Painter, center: egui::Pos2, outer_r: f32, color: Color32) {
+    let inner_r = outer_r * 0.43;
+    let pts: Vec<egui::Pos2> = (0..10)
+        .map(|i| {
+            let angle = (-90.0 + i as f32 * 36.0).to_radians();
+            let r = if i % 2 == 0 { outer_r } else { inner_r };
+            pos2(center.x + r * angle.cos(), center.y + r * angle.sin())
+        })
+        .collect();
+    for i in 0..10 {
+        let a = pts[i];
+        let b = pts[(i + 1) % 10];
+        painter.add(egui::Shape::convex_polygon(vec![center, a, b], color, Stroke::NONE));
+    }
+}
+
+/// Draw a compact filled lightning bolt inside `rect` for the GPU-accelerated badge.
+fn paint_filled_bolt(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let p = |nx: f32, ny: f32| pos2(rect.left() + rect.width() * nx, rect.top() + rect.height() * ny);
+    painter.add(egui::Shape::convex_polygon(vec![p(0.60, 0.0), p(0.08, 0.56), p(0.50, 0.56)], color, Stroke::NONE));
+    painter.add(egui::Shape::convex_polygon(vec![p(0.40, 1.0), p(0.92, 0.44), p(0.50, 0.44)], color, Stroke::NONE));
+}
 
 const SEARCH_ID_SALT: &str = "fx-palette-search";
 
@@ -42,19 +78,22 @@ pub enum FxPaletteTab {
     Audio,
     Transitions,
     Presets,
+    /// Layers the palette creates (Adjustment Layer, Color Matte, Text Layer).
+    Assets,
     Project,
     Labels,
     Chains,
 }
 
 impl FxPaletteTab {
-    const ALL: [FxPaletteTab; 9] = [
+    const ALL: [FxPaletteTab; 10] = [
         FxPaletteTab::All,
         FxPaletteTab::Favorites,
         FxPaletteTab::Video,
         FxPaletteTab::Audio,
         FxPaletteTab::Transitions,
         FxPaletteTab::Presets,
+        FxPaletteTab::Assets,
         FxPaletteTab::Project,
         FxPaletteTab::Labels,
         FxPaletteTab::Chains,
@@ -68,6 +107,7 @@ impl FxPaletteTab {
             FxPaletteTab::Audio => "audio",
             FxPaletteTab::Transitions => "transitions",
             FxPaletteTab::Presets => "presets",
+            FxPaletteTab::Assets => "assets",
             FxPaletteTab::Project => "project",
             FxPaletteTab::Labels => "labels",
             FxPaletteTab::Chains => "chains",
@@ -82,6 +122,7 @@ impl FxPaletteTab {
             FxPaletteTab::Audio => tl!("Audio"),
             FxPaletteTab::Transitions => tl!("Transitions"),
             FxPaletteTab::Presets => tl!("Presets"),
+            FxPaletteTab::Assets => tl!("Assets"),
             FxPaletteTab::Project => tl!("Project"),
             FxPaletteTab::Labels => tl!("Labels"),
             FxPaletteTab::Chains => tl!("Chains"),
@@ -96,6 +137,7 @@ impl FxPaletteTab {
             FxPaletteTab::Audio => COL_AUDIO,
             FxPaletteTab::Transitions => COL_TRANSITION,
             FxPaletteTab::Presets => COL_PRESET,
+            FxPaletteTab::Assets => COL_ASSET,
             FxPaletteTab::Project => COL_PROJECT,
             FxPaletteTab::Labels => COL_LABEL,
             FxPaletteTab::Chains => COL_CHAIN,
@@ -291,6 +333,7 @@ fn parse_slash_filter(raw: &str) -> (Option<FxPaletteTab>, &str) {
         "/a" | "/audio" => Some(FxPaletteTab::Audio),
         "/t" | "/tr" | "/trans" | "/transitions" => Some(FxPaletteTab::Transitions),
         "/p" | "/preset" | "/presets" => Some(FxPaletteTab::Presets),
+        "/r" | "/asset" | "/assets" => Some(FxPaletteTab::Assets),
         "/i" | "/proj" | "/project" | "/item" => Some(FxPaletteTab::Project),
         "/l" | "/label" | "/labels" => Some(FxPaletteTab::Labels),
         "/c" | "/chain" | "/chains" | "/alias" => Some(FxPaletteTab::Chains),
@@ -476,9 +519,30 @@ fn build_catalog(app: &FilmcraftApp, active_tab: FxPaletteTab, query: &str, sel:
 
     // 4. Smart Synthetic Assets & Quick Timeline Actions
     for (synth, title, canonical, sub, icon, extra) in [
-        ("adjustment_layer", tl!("Adjustment Layer"), "Adjustment Layer|Camada de ajuste|Capa de ajuste", tl!("Smart placement above selection"), Icon::Adjust, "adjustment layer camada ajuste synthetic"),
-        ("color_matte", tl!("Color Matte"), "Color Matte|Cor fosca|Color mate", tl!("Smart placement above selection"), Icon::Square, "color matte fosco cores solid synthetic"),
-        ("text_layer", tl!("Text Layer"), "Text Layer|Camada de texto|Capa de texto", tl!("Smart placement above selection"), Icon::Type, "text title layer texto titulo synthetic"),
+        (
+            "adjustment_layer",
+            tl!("Adjustment Layer"),
+            "Adjustment Layer|Camada de ajuste|Capa de ajuste",
+            tl!("Smart placement above selection"),
+            Icon::Adjust,
+            "adjustment layer camada ajuste synthetic",
+        ),
+        (
+            "color_matte",
+            tl!("Color Matte"),
+            "Color Matte|Cor fosca|Color mate",
+            tl!("Smart placement above selection"),
+            Icon::Square,
+            "color matte fosco cores solid synthetic",
+        ),
+        (
+            "text_layer",
+            tl!("Text Layer"),
+            "Text Layer|Camada de texto|Capa de texto",
+            tl!("Smart placement above selection"),
+            Icon::Type,
+            "text title layer texto titulo synthetic",
+        ),
     ] {
         entries.push(Entry {
             item: FxItemRef::Synthetic { synthetic: synth.into() },
@@ -486,8 +550,8 @@ fn build_catalog(app: &FilmcraftApp, active_tab: FxPaletteTab, query: &str, sel:
             canonical: canonical.to_string(),
             subtitle: sub.to_string(),
             badge: tl!("Asset"),
-            tab: FxPaletteTab::All,
-            color: COL_FAVORITE,
+            tab: FxPaletteTab::Assets,
+            color: COL_ASSET,
             swatch: None,
             icon,
             accelerated: false,
@@ -690,7 +754,25 @@ fn build_catalog(app: &FilmcraftApp, active_tab: FxPaletteTab, query: &str, sel:
     }
 
     ranked.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    if active_tab == FxPaletteTab::All {
+        // Mod: in All, keep each kind together under its own heading, the kinds ordered by their
+        // best match and each kind by score, so an asset never hides between two effects.
+        let mut order: Vec<Option<FxPaletteTab>> = Vec::new();
+        for e in &ranked {
+            if !order.contains(&e.section()) {
+                order.push(e.section());
+            }
+        }
+        ranked.sort_by_key(|e| order.iter().position(|s| *s == e.section()).unwrap_or(order.len()));
+    }
     ranked
+}
+
+impl Entry {
+    /// The heading this entry sits under in All; `None` for Repeat, which leads without one.
+    fn section(&self) -> Option<FxPaletteTab> {
+        (self.badge != tl!("Repeat")).then_some(self.tab)
+    }
 }
 
 fn execute_item(app: &mut FilmcraftApp, ctx: &egui::Context, item: &FxItemRef) -> Result<(), String> {
@@ -747,9 +829,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
         let mut hit = false;
         if let Some((pat, key)) = crate::menus::parse_shortcut("Ctrl+Space") {
             i.events.retain(|e| match e {
-                egui::Event::Key { key: k, modifiers: m, pressed: true, repeat, .. }
-                    if *k == key && crate::menus::chord_held(*m, *k, pat) =>
-                {
+                egui::Event::Key { key: k, modifiers: m, pressed: true, repeat, .. } if *k == key && crate::menus::chord_held(*m, *k, pat) => {
                     hit |= !repeat;
                     false
                 }
@@ -772,7 +852,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
         ctx.request_repaint();
     }
 
-    let width = (screen.width() - 48.0).clamp(360.0, 580.0);
+    let width = (screen.width() - 48.0).clamp(360.0, 640.0);
     let max_h = (screen.height() - 100.0).clamp(300.0, 500.0);
     let top_y = screen.top() + (screen.height() * 0.14).clamp(28.0, 120.0) + (1.0 - alpha_mul) * 8.0;
     let card_rect = Rect::from_min_size(pos2(screen.center().x - width * 0.5, top_y), vec2(width, max_h));
@@ -875,25 +955,22 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
 
     // Paint frosted backdrop and modal card in ONE Order::Foreground Area so the backdrop is
     // strictly behind the modal card and can never obfuscate it.
-    egui::Area::new(egui::Id::unique("fx-palette-modal"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| {
-            crate::widgets::paint_modal_backdrop(ui.painter(), screen, alpha_mul);
-            // Four click-outside strips around card_rect block clicks from leaking to panels behind.
-            let strips = [
-                Rect::from_min_max(screen.min, pos2(screen.max.x, card_rect.min.y)),
-                Rect::from_min_max(pos2(screen.min.x, card_rect.max.y), screen.max),
-                Rect::from_min_max(pos2(screen.min.x, card_rect.min.y), pos2(card_rect.min.x, card_rect.max.y)),
-                Rect::from_min_max(pos2(card_rect.max.x, card_rect.min.y), pos2(screen.max.x, card_rect.max.y)),
-            ];
-            for (si, strip) in strips.into_iter().enumerate() {
-                if strip.is_positive() && ui.interact(strip, egui::Id::unique(("fx-palette-scrim-strip", si)), Sense::click()).clicked() {
-                    should_close = true;
-                }
+    egui::Area::new(egui::Id::unique("fx-palette-modal")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+        crate::widgets::paint_modal_backdrop(ui.painter(), screen, alpha_mul);
+        // Four click-outside strips around card_rect block clicks from leaking to panels behind.
+        let strips = [
+            Rect::from_min_max(screen.min, pos2(screen.max.x, card_rect.min.y)),
+            Rect::from_min_max(pos2(screen.min.x, card_rect.max.y), screen.max),
+            Rect::from_min_max(pos2(screen.min.x, card_rect.min.y), pos2(card_rect.min.x, card_rect.max.y)),
+            Rect::from_min_max(pos2(card_rect.max.x, card_rect.min.y), pos2(screen.max.x, card_rect.max.y)),
+        ];
+        for (si, strip) in strips.into_iter().enumerate() {
+            if strip.is_positive() && ui.interact(strip, egui::Id::unique(("fx-palette-scrim-strip", si)), Sense::click()).clicked() {
+                should_close = true;
             }
+        }
 
-            let card_res = ui.scope_builder(egui::UiBuilder::new().max_rect(card_rect), |ui| {
+        let card_res = ui.scope_builder(egui::UiBuilder::new().max_rect(card_rect), |ui| {
             let frame = egui::Frame::new()
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(1.25, effective_tab.color().gamma_multiply(0.65)))
@@ -905,78 +982,121 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 ui.set_width(width - 20.0);
                 ui.set_max_height(max_h - 20.0);
 
-                // ---- Top Search Bar ----
-                ui.horizontal(|ui| {
-                    let (ico_r, _) = ui.allocate_exact_size(vec2(18.0, 26.0), Sense::hover());
-                    icons::paint(ui.painter(), Rect::from_center_size(ico_r.center(), vec2(14.0, 14.0)), Icon::Search, effective_tab.color());
+                // ---- Top Search Bar (Option B: full-width search field with integrated selection pill) ----
+                const FIELD_H: f32 = 30.0;
+                let row_w = ui.available_width();
+                let (field_r, _) = ui.allocate_exact_size(vec2(row_w, FIELD_H), Sense::hover());
+                ui.painter().rect(field_r, 7.0, t.control_well, Stroke::new(1.0, effective_tab.color().gamma_multiply(0.45)), StrokeKind::Inside);
+                let ico_r = Rect::from_center_size(pos2(field_r.left() + 15.0, field_r.center().y), vec2(14.0, 14.0));
+                icons::paint(ui.painter(), ico_r, Icon::Search, effective_tab.color());
 
-                    let pill_text = sel.pill_label();
-                    let pill_w = (pill_text.len() as f32 * 6.3 + 20.0).clamp(80.0, 160.0);
-                    let search_w = (ui.available_width() - pill_w - 14.0).max(120.0);
+                let pill_text = sel.pill_label();
+                let has_target = sel.video_clips > 0 || sel.audio_clips > 0 || sel.edit_points > 0;
+                let pill_fg = if has_target { lighten(effective_tab.color(), 0.42) } else { t.text_dim };
+                let pill_bg = if has_target { effective_tab.color().gamma_multiply(0.16) } else { Color32::from_white_alpha(15) };
+                let pill_galley = ui.painter().layout_no_wrap(pill_text, Tokens::ui(10.5), pill_fg);
+                let pill_w = (pill_galley.size().x + 18.0).clamp(64.0, (row_w * 0.42).max(120.0));
+                let pill_h = 22.0;
+                let pill_r = Rect::from_min_size(pos2(field_r.right() - pill_w - 4.0, field_r.center().y - pill_h * 0.5), vec2(pill_w, pill_h));
+                ui.painter().rect_filled(pill_r, 5.0, pill_bg);
+                ui.painter().galley(pos2(pill_r.center().x - pill_galley.size().x * 0.5, pill_r.center().y - pill_galley.size().y * 0.5), pill_galley, pill_fg);
 
-                    let search_id = egui::Id::unique(SEARCH_ID_SALT);
-                    let edit = egui::TextEdit::singleline(&mut state.query)
-                        .id(search_id)
-                        .frame(egui::Frame::NONE)
-                        .font(Tokens::ui(15.0))
-                        .desired_width(search_w)
-                        .hint_text(tl!("Search FX, transitions, presets, /v /a /t /p /l /c…"));
-                    let search_resp = crate::widgets::accessible_name(ui.add(edit), tl!("FX Palette search"));
-                    app.auto.add("fxPalette.search", search_resp.rect, tl!("FX Palette search"));
-                    if state.just_opened {
-                        search_resp.request_focus();
-                        state.just_opened = false;
-                    }
-                    if search_resp.changed() {
-                        state.selected = 0;
-                        state.scroll_to_selected = true;
-                    }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let has_target = sel.video_clips > 0 || sel.audio_clips > 0 || sel.edit_points > 0;
-                        let pill_bg = if has_target { effective_tab.color().gamma_multiply(0.18) } else { t.control_well };
-                        let pill_fg = if has_target { t.text } else { t.text_dim };
-                        egui::Frame::new()
-                            .fill(pill_bg)
-                            .stroke(Stroke::new(1.0, if has_target { effective_tab.color().gamma_multiply(0.45) } else { t.separator }))
-                            .corner_radius(10.0)
-                            .inner_margin(egui::Margin::symmetric(8, 3))
-                            .show(ui, |ui| {
-                                ui.label(egui::RichText::new(pill_text).size(10.5).color(pill_fg));
-                            });
-                    });
-                });
+                let edit_r = Rect::from_min_max(pos2(field_r.left() + 30.0, field_r.top()), pos2((pill_r.left() - 8.0).max(field_r.left() + 60.0), field_r.bottom()));
+                let search_id = egui::Id::unique(SEARCH_ID_SALT);
+                let edit = egui::TextEdit::singleline(&mut state.query)
+                    .id(search_id)
+                    .frame(egui::Frame::NONE)
+                    .font(Tokens::ui(13.5))
+                    .vertical_align(egui::Align::Center)
+                    .desired_width(edit_r.width())
+                    .hint_text(tl!("Search FX, transitions, presets, /v /a /t /p /r /l /c…"));
+                let search_resp = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(edit_r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                        crate::widgets::accessible_name(ui.add_sized(edit_r.size(), edit), tl!("FX Palette search"))
+                    })
+                    .inner;
+                app.auto.add("fxPalette.search", search_resp.rect, tl!("FX Palette search"));
+                if state.just_opened {
+                    search_resp.request_focus();
+                    state.just_opened = false;
+                }
+                if search_resp.changed() {
+                    state.selected = 0;
+                    state.scroll_to_selected = true;
+                }
 
                 ui.add_space(6.0);
 
-                // ---- Category Filter Pills ----
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                    for tab in FxPaletteTab::ALL {
-                        let active = effective_tab == tab;
-                        let accent = tab.color();
-                        let label = if tab == FxPaletteTab::Favorites { format!("★ {}", tab.label()) } else { tab.label().to_string() };
-                        let fill = if active { accent.gamma_multiply(0.24) } else { t.control_well };
-                        let stroke = Stroke::new(1.0, if active { accent } else { t.separator });
-                        let fg = if active { t.text } else { t.text_dim };
-                        let btn = egui::Button::new(egui::RichText::new(&label).size(11.0).color(fg))
-                            .fill(fill)
-                            .stroke(stroke)
-                            .corner_radius(6.0)
-                            .min_size(vec2(0.0, 22.0));
-                        let r = ui.add(btn);
-                        app.auto.add(&format!("fxPalette.tab.{}", tab.id()), r.rect, &label);
-                        if r.clicked() {
-                            state.tab = tab;
-                            // Clear any leading slash filter when clicking a tab manually.
-                            if slash_tab.is_some() {
-                                state.query = effective_query.to_string();
+                // ---- Category Filter Pills (single row, flush edge-to-edge with animated highlight) ----
+                let anim_on = app.session.prefs.appearance.animations;
+                let tab_labels: Vec<&str> = FxPaletteTab::ALL.iter().map(|tab| tab.label()).collect();
+                let text_widths: Vec<f32> = FxPaletteTab::ALL
+                    .iter()
+                    .zip(&tab_labels)
+                    .map(|(&tab, &lbl)| {
+                        let tw = ui.painter().layout_no_wrap(lbl.to_string(), Tokens::ui(10.5), t.text).size().x;
+                        if tab == FxPaletteTab::Favorites { tw + 13.0 } else { tw }
+                    })
+                    .collect();
+                let gap = 4.0;
+                let gaps_total = gap * (tab_labels.len() - 1) as f32;
+                let natural_total: f32 = text_widths.iter().sum();
+                let extra_per_tab = ((row_w - natural_total - gaps_total) / tab_labels.len() as f32).max(10.0);
+                let mut tab_widths: Vec<f32> = text_widths.iter().map(|w| (w + extra_per_tab).floor()).collect();
+                let sum_w: f32 = tab_widths.iter().sum::<f32>() + gaps_total;
+                if sum_w <= row_w + 1.0 && let Some(last) = tab_widths.last_mut() {
+                    *last += row_w - sum_w;
+                }
+
+                egui::ScrollArea::horizontal().id_salt("fx-palette-tabs").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(
+                    ui,
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(gap, 0.0);
+                            for ((tab, &label), &tw) in FxPaletteTab::ALL.into_iter().zip(&tab_labels).zip(&tab_widths) {
+                                let active = effective_tab == tab;
+                                let (r_rect, r) = ui.allocate_exact_size(vec2(tw, 23.0), Sense::click());
+                                let active_t = if anim_on {
+                                    ctx.animate_bool_with_time(egui::Id::unique(("fxp-tab-anim", tab.id())), active, 0.14)
+                                } else if active {
+                                    1.0
+                                } else {
+                                    0.0
+                                };
+                                let accent = tab.color();
+                                let base_bg = if r.hovered() && !active { t.hover } else { t.control_well };
+                                let fill = lerp_color(base_bg, accent.gamma_multiply(0.22), active_t);
+                                let border = lerp_color(t.separator, accent, active_t);
+                                let fg = lerp_color(if r.hovered() { t.text } else { t.text_dim }, lighten(accent, 0.72), active_t);
+                                ui.painter().rect(r_rect, 6.0, fill, Stroke::new(1.0, border), StrokeKind::Inside);
+
+                                let g = ui.painter().layout_no_wrap(label.to_string(), Tokens::ui(10.5), fg);
+                                if tab == FxPaletteTab::Favorites {
+                                    let content_w = 9.0 + 4.0 + g.size().x;
+                                    let start_x = r_rect.center().x - content_w * 0.5;
+                                    let star_col = lerp_color(fg, COL_FAVORITE, active_t.max(0.55));
+                                    paint_filled_star(ui.painter(), pos2(start_x + 4.5, r_rect.center().y), 4.5, star_col);
+                                    ui.painter().galley(pos2(start_x + 13.0, r_rect.center().y - g.size().y * 0.5), g, fg);
+                                } else {
+                                    ui.painter().galley(pos2(r_rect.center().x - g.size().x * 0.5, r_rect.center().y - g.size().y * 0.5), g, fg);
+                                }
+
+                                if active && state.scroll_to_selected {
+                                    r.scroll_to_me(None);
+                                }
+                                app.auto.add(&format!("fxPalette.tab.{}", tab.id()), r_rect, label);
+                                if r.clicked() {
+                                    state.tab = tab;
+                                    if slash_tab.is_some() {
+                                        state.query = effective_query.to_string();
+                                    }
+                                    state.selected = 0;
+                                    state.scroll_to_selected = true;
+                                }
                             }
-                            state.selected = 0;
-                            state.scroll_to_selected = true;
-                        }
-                    }
-                });
+                        });
+                    },
+                );
 
                 ui.add_space(6.0);
                 ui.separator();
@@ -999,16 +1119,25 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                             ui.add_space(36.0);
                             ui.vertical_centered(|ui| {
                                 ui.label(egui::RichText::new(tl!("No matching items")).color(t.text_dim).size(13.0));
-                                ui.label(
-                                    egui::RichText::new(tl!("Try /v, /a, /t, /p, /i, /l, /c, or clear the search filter"))
-                                        .color(t.text_faint)
-                                        .size(11.0),
-                                );
+                                ui.label(egui::RichText::new(tl!("Try /v, /a, /t, /p, /i, /l, /c, or clear the search filter")).color(t.text_faint).size(11.0));
                             });
                             return;
                         }
                         let shift_held = ui.input(|i| i.modifiers.shift);
+                        let mut last_section: Option<Option<FxPaletteTab>> = None;
                         for (idx, entry) in items.iter().enumerate() {
+                            // Mod: a heading wherever the kind changes in All (see `build_catalog`).
+                            if effective_tab == FxPaletteTab::All
+                                && last_section.is_some_and(|s| s != entry.section())
+                                && let Some(sec) = entry.section()
+                            {
+                                let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+                                let g = ui.painter().layout_no_wrap(sec.label().to_uppercase(), Tokens::semibold(9.5), t.text_dim);
+                                let gw = g.size().x;
+                                ui.painter().galley(pos2(hr.left() + 8.0, hr.center().y - g.size().y * 0.5 + 2.0), g, t.text_dim);
+                                ui.painter().hline((hr.left() + 16.0 + gw)..=(hr.right() - 8.0), hr.center().y + 2.0, Stroke::new(1.0, t.separator));
+                            }
+                            last_section = Some(entry.section());
                             let selected = idx == state.selected;
                             let fav = app.session.prefs.fx_palette.is_favorite(&entry.item);
                             let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click_and_drag());
@@ -1044,18 +1173,19 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                                 icons::paint(ui.painter(), Rect::from_center_size(ico_center, vec2(15.0, 15.0)), entry.icon, icon_color);
                             }
 
-                            // Right-side controls: Favorite star + Badge + GPU lightning + Alt+1..9 slot hint.
+                            // Right-side controls: Filled Favorite star + Badge (fused GPU pair when accelerated) + Alt+1..9 slot hint.
                             let star_rect = Rect::from_center_size(pos2(row_rect.right() - 16.0, row_rect.center().y), vec2(22.0, 22.0));
                             let star_resp = ui.interact(star_rect, egui::Id::unique(("fxp-star", idx)), Sense::click());
                             let star_vis = fav || selected || ui.rect_contains_pointer(row_rect);
                             if star_vis {
-                                ui.painter().text(
-                                    star_rect.center(),
-                                    Align2::CENTER_CENTER,
-                                    if fav { "★" } else { "☆" },
-                                    Tokens::ui(13.0),
-                                    if fav { COL_FAVORITE } else { t.text_faint },
-                                );
+                                let star_col = if fav {
+                                    COL_FAVORITE
+                                } else if star_resp.hovered() {
+                                    COL_FAVORITE.gamma_multiply(0.75)
+                                } else {
+                                    Color32::from_white_alpha(64)
+                                };
+                                paint_filled_star(ui.painter(), star_rect.center(), 5.6, star_col);
                             }
                             app.auto.add(&format!("fxPalette.star.{idx}"), star_rect, tl!("Favorite"));
                             if star_resp.clicked() {
@@ -1065,22 +1195,44 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                             let badge_galley = ui.painter().layout_no_wrap(entry.badge.to_string(), Tokens::ui(10.0), entry.color);
                             let badge_w = badge_galley.size().x + 12.0;
                             let badge_rect = Rect::from_min_size(pos2(star_rect.left() - badge_w - 6.0, row_rect.center().y - 9.0), vec2(badge_w, 18.0));
-                            ui.painter().rect_filled(badge_rect, 4.0, entry.color.gamma_multiply(0.14));
-                            ui.painter().galley(pos2(badge_rect.left() + 6.0, badge_rect.center().y - badge_galley.size().y * 0.5), badge_galley, entry.color);
 
                             let mut right_edge = badge_rect.left() - 6.0;
                             if entry.accelerated {
-                                ui.painter().text(pos2(right_edge - 6.0, row_rect.center().y), Align2::CENTER_CENTER, "⚡", Tokens::ui(10.5), COL_FAVORITE);
-                                right_edge -= 16.0;
+                                // Option B: two-tone fused pill sharing the category's exact hue and 18px height.
+                                let gpu_fg = lighten(entry.color, 0.52);
+                                let g = ui.painter().layout_no_wrap("GPU".into(), Tokens::semibold(9.0), gpu_fg);
+                                let bolt_w = 7.0;
+                                let gpu_w = 5.0 + bolt_w + 3.0 + g.size().x + 5.0;
+                                let gpu_rect = Rect::from_min_size(pos2(badge_rect.left() - gpu_w, badge_rect.top()), vec2(gpu_w, 18.0));
+                                let left_r = egui::CornerRadius { nw: 4, sw: 4, ne: 0, se: 0 };
+                                let right_r = egui::CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 };
+                                ui.painter().rect_filled(gpu_rect, left_r, entry.color.gamma_multiply(0.28));
+                                ui.painter().rect_filled(badge_rect, right_r, entry.color.gamma_multiply(0.14));
+                                let bolt_r = Rect::from_min_size(pos2(gpu_rect.left() + 5.0, gpu_rect.center().y - 4.5), vec2(bolt_w, 9.0));
+                                paint_filled_bolt(ui.painter(), bolt_r, gpu_fg);
+                                ui.painter().galley(pos2(bolt_r.right() + 3.0, gpu_rect.center().y - g.size().y * 0.5), g, gpu_fg);
+                                ui.painter().galley(pos2(badge_rect.left() + 6.0, badge_rect.center().y - badge_galley.size().y * 0.5), badge_galley, entry.color);
+                                ui.interact(gpu_rect, egui::Id::unique(("fxp-gpu", idx)), Sense::hover())
+                                    .on_hover_text(tl!("GPU-accelerated: renders on the graphics card and plays back in real time"));
+                                right_edge = gpu_rect.left() - 6.0;
+                            } else {
+                                ui.painter().rect_filled(badge_rect, 4.0, entry.color.gamma_multiply(0.14));
+                                ui.painter().galley(pos2(badge_rect.left() + 6.0, badge_rect.center().y - badge_galley.size().y * 0.5), badge_galley, entry.color);
                             }
                             if idx < 9 {
-                                let hint = format!("{}", idx + 1);
-                                ui.painter().text(pos2(right_edge - 6.0, row_rect.center().y), Align2::CENTER_CENTER, hint, Tokens::ui(9.5), t.text_faint);
-                                right_edge -= 14.0;
+                                let hint = format!("Alt+{}", idx + 1);
+                                let g = ui.painter().layout_no_wrap(hint, Tokens::ui(9.0), t.text_faint);
+                                let hr = Rect::from_min_size(pos2(right_edge - g.size().x, row_rect.center().y - g.size().y * 0.5), g.size());
+                                ui.painter().galley(hr.min, g, t.text_faint);
+                                ui.interact(hr, egui::Id::unique(("fxp-slot", idx)), Sense::hover()).on_hover_text(tl!("Apply this result with this shortcut"));
+                                right_edge = hr.left() - 8.0;
                             }
 
                             // Name + Subtitle clipped cleanly before right-side badges.
-                            let text_rect = Rect::from_min_max(pos2(row_rect.left() + 36.0, row_rect.top()), pos2(right_edge.max(row_rect.left() + 80.0), row_rect.bottom()));
+                            let text_rect = Rect::from_min_max(
+                                pos2(row_rect.left() + 36.0, row_rect.top()),
+                                pos2(right_edge.max(row_rect.left() + 80.0), row_rect.bottom()),
+                            );
                             let tp = ui.painter().with_clip_rect(text_rect);
                             tp.text(pos2(text_rect.left(), row_rect.top() + 11.5), Align2::LEFT_CENTER, &entry.name, Tokens::semibold(12.5), t.text);
                             tp.text(pos2(text_rect.left(), row_rect.top() + 24.5), Align2::LEFT_CENTER, &entry.subtitle, Tokens::ui(10.0), t.text_dim);
@@ -1088,7 +1240,8 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                             app.auto.add(&format!("fxPalette.item.{idx}"), row_rect, &entry.name);
 
                             if resp.clicked() && !star_resp.clicked() {
-                                let close_after = if shift_held { !app.session.prefs.fx_palette.close_on_apply } else { app.session.prefs.fx_palette.close_on_apply };
+                                let close_after =
+                                    if shift_held { !app.session.prefs.fx_palette.close_on_apply } else { app.session.prefs.fx_palette.close_on_apply };
                                 trigger_apply = Some((entry.item.clone(), close_after));
                             }
                             if resp.drag_started_by(egui::PointerButton::Primary) && start_drag_for(ui, &entry.item) {
@@ -1108,11 +1261,8 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                                     ui.close();
                                 }
                                 if ui.button(tl!("Add Alias…")).clicked() {
-                                    state.alias_draft = Some(AliasDraft {
-                                        trigger: String::new(),
-                                        target: entry.item.clone(),
-                                        target_name: entry.name.clone(),
-                                    });
+                                    state.alias_draft =
+                                        Some(AliasDraft { trigger: String::new(), target: entry.item.clone(), target_name: entry.name.clone() });
                                     ui.close();
                                 }
                                 if ui.button(tl!("Add to New Chain…")).clicked() {
@@ -1135,11 +1285,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
 
                 // ---- Footer Key Legend + Actions ----
                 ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(tl!("↵ Apply   ⇧↵ Keep open   ⇥ Category   Ctrl+D ★   Alt+1-9   Esc"))
-                            .size(10.0)
-                            .color(t.text_faint),
-                    );
+                    ui.label(egui::RichText::new(tl!("↵ Apply   ⇧↵ Keep open   ⇥ Category   Ctrl+D ★   Alt+1-9   Esc")).size(10.0).color(t.text_faint));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let gear = icons::button(ui, Icon::Gear, 20.0, false, &t, tl!("FX Palette settings"));
                         app.auto.add("fxPalette.settings", gear.rect, tl!("FX Palette settings"));
@@ -1155,9 +1301,9 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 });
             });
             app.auto.add("fxPalette.modal", frame_resp.response.rect, tl!("FX Palette"));
-            });
-            let _ = card_res;
         });
+        let _ = card_res;
+    });
 
     if let Some(fav_item) = trigger_fav
         && let Ok(val) = serde_json::to_value(&fav_item)
@@ -1259,12 +1405,8 @@ fn show_chain_drawer(app: &mut FilmcraftApp, ui: &mut egui::Ui, draft: &mut Chai
     ui.horizontal(|ui| {
         let can_save = !draft.name.trim().is_empty() && !draft.steps.is_empty();
         if ui.add_enabled(can_save, egui::Button::new(tl!("Save Chain"))).clicked() {
-            let chain = FxChain {
-                id: String::new(),
-                name: draft.name.trim().to_string(),
-                category: draft.category.trim().to_string(),
-                steps: draft.steps.clone(),
-            };
+            let chain =
+                FxChain { id: String::new(), name: draft.name.trim().to_string(), category: draft.category.trim().to_string(), steps: draft.steps.clone() };
             if let Ok(val) = serde_json::to_value(&chain) {
                 match app.session.execute("fxPalette.saveChain", val) {
                     Ok(_) => keep_open = false,

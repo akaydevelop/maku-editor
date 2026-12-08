@@ -20,6 +20,8 @@ default = []
 whisper = ["filmcraft-engine/whisper", "filmcraft-engine/speech-download"]
 # Natural Text to Speech voices (Kokoro-82M on the CPU, downloaded on first use).
 neural-voices = ["filmcraft-engine/neural-voices"]
+# SAM 2.1 for Roto Matte, run by the maku-sam2 helper (build it with `-p filmcraft-segment --features filmcraft-segment/sam2`); model downloaded on request.
+sam2 = ["filmcraft-engine/sam2"]
 
 [dependencies]
 craft-control-protocol = { workspace = true }

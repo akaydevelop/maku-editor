@@ -3809,7 +3809,7 @@
 	Preset · {n} effect(s)	Ajuste preestablecido · {n} efecto(s)
 	Project item	Elemento del proyecto
 	Set clip label color	Definir color de etiqueta del clip
-	Search FX, transitions, presets, /v /a /t /p /l /c…	Buscar efectos, transiciones, preajustes, /v /a /t /p /l /c…
+	Search FX, transitions, presets, /v /a /t /p /r /l /c…	Buscar efectos, transiciones, preajustes, /v /a /t /p /r /l /c…
 	No matching items	Sin elementos coincidentes
 	Try /v, /a, /t, /p, /i, /l, /c, or clear the search filter	Prueba /v, /a, /t, /p, /i, /l, /c o borra el filtro de búsqueda
 	Apply & Keep Open	Aplicar y mantener abierto
@@ -3905,3 +3905,11 @@
 	Decontaminate Edge Colors	Descontaminar colores de borde
 	Invert Matte	Invertir mate
 	Roto Strokes	Trazos Roto
+
+	Track	Rastrear
+	Surface / Apply	Superficie / Aplicar
+	Apply Corner Pin to…	Aplicar Corner Pin en…
+	Apply Motion to…	Aplicar Movimiento en…
+	This clip	Este clip
+	this clip	este clip
+	Place a clip/image on another track (e.g. V2) at the playhead	Coloca una imagen/clip en otra pista (p. ej. V2) en el cabezal

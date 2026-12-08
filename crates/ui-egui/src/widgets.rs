@@ -532,13 +532,14 @@ impl CenteredDialog for egui::Window<'_> {
     }
 }
 
-/// Mod: frosted-glass dimmed vignette backdrop painted strictly behind modal popup dialogs
-/// (never behind right-click context menus or hamburger menus).
+/// Mod: frosted-glass backdrop (a blurred, dimmed still of the window, see [`crate::backdrop`])
+/// with a soft vignette, painted strictly behind modal popup dialogs (never behind right-click
+/// context menus or hamburger menus).
 pub fn paint_modal_backdrop(painter: &egui::Painter, screen: Rect, alpha_mul: f32) {
     let k = alpha_mul.clamp(0.0, 1.0);
-    // Deep frosted-charcoal dim that softens and recedes background workspace panels.
-    let base_a = (158.0 * k) as u8;
-    painter.rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(10, 11, 16, base_a));
+    if !crate::backdrop::paint(painter, screen, k) {
+        return;
+    }
     // Subtle outer vignette bands so the center popup pops visually.
     let edge_a = (46.0 * k) as u8;
     let edge_col = Color32::from_rgba_unmultiplied(4, 5, 8, edge_a);

@@ -1,0 +1,29 @@
+[package]
+name = "filmcraft-segment"
+description = "FilmCraft promptable segmentation: the SAM 2.1 model catalogue and (feature sam2) SAM 2.1 inference on ONNX Runtime with the WebGPU and CPU execution providers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# SAM 2.1 inference on ONNX Runtime (WebGPU on the GPU, CPU fallback). Off by default and in wasm builds.
+sam2 = ["dep:ort"]
+
+[dependencies]
+thiserror = { workspace = true }
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-rustls", "api-24", "webgpu"], optional = true }
+
+[[bin]]
+name = "maku-sam2"
+path = "src/bin/maku-sam2.rs"
+required-features = ["sam2"]
+
+[[example]]
+name = "sam2_probe"
+required-features = ["sam2"]

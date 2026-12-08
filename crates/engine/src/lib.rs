@@ -69,6 +69,7 @@ pub mod raw_settings;
 pub mod relink;
 pub mod remix;
 pub mod roto;
+pub mod sam_roto;
 pub mod scene_detect;
 pub mod scopes;
 pub mod script_commands;
@@ -697,6 +698,7 @@ impl Default for Session {
 
 impl Session {
     pub fn new(services: Arc<dyn Services>) -> Self {
+        crate::sam_roto::install();
         Self {
             project: Arc::new(Project::new("Untitled")),
             project_instance: Arc::new(()),

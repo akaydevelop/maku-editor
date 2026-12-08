@@ -4512,7 +4512,7 @@
 	Preset · {n} effect(s)	Predefinição · {n} efeito(s)
 	Project item	Item do projeto
 	Set clip label color	Definir cor da etiqueta do clipe
-	Search FX, transitions, presets, /v /a /t /p /l /c…	Buscar efeitos, transições, predefinições, /v /a /t /p /l /c…
+	Search FX, transitions, presets, /v /a /t /p /r /l /c…	Buscar efeitos, transições, predefinições, /v /a /t /p /r /l /c…
 	No matching items	Nenhum item correspondente
 	Try /v, /a, /t, /p, /i, /l, /c, or clear the search filter	Tente /v, /a, /t, /p, /i, /l, /c ou limpe o filtro de busca
 	Apply & Keep Open	Aplicar e manter aberto
@@ -4592,6 +4592,19 @@
 	Propagate matte backward using optical flow	Propagar fosco para trás usando fluxo óptico
 	Propagate matte forward using optical flow	Propagar fosco para frente usando fluxo óptico
 	Clear strokes on current frame	Limpar traços do quadro atual
+	Track the object backward with SAM 2.1	Rastrear o objeto para trás com o SAM 2.1
+	Track the object forward with SAM 2.1	Rastrear o objeto para frente com o SAM 2.1
+	Downloading SAM 2.1… {pct}%	Baixando o SAM 2.1… {pct}%
+	Model: classic colour matte (this build has no SAM 2.1)	Modelo: fosco clássico por cor (esta versão não tem o SAM 2.1)
+	Model: classic colour matte (SAM 2.1 failed to start; hover for why)	Modelo: fosco clássico por cor (o SAM 2.1 não iniciou; passe o mouse para ver o motivo)
+	Model: SAM 2.1 on the GPU	Modelo: SAM 2.1 na GPU
+	Model: SAM 2.1 on the CPU	Modelo: SAM 2.1 na CPU
+	Model: SAM 2.1 (starts on first use)	Modelo: SAM 2.1 (inicia no primeiro uso)
+	Model: classic colour matte	Modelo: fosco clássico por cor
+	Get SAM 2.1 ({mb} MB)	Baixar SAM 2.1 ({mb} MB)
+	Download	Baixar
+	Download {mb} MB from huggingface.co (Apache-2.0)?	Baixar {mb} MB de huggingface.co (Apache-2.0)?
+	Download Meta's SAM 2.1 segmentation model (Apache-2.0) once; Roto Matte then finds objects from a few strokes	Baixa uma vez o modelo de segmentação SAM 2.1 da Meta (Apache-2.0); depois o Roto Matte encontra objetos com poucos traços
 	Convert matte to editable Bézier Opacity mask	Converter fosco em máscara de opacidade Bézier editável
 	Roto Matte	Roto Matte
 	View Mode	Modo de visualização
@@ -4608,3 +4621,17 @@
 	Decontaminate Edge Colors	Descontaminar cores da borda
 	Invert Matte	Inverter fosco
 	Roto Strokes	Traços Roto
+	Audio Panels	Painéis de áudio
+	Color and Graphics	Cor e gráficos
+	More Panels	Mais painéis
+	Assets	Recursos
+	GPU-accelerated: renders on the graphics card and plays back in real time	Acelerado por GPU: renderiza na placa de vídeo e reproduz em tempo real
+	Apply this result with this shortcut	Aplica este resultado com este atalho
+
+	Track	Rastrear
+	Surface / Apply	Superfície / Aplicar
+	Apply Corner Pin to…	Aplicar Corner Pin em…
+	Apply Motion to…	Aplicar Movimento em…
+	This clip	Este clipe
+	this clip	este clipe
+	Place a clip/image on another track (e.g. V2) at the playhead	Coloque uma imagem/clipe em outra faixa (ex.: V2) no cursor

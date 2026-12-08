@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use filmcraft_geom::Vec2;
 use filmcraft_project::{EffectInstance, MaskPath, MaskVertex, ParamValue};
@@ -110,6 +110,10 @@ impl MatteCache {
         self.map.retain(|k, _| k.0 != stroke_hash);
         self.order.retain(|k| k.0 != stroke_hash);
     }
+    fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+    }
 }
 
 fn cache() -> &'static Mutex<MatteCache> {
@@ -133,6 +137,150 @@ pub fn put_cached_matte(stroke_hash: u64, tick: i64, matte: Arc<CachedMatte>) {
 
 pub fn invalidate_matte_cache(stroke_hash: u64) {
     cache().lock().unwrap_or_else(|e| e.into_inner()).invalidate_stroke_hash(stroke_hash);
+}
+
+/// Forget every cached matte, so the next render segments again (after a model arrives).
+pub fn clear_matte_cache() {
+    cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+// ------------------------------------------------------------------ Segmentation model hook
+
+/// Maximum width of mattes a segmentation model makes (sharper than the classic matte's).
+pub const ROTO_MODEL_W: usize = 960;
+
+/// A segmentation model that turns painted strokes into a matte: SAM 2.1 when the engine was
+/// built with it and the model is downloaded. The renderer and propagation ask it first and fall
+/// back to the classic colour matte when it is not [`ready`](RotoModel::ready) or returns `None`.
+pub trait RotoModel: Send + Sync {
+    /// Whether [`segment`](RotoModel::segment) can run now (the model is downloaded).
+    fn ready(&self) -> bool;
+    /// Foreground probability (`0..1`) on a `side`² grid that covers the whole frame, for an
+    /// sRGB RGBA8 frame (`w`×`h`), the strokes painted on it, and (when tracking) the previous
+    /// frame's matte (`pw`×`ph`). Returns `(side, grid)`, or `None` to use the classic matte.
+    fn segment(&self, w: usize, h: usize, rgba8: &[u8], strokes: &[RotoStroke], previous: Option<(usize, usize, &[f32])>) -> Option<(usize, Vec<f32>)>;
+}
+
+fn model_slot() -> &'static RwLock<Option<Arc<dyn RotoModel>>> {
+    static SLOT: OnceLock<RwLock<Option<Arc<dyn RotoModel>>>> = OnceLock::new();
+    SLOT.get_or_init(|| RwLock::new(None))
+}
+
+/// Install (or remove) the segmentation model. Cached mattes are dropped so they are remade.
+pub fn set_model(model: Option<Arc<dyn RotoModel>>) {
+    *model_slot().write().unwrap_or_else(|e| e.into_inner()) = model;
+    clear_matte_cache();
+}
+
+/// The installed segmentation model, when it can run now.
+pub fn ready_model() -> Option<Arc<dyn RotoModel>> {
+    model_slot().read().unwrap_or_else(|e| e.into_inner()).clone().filter(|m| m.ready())
+}
+
+/// Linear-light premultiplied [`Image`] → sRGB straight-alpha RGBA8 at most `max_w` wide.
+pub fn image_to_srgb8(img: &Image, max_w: usize) -> (usize, usize, Vec<u8>) {
+    let scale = (max_w as f32 / img.w.max(1) as f32).min(1.0);
+    let w = ((img.w as f32 * scale).round() as usize).clamp(1, img.w.max(1));
+    let h = ((img.h as f32 * scale).round() as usize).clamp(1, img.h.max(1));
+    let sx = img.w as f32 / w as f32;
+    let sy = img.h as f32 / h as f32;
+    let mut out = vec![0u8; w * h * 4];
+    out.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+        let src_y = (((y as f32 + 0.5) * sy) as usize).min(img.h.saturating_sub(1));
+        for x in 0..w {
+            let src_x = (((x as f32 + 0.5) * sx) as usize).min(img.w.saturating_sub(1));
+            let i = (src_y * img.w + src_x) * 4;
+            let a = img.px.get(i + 3).copied().unwrap_or(1.0);
+            let inv = 1.0 / a.max(1e-4);
+            for c in 0..3 {
+                let lin = (img.px.get(i + c).copied().unwrap_or(0.0) * inv).clamp(0.0, 1.0);
+                let srgb = if lin <= 0.003_130_8 { lin * 12.92 } else { 1.055 * lin.powf(1.0 / 2.4) - 0.055 };
+                row[x * 4 + c] = (srgb * 255.0 + 0.5) as u8;
+            }
+            row[x * 4 + 3] = (a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        }
+    });
+    (w, h, out)
+}
+
+/// Luma (`0..1`) of an sRGB RGBA8 frame, the guide for edge refinement.
+pub fn luma_of_srgb8(w: usize, h: usize, rgba8: &[u8]) -> Vec<f32> {
+    (0..w * h)
+        .map(|i| {
+            let p = rgba8.get(i * 4..i * 4 + 3).unwrap_or(&[0, 0, 0]);
+            (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) / 255.0
+        })
+        .collect()
+}
+
+/// Bilinear resample of a single-channel grid.
+fn resample(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; dw * dh];
+    if sw == 0 || sh == 0 || src.len() < sw * sh {
+        return out;
+    }
+    let sx = sw as f32 / dw as f32;
+    let sy = sh as f32 / dh as f32;
+    out.par_chunks_mut(dw.max(1)).enumerate().for_each(|(y, row)| {
+        let fy = ((y as f32 + 0.5) * sy - 0.5).clamp(0.0, (sh - 1) as f32);
+        let (y0, ty) = (fy.floor() as usize, fy.fract());
+        let y1 = (y0 + 1).min(sh - 1);
+        for (x, o) in row.iter_mut().enumerate() {
+            let fx = ((x as f32 + 0.5) * sx - 0.5).clamp(0.0, (sw - 1) as f32);
+            let (x0, tx) = (fx.floor() as usize, fx.fract());
+            let x1 = (x0 + 1).min(sw - 1);
+            let top = src[y0 * sw + x0] * (1.0 - tx) + src[y0 * sw + x1] * tx;
+            let bot = src[y1 * sw + x0] * (1.0 - tx) + src[y1 * sw + x1] * tx;
+            *o = top * (1.0 - ty) + bot * ty;
+        }
+    });
+    out
+}
+
+/// Turn a model's probability grid into a `w`×`h` matte: upsample it and cut it at 50% (SAM's
+/// own threshold; its soft values elsewhere are uncertainty, not transparency), let a guided
+/// filter on the frame's luma move that edge onto real image edges (and soften it where Refine
+/// was painted), and keep painted Foreground and Background as hard seeds.
+pub fn matte_from_grid(side: usize, grid: &[f32], w: usize, h: usize, luma: &[f32], strokes: &[RotoStroke], edge_radius: usize) -> Vec<f32> {
+    let hard: Vec<f32> = resample(grid, side, side, w, h).into_iter().map(|p| if p >= 0.5 { 1.0 } else { 0.0 }).collect();
+    if luma.len() != w * h {
+        return hard;
+    }
+    let (fg_seed, bg_seed, refine) = rasterize_strokes(w, h, strokes);
+    let guided = guided_filter_gray(w, h, luma, &hard, edge_radius.clamp(2, 24), 1e-3);
+    (0..w * h)
+        .into_par_iter()
+        .map(|i| {
+            if bg_seed[i] {
+                0.0
+            } else if fg_seed[i] {
+                1.0
+            } else if refine[i] {
+                guided[i].clamp(0.0, 1.0)
+            } else {
+                // Only a thin band at the cut edge goes soft; the guided filter's faint tails
+                // stay out, so nothing far from the object shows through.
+                let g = guided[i].clamp(0.0, 1.0);
+                if g < 0.06 {
+                    0.0
+                } else if g > 0.94 {
+                    1.0
+                } else {
+                    g
+                }
+            }
+        })
+        .collect()
+}
+
+/// A model matte for one frame of an [`Image`], or `None` when no model is ready.
+fn model_matte(img: &Image, strokes: &[RotoStroke], edge_radius_px: f32) -> Option<(usize, usize, Vec<f32>)> {
+    let model = ready_model()?;
+    let (w, h, rgba8) = image_to_srgb8(img, ROTO_MODEL_W);
+    let (side, grid) = model.segment(w, h, &rgba8, strokes, None)?;
+    let luma = luma_of_srgb8(w, h, &rgba8);
+    let r = (edge_radius_px * w as f32 / img.w.max(1) as f32).round() as usize;
+    Some((w, h, matte_from_grid(side, &grid, w, h, &luma, strokes, r)))
 }
 
 /// Matte refinement & display parameters evaluated at a frame.
@@ -257,10 +405,7 @@ fn rasterize_strokes(w: usize, h: usize, strokes: &[RotoStroke]) -> (Vec<bool>, 
             let p = [st.pts[0][0] * wf, st.pts[0][1] * hf];
             vec![(p, p)]
         } else {
-            st.pts
-                .windows(2)
-                .map(|pair| ([pair[0][0] * wf, pair[0][1] * hf], [pair[1][0] * wf, pair[1][1] * hf]))
-                .collect()
+            st.pts.windows(2).map(|pair| ([pair[0][0] * wf, pair[0][1] * hf], [pair[1][0] * wf, pair[1][1] * hf])).collect()
         };
         for (a, b) in segs {
             let min_x = ((a[0].min(b[0]) - r).floor() as i32).clamp(0, w as i32 - 1) as usize;
@@ -371,16 +516,7 @@ fn collect_strided_samples(ycc: &[[f32; 3]], mask: &[bool], cap: usize) -> Vec<[
 }
 
 /// Edge-aware bilateral diffusion of a foreground probability map with hard seed clamping.
-fn diffuse_probabilities(
-    w: usize,
-    h: usize,
-    ycc: &[[f32; 3]],
-    p0: &[f32],
-    fg_seed: &[bool],
-    bg_seed: &[bool],
-    refine_mask: &[bool],
-    iters: usize,
-) -> Vec<f32> {
+fn diffuse_probabilities(w: usize, h: usize, ycc: &[[f32; 3]], p0: &[f32], fg_seed: &[bool], bg_seed: &[bool], refine_mask: &[bool], iters: usize) -> Vec<f32> {
     let n = w * h;
     if n == 0 {
         return Vec::new();
@@ -775,16 +911,24 @@ pub fn render_effect(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let matte = if let Some(cached) = get_cached_matte(s_hash, t_tick) {
         (cached.w, cached.h, cached.to_f32())
     } else {
-        // Compute interactive base-frame matte from nearest stroke keyframe & cache it
+        // Compute interactive base-frame matte from nearest stroke keyframe & cache it: the
+        // segmentation model when one is ready, else the classic colour matte.
         let Some(strokes) = strokes_for_time(&keys, t_tick, 2000) else { return };
-        let (ww, wh, ycc, gray) = downscale_work(img);
-        let Some(raw_alpha) = segment_from_strokes(ww, wh, &ycc, &gray.px, strokes, edge_r_work) else { return };
-        put_cached_matte(s_hash, t_tick, Arc::new(CachedMatte::from_f32(ww, wh, &raw_alpha)));
-        (ww, wh, raw_alpha)
+        if let Some((mw, mh, alpha)) = model_matte(img, strokes, params.edge_radius) {
+            put_cached_matte(s_hash, t_tick, Arc::new(CachedMatte::from_f32(mw, mh, &alpha)));
+            (mw, mh, alpha)
+        } else {
+            let (ww, wh, ycc, gray) = downscale_work(img);
+            let Some(raw_alpha) = segment_from_strokes(ww, wh, &ycc, &gray.px, strokes, edge_r_work) else { return };
+            put_cached_matte(s_hash, t_tick, Arc::new(CachedMatte::from_f32(ww, wh, &raw_alpha)));
+            (ww, wh, raw_alpha)
+        }
     };
 
     let (mw, mh, raw_alpha) = matte;
-    let final_alpha = postprocess_matte(mw, mh, &raw_alpha, params, work_scale);
+    // Mattes come at the classic work width or the model width; scale radii to the one we have.
+    let matte_scale = mw as f32 / img.w.max(1) as f32;
+    let final_alpha = postprocess_matte(mw, mh, &raw_alpha, params, matte_scale);
 
     let (w, h) = (img.w, img.h);
     let sx = mw.saturating_sub(1) as f32 / w.saturating_sub(1).max(1) as f32;
@@ -1002,6 +1146,19 @@ pub fn matte_to_mask_path(mw: usize, mh: usize, alpha: &[f32], clip_w: f64, clip
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unsure_model_background_does_not_show_through() {
+        // SAM often scores the whole background 20-40% sure; that must not become a ghost.
+        let (side, w, h) = (64usize, 128usize, 96usize);
+        let grid: Vec<f32> = (0..side * side).map(|i| if (20..44).contains(&(i % side)) && (16..48).contains(&(i / side)) { 0.9 } else { 0.35 }).collect();
+        let luma: Vec<f32> = (0..w * h).map(|i| ((i * 7919) % 97) as f32 / 97.0).collect();
+        let a = matte_from_grid(side, &grid, w, h, &luma, &[], 4);
+        let at = |x: usize, y: usize| a[y * w + x];
+        assert_eq!(at(4, 4), 0.0);
+        assert_eq!(at(w - 4, h - 4), 0.0);
+        assert!(at(w / 2, h / 2) > 0.9);
+    }
 
     fn synthetic_circle(w: usize, h: usize, cx: f32, cy: f32, r: f32) -> (Vec<[f32; 3]>, Gray) {
         let mut ycc = vec![[0.0f32; 3]; w * h];

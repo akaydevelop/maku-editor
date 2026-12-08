@@ -636,6 +636,26 @@ pub(crate) fn zoom_keys(app: &mut FilmcraftApp, id: &str) -> bool {
 /// The thin line under a row, across the names, the values and the keyframe lane, so a row can be
 /// followed across the panel, as in Premiere (#640). It runs through the middle of the spacing
 /// between rows, so each row sits centred between its two lines.
+/// Mod: cells for a row of action buttons (Planar Tracker, Roto Matte) on the property grid: from
+/// where property names start to where values end, split by `weights` with a 4-point gap, so the
+/// buttons line up with the rows below them.
+pub(crate) fn action_cells(r: Rect, weights: &[f32]) -> Vec<Rect> {
+    let (x0, x1) = (r.min.x + 40.0, (r.max.x - 26.0).max(r.min.x + 80.0));
+    let gap = 4.0;
+    let total: f32 = weights.iter().sum::<f32>().max(1e-3);
+    let free = (x1 - x0 - gap * weights.len().saturating_sub(1) as f32).max(0.0);
+    let mut x = x0;
+    weights
+        .iter()
+        .map(|w| {
+            let cw = free * w / total;
+            let cell = Rect::from_min_max(pos2(x, r.min.y + 3.0), pos2(x + cw, r.max.y - 3.0));
+            x += cw + gap;
+            cell
+        })
+        .collect()
+}
+
 pub(crate) fn row_line(ui: &egui::Ui, r: Rect, lane: &Rect, t: &Tokens) {
     let y = r.max.y + ui.spacing().item_spacing.y / 2.0;
     ui.painter().line_segment([pos2(r.min.x, y), pos2(lane.max.x, y)], Stroke::new(1.0, t.separator));
