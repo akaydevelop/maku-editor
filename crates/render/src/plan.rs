@@ -325,7 +325,8 @@ fn gpu_chain<'a>(project: &Project, item: &'a TrackItem, opts: RenderOptions) ->
         if !e.enabled {
             continue;
         }
-        let masked = e.masks.iter().any(|m| m.mode != filmcraft_project::MaskMode::None);
+        // Mod: `planar_tracker` masks are search/occluder regions, not effect-opacity clips.
+        let masked = e.effect != "planar_tracker" && e.masks.iter().any(|m| m.mode != filmcraft_project::MaskMode::None);
         if masked || !crate::gpufx::GPU_EFFECTS.contains(&e.effect.as_str()) {
             return None;
         }

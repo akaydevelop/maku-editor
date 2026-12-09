@@ -11,27 +11,33 @@ use crate::state::Tool;
 const SIZE: f32 = 32.0;
 const GAP: f32 = 4.0;
 
-/// Where the `i`th of `n` buttons goes: in a line along the longer side of `rect`, wrapping onto
-/// further lines as the panel's length needs, the lines centred across it. `None` when the panel
-/// has no room for it.
-fn button_pos(rect: Rect, i: usize, n: usize) -> Option<egui::Pos2> {
-    let step = SIZE + GAP;
+/// Compute responsive button size, gap and grid placement so the Tools rail never goes blank
+/// when narrowed below 36 pt (scales down smoothly to 18 pt buttons while keeping 1 column).
+fn button_rect(rect: Rect, i: usize, n: usize) -> Option<Rect> {
     let horizontal = rect.width() > rect.height();
     let (along, across) = if horizontal { (rect.width(), rect.height()) } else { (rect.height(), rect.width()) };
-    let per_line = (along / step).floor() as usize;
-    // `n` lines take `n * step - GAP`
-    let room = ((across + GAP) / step).floor() as usize;
-    if per_line == 0 || room == 0 {
+    if !along.is_finite() || !across.is_finite() || across < 14.0 || along < 16.0 {
         return None;
     }
+    let btn_size = SIZE.min((across - 4.0).max(16.0));
+    let gap = if btn_size < 26.0 { 2.0 } else { GAP };
+    let step = btn_size + gap;
+    let per_line = ((along - gap) / step).floor().max(1.0) as usize;
+    let room = ((across + gap) / step).floor().max(1.0) as usize;
     let line = i / per_line;
     if line >= room {
         return None;
     }
     let lines = n.div_ceil(per_line).min(room);
-    let start = (across - (lines as f32 * step - GAP)) / 2.0;
-    let (a, c) = (GAP + (i % per_line) as f32 * step, start + line as f32 * step);
-    Some(if horizontal { pos2(rect.min.x + a, rect.min.y + c) } else { pos2(rect.min.x + c, rect.min.y + a) })
+    let start = ((across - (lines as f32 * step - gap)) * 0.5).max(0.0);
+    let (a, c) = (gap + (i % per_line) as f32 * step, start + line as f32 * step);
+    let pos = if horizontal { pos2(rect.min.x + a, rect.min.y + c) } else { pos2(rect.min.x + c, rect.min.y + a) };
+    Some(Rect::from_min_size(pos, vec2(btn_size, btn_size)))
+}
+
+#[cfg(test)]
+fn button_pos(rect: Rect, i: usize, n: usize) -> Option<egui::Pos2> {
+    button_rect(rect, i, n).map(|r| r.min)
 }
 
 fn shortcut_text(app: &FilmcraftApp, tool: Tool) -> Option<String> {
@@ -63,9 +69,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let groups = Tool::groups();
     let count = groups.len();
     for (i, group) in groups.into_iter().enumerate() {
-        let Some(at) = button_pos(rect, i, count) else { break };
+        let Some(r) = button_rect(rect, i, count) else { break };
         let current = if group.contains(&app.ui.tool) { app.ui.tool } else { group[0] };
-        let r = Rect::from_min_size(at, vec2(SIZE, SIZE));
         let tip = tooltip(app, current);
         let resp = ui.interact(r, egui::Id::unique(("tool", format!("{:?}", group[0]))), Sense::click_and_drag()).on_hover_text(tip);
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, resp.enabled(), app.ui.tool == current, current.label()));
@@ -78,12 +83,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             }
         }
         let active = group.contains(&app.ui.tool);
+        let pill_side = (r.width() - 6.0).clamp(16.0, 26.0);
+        let icon_side = (r.width() * 0.54).clamp(11.0, 17.0);
         if active {
-            ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(26.0, 26.0)), 4.0, t.accent);
+            ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(pill_side, pill_side)), 4.0, t.accent);
         } else if resp.hovered() {
             ui.painter().rect_filled(r, 4.0, t.hover);
         }
-        icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(17.0, 17.0)), current.icon(), if active { t.on_accent() } else { t.icon });
+        icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(icon_side, icon_side)), current.icon(), if active { t.on_accent() } else { t.icon });
         if resp.has_focus() {
             ui.painter().rect_stroke(r.shrink(2.0), 4.0, egui::Stroke::new(1.5, t.focus), egui::StrokeKind::Inside);
         }

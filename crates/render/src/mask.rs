@@ -186,8 +186,10 @@ pub fn scale_by(img: &mut Image, cov: &[f32]) {
 }
 
 /// Apply an effect limited to its masks (Premiere: a masked effect only applies inside the mask).
+/// Mod: `planar_tracker` uses masks as tracking search/occluder regions across all output modes
+/// (not as a Premiere effect-opacity clip; Corner Pin Insert handles optional `clip_to_masks` itself).
 pub fn apply_effect(img: &mut Image, e: &EffectInstance, cx: &crate::effects::FxCtx) {
-    if !e.enabled || e.masks.is_empty() {
+    if !e.enabled || e.masks.is_empty() || e.effect == "planar_tracker" {
         crate::effects::apply(img, e, cx);
         return;
     }

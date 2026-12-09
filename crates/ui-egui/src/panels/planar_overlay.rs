@@ -41,7 +41,6 @@ fn draw_pill_button(ui: &mut egui::Ui, id: egui::Id, rect: Rect, label: &str, ti
 #[derive(Clone, Copy)]
 enum PlanarGlyph {
     Std(Icon),
-    ExpandSurface,
     SearchMask,
     CornerPin,
     Motion,
@@ -52,17 +51,6 @@ fn paint_glyph(painter: &egui::Painter, rect: Rect, glyph: PlanarGlyph, color: C
     let r = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(p(x0, y0), p(x1, y1));
     match glyph {
         PlanarGlyph::Std(ic) => icons::paint(painter, rect, ic, color),
-        PlanarGlyph::ExpandSurface => {
-            // Four crisp filled corner frame brackets
-            painter.rect_filled(r(1.5, 2.0, 6.5, 4.2), 0.5, color);
-            painter.rect_filled(r(1.5, 2.0, 3.7, 7.0), 0.5, color);
-            painter.rect_filled(r(9.5, 2.0, 14.5, 4.2), 0.5, color);
-            painter.rect_filled(r(12.3, 2.0, 14.5, 7.0), 0.5, color);
-            painter.rect_filled(r(1.5, 9.0, 3.7, 14.0), 0.5, color);
-            painter.rect_filled(r(1.5, 11.8, 6.5, 14.0), 0.5, color);
-            painter.rect_filled(r(12.3, 9.0, 14.5, 14.0), 0.5, color);
-            painter.rect_filled(r(9.5, 11.8, 14.5, 14.0), 0.5, color);
-        }
         PlanarGlyph::SearchMask => {
             // Filled polygon silhouette + solid '+' badge in bottom-right
             painter.add(egui::Shape::convex_polygon(
@@ -241,29 +229,13 @@ pub(crate) fn effect_controls_rows(
         }
     }
 
-    // Row 2: Surface / Apply | [Expand] [+Mask] | [Corner Pin] [Motion]
+    // Row 2: Surface / Apply | [+Mask] | [Corner Pin] [Transform]
+    // (Planar surface now auto-fits the clip's full frame by default.)
     let (r2, _) = ui.allocate_exact_size(vec2(body.width(), ROW_H), Sense::hover());
     crate::panels::effect_controls::row_line(ui, r2, &lane.vis, &t);
     crate::panels::effect_controls::row_label(ui, pos2(lx, r2.center().y), tl!("Surface / Apply"), vx - 6.0 - lx, Tokens::ui(12.0), t.text);
 
     let mut bx = vx;
-    let expand_r = Rect::from_min_size(pos2(bx, r2.center().y - BTN_H * 0.5), vec2(BTN_W, BTN_H));
-    if draw_icon_button(
-        ui,
-        egui::Id::unique(("planar-act", clip.0, idx, "expand")),
-        expand_r,
-        PlanarGlyph::ExpandSurface,
-        tl!("Fit planar surface to full frame"),
-        false,
-        anim_on,
-        &t,
-    )
-    .clicked()
-    {
-        actions.push(("planar.expandSurface".into(), json!({"clip": clip.0, "effect": idx})));
-    }
-    bx += BTN_W + BTN_GAP;
-
     let mask_r = Rect::from_min_size(pos2(bx, r2.center().y - BTN_H * 0.5), vec2(BTN_W, BTN_H));
     if draw_icon_button(
         ui,
@@ -302,15 +274,15 @@ pub(crate) fn effect_controls_rows(
     let mot_r = Rect::from_min_size(pos2(bx, r2.center().y - BTN_H * 0.5), vec2(BTN_W, BTN_H));
     let mot_resp = draw_icon_button(
         ui,
-        egui::Id::unique(("planar-act", clip.0, idx, "motion")),
+        egui::Id::unique(("planar-act", clip.0, idx, "transform")),
         mot_r,
         PlanarGlyph::Motion,
-        tl!("Bake planar track to Motion Position/Scale/Rotation"),
+        tl!("Bake planar track to Transform effect (keeps Motion free to reposition)"),
         false,
         anim_on,
         &t,
     );
-    bake_target_popup(app, &mot_resp, clip, idx, "motion", tl!("Apply Motion to…"), actions);
+    bake_target_popup(app, &mot_resp, clip, idx, "transform", tl!("Apply Transform to…"), actions);
 }
 
 /// Interactive Planar Surface & 8×8 perspective grid overlay on the Program Monitor.

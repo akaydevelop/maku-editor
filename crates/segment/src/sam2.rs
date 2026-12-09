@@ -39,6 +39,29 @@ pub struct Sam2 {
     encoder: Session,
     decoder: Session,
     device: Device,
+    backend: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Backend {
+    WebGpu,
+    Cpu,
+}
+
+impl Backend {
+    fn label(self) -> &'static str {
+        match self {
+            Backend::WebGpu => "WebGPU",
+            Backend::Cpu => "CPU",
+        }
+    }
+
+    fn device(self) -> Device {
+        match self {
+            Backend::Cpu => Device::Cpu,
+            Backend::WebGpu => Device::Gpu,
+        }
+    }
 }
 
 fn rt(e: impl std::fmt::Display) -> SegmentError {
@@ -50,10 +73,13 @@ fn init_runtime() {
     let _ = ort::init().with_name("maku-editor").with_telemetry(false).commit();
 }
 
-fn session(path: &Path, gpu: bool) -> Result<Session, SegmentError> {
+fn session(path: &Path, backend: Backend) -> Result<Session, SegmentError> {
     let mut b = Session::builder().map_err(rt)?;
-    if gpu {
-        b = b.with_execution_providers([ep::WebGPU::default().build().error_on_failure()]).map_err(rt)?;
+    match backend {
+        Backend::WebGpu => {
+            b = b.with_execution_providers([ep::WebGPU::default().build().error_on_failure()]).map_err(rt)?;
+        }
+        Backend::Cpu => {}
     }
     b.commit_from_file(path).map_err(rt)
 }
@@ -65,27 +91,38 @@ impl Sam2 {
         if !catalog::installed(models_dir) {
             return Err(SegmentError::NotInstalled);
         }
+        Self::load_from_dir(&catalog::package_dir(models_dir), allow_gpu)
+    }
+
+    /// Load a SAM 2.1 / EdgeTAM-compatible ONNX pair directly from `dir`.
+    pub fn load_from_dir(dir: &Path, allow_gpu: bool) -> Result<Self, SegmentError> {
         init_runtime();
-        let dir = catalog::package_dir(models_dir);
         let (enc, dec) = (dir.join(catalog::ENCODER), dir.join(catalog::DECODER));
         if allow_gpu
-            && let Ok(encoder) = session(&enc, true)
-            && let Ok(decoder) = session(&dec, true)
+            && let Ok(encoder) = session(&enc, Backend::WebGpu)
+            && let Ok(decoder) = session(&dec, Backend::WebGpu)
         {
-            let mut gpu = Self { encoder, decoder, device: Device::Gpu };
-            // A software or faulty adapter can run the graph and still return a wrong mask, with
-            // no error. Keep the GPU only when it segments a known picture right, and fast.
+            let mut gpu = Self { encoder, decoder, device: Backend::WebGpu.device(), backend: Backend::WebGpu.label() };
+            // A software or faulty adapter can run the graph and still return a wrong mask,
+            // with no error. Keep the GPU only when it segments a known picture right, and fast.
             if gpu.self_test() {
                 return Ok(gpu);
             }
         }
-        Ok(Self { encoder: session(&enc, false)?, decoder: session(&dec, false)?, device: Device::Cpu })
+        Ok(Self {
+            encoder: session(&enc, Backend::Cpu)?,
+            decoder: session(&dec, Backend::Cpu)?,
+            device: Device::Cpu,
+            backend: Backend::Cpu.label(),
+        })
     }
 
-    /// Segment a drawn disc from one click; true when the mask matches it and the run was fast
-    /// enough to be a real GPU (the first run includes shader compilation).
+    /// Segment a drawn disc from one click; true when the mask matches it and warmed-up GPU
+    /// execution is fast (we warm up shader compilation first so busy-GPU shader compile time
+    /// never falsely kicks a real GPU down to CPU).
     fn self_test(&mut self) -> bool {
-        const LIMIT: std::time::Duration = std::time::Duration::from_secs(8);
+        const WARMUP_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+        const RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(4);
         let (w, h, cx, cy, r) = (320usize, 180usize, 200.0f32, 85.0f32, 40.0f32);
         let mut rgba = vec![0u8; w * h * 4];
         for y in 0..h {
@@ -96,10 +133,11 @@ impl Sam2 {
                 rgba[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(&px);
             }
         }
-        let t = std::time::Instant::now();
         let click = [Point { x: cx / w as f32, y: cy / h as f32, label: Label::Foreground }];
+        // Pass 1: warm up shaders and verify accuracy.
+        let t_warm = std::time::Instant::now();
         let Ok(cands) = self.encode(w, h, &rgba).and_then(|emb| self.decode(&emb, &click)) else { return false };
-        if t.elapsed() > LIMIT {
+        if t_warm.elapsed() > WARMUP_LIMIT {
             return false;
         }
         let Some(best) = crate::prompts::pick(&cands, None, &click) else { return false };
@@ -111,7 +149,13 @@ impl Sam2 {
             both += u32::from(l > 0.0 && truth);
             either += u32::from(l > 0.0 || truth);
         }
-        either > 0 && both as f32 / either as f32 > 0.85
+        if !(either > 0 && both as f32 / either as f32 > 0.85) {
+            return false;
+        }
+        // Pass 2: measure steady-state GPU inference speed without shader compile overhead.
+        let t_run = std::time::Instant::now();
+        let Ok(_) = self.encode(w, h, &rgba).and_then(|emb| self.decode(&emb, &click)) else { return false };
+        t_run.elapsed() <= RUN_LIMIT
     }
 
     /// The mask for `points` (painted samples, carried box and points) on an encoded frame: SAM
@@ -123,8 +167,8 @@ impl Sam2 {
         let cands = self.decode(emb, &prompts)?;
         let Some(k) = crate::prompts::pick(&cands, previous, points) else { return Ok(None) };
         let mut best = cands.into_iter().nth(k);
-        let fix = best.as_ref().map(|c| crate::prompts::corrections(&c.logits, points, 4)).unwrap_or_default();
-        if !fix.is_empty() {
+        // One focused refinement pass adds up to 2 missed points without over-prompting SAM's decoder.
+        if let Some(fix) = best.as_ref().map(|c| crate::prompts::corrections(&c.logits, points, 2)).filter(|v| !v.is_empty()) {
             prompts.extend(fix);
             let again = self.decode(emb, &prompts)?;
             if let (Some(k2), Some(cur)) = (crate::prompts::pick(&again, previous, points), &best)
@@ -139,6 +183,10 @@ impl Sam2 {
 
     pub fn device(&self) -> Device {
         self.device
+    }
+
+    pub fn backend(&self) -> &'static str {
+        self.backend
     }
 
     /// Encode one RGBA8 frame (`w`×`h`, straight alpha ignored). SAM sees the frame squeezed to a
@@ -238,27 +286,47 @@ impl Sam2 {
     }
 }
 
-/// RGBA8 → normalised CHW planes at [`INPUT_SIDE`]², bilinear.
+/// RGBA8 → normalised CHW planes at [`INPUT_SIDE`]², bilinear (precomputed X taps).
 fn preprocess(w: usize, h: usize, rgba8: &[u8]) -> Vec<f32> {
     let n = INPUT_SIDE;
-    let mut out = vec![0.0f32; 3 * n * n];
+    let plane = n * n;
+    let mut out = vec![0.0f32; 3 * plane];
     let sx = w as f32 / n as f32;
     let sy = h as f32 / n as f32;
-    let px = |x: usize, y: usize, c: usize| rgba8[(y * w + x) * 4 + c] as f32;
+    let mut xtaps = Vec::with_capacity(n);
+    for x in 0..n {
+        let fx = ((x as f32 + 0.5) * sx - 0.5).clamp(0.0, (w - 1) as f32);
+        let x0 = fx.floor() as usize;
+        let tx = fx - x0 as f32;
+        let x1 = (x0 + 1).min(w - 1);
+        xtaps.push((x0 * 4, x1 * 4, 1.0 - tx, tx));
+    }
+    let inv_std = [1.0 / (255.0 * STD[0]), 1.0 / (255.0 * STD[1]), 1.0 / (255.0 * STD[2])];
+    let bias = [-MEAN[0] / STD[0], -MEAN[1] / STD[1], -MEAN[2] / STD[2]];
+    let (r_plane, gb_planes) = out.split_at_mut(plane);
+    let (g_plane, b_plane) = gb_planes.split_at_mut(plane);
+    let stride = w * 4;
     for y in 0..n {
         let fy = ((y as f32 + 0.5) * sy - 0.5).clamp(0.0, (h - 1) as f32);
-        let (y0, ty) = (fy.floor() as usize, fy.fract());
+        let y0 = fy.floor() as usize;
+        let ty = fy - y0 as f32;
+        let ity = 1.0 - ty;
         let y1 = (y0 + 1).min(h - 1);
-        for x in 0..n {
-            let fx = ((x as f32 + 0.5) * sx - 0.5).clamp(0.0, (w - 1) as f32);
-            let (x0, tx) = (fx.floor() as usize, fx.fract());
-            let x1 = (x0 + 1).min(w - 1);
-            for c in 0..3 {
-                let top = px(x0, y0, c) * (1.0 - tx) + px(x1, y0, c) * tx;
-                let bot = px(x0, y1, c) * (1.0 - tx) + px(x1, y1, c) * tx;
-                let v = (top * (1.0 - ty) + bot * ty) / 255.0;
-                out[c * n * n + y * n + x] = (v - MEAN[c]) / STD[c];
-            }
+        let row0 = &rgba8[y0 * stride..y0 * stride + stride];
+        let row1 = &rgba8[y1 * stride..y1 * stride + stride];
+        let dst = y * n;
+        for (x, &(x0, x1, itx, tx)) in xtaps.iter().enumerate() {
+            let r0 = row0[x0] as f32 * itx + row0[x1] as f32 * tx;
+            let r1 = row1[x0] as f32 * itx + row1[x1] as f32 * tx;
+            r_plane[dst + x] = (r0 * ity + r1 * ty) * inv_std[0] + bias[0];
+
+            let g0 = row0[x0 + 1] as f32 * itx + row0[x1 + 1] as f32 * tx;
+            let g1 = row1[x0 + 1] as f32 * itx + row1[x1 + 1] as f32 * tx;
+            g_plane[dst + x] = (g0 * ity + g1 * ty) * inv_std[1] + bias[1];
+
+            let b0 = row0[x0 + 2] as f32 * itx + row0[x1 + 2] as f32 * tx;
+            let b1 = row1[x0 + 2] as f32 * itx + row1[x1 + 2] as f32 * tx;
+            b_plane[dst + x] = (b0 * ity + b1 * ty) * inv_std[2] + bias[2];
         }
     }
     out

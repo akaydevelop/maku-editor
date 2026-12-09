@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use filmcraft_project::{ClipId, ItemId, Mask, ParamValue};
 use filmcraft_render::roto::{
     CachedMatte, ROTO_MODEL_W, ROTO_WORK_W, RotoBrushKind, RotoKeyStrokes, RotoModel, RotoStroke, encode_strokes, get_cached_matte, invalidate_matte_cache,
-    luma_of_srgb8, matte_from_grid, matte_to_mask_path, parse_strokes, propagate_step, put_cached_matte, ready_model, segment_from_strokes, strokes_for_time,
+    matte_from_grid_rgb, matte_to_mask_path, parse_strokes, propagate_step, put_cached_matte, ready_model, segment_from_strokes, strokes_for_time,
     strokes_hash, strokes_json, work_from_rgba8,
 };
 use filmcraft_time::Tick;
@@ -336,9 +336,8 @@ fn propagate_with_model(
     };
     let segment = |w: usize, h: usize, rgba: &[u8], strokes: &[RotoStroke], prev: Option<(usize, usize, &[f32])>| -> Option<Vec<f32>> {
         let (side, grid) = model.segment(w, h, rgba, strokes, prev)?;
-        let luma = luma_of_srgb8(w, h, rgba);
         let r = (plan.edge_r_px * plan.scale).round() as usize;
-        Some(matte_from_grid(side, &grid, w, h, &luma, strokes, r))
+        Some(matte_from_grid_rgb(side, &grid, w, h, rgba, strokes, r))
     };
     let Some((w, h, rgba0)) = decode(plan.mt0) else { return (0, Some("can't decode the base frame".into())) };
     let base_strokes = strokes_for_time(keys, plan.mt0.0, plan.half_frame).unwrap_or(&[]);
@@ -353,23 +352,49 @@ fn propagate_with_model(
         },
     };
     let mut done = 0u64;
-    for step in 1..=plan.steps {
+    // Decode backward propagation in ascending chunks so long-GOP H.264/MKV decoders run
+    // sequentially forward, then segment each chunk in reverse order.
+    const BACK_CHUNK: usize = 16;
+    let mut step = 1usize;
+    while step <= plan.steps {
         if prog.cancel.load(Ordering::Relaxed) {
             return (done, Some("stopped".into()));
         }
-        let off = Tick(plan.fd.0 * step as i64);
-        let t = if plan.backward { plan.mt0 - off } else { plan.mt0 + off };
-        let Some((nw, nh, rgba)) = decode(t) else { return (done, Some(format!("can't decode frame {step}"))) };
-        if (nw, nh) != (w, h) {
-            return (done, Some("frame dimensions changed during propagation".into()));
+        let batch: Vec<(usize, Tick, Option<(usize, usize, Vec<u8>)>)> = if plan.backward {
+            let end_step = (step + BACK_CHUNK - 1).min(plan.steps);
+            let mut decoded = Vec::with_capacity(end_step - step + 1);
+            for s_idx in (step..=end_step).rev() {
+                if prog.cancel.load(Ordering::Relaxed) {
+                    return (done, Some("stopped".into()));
+                }
+                let t = plan.mt0 - Tick(plan.fd.0 * s_idx as i64);
+                decoded.push((s_idx, t, decode(t)));
+            }
+            decoded.reverse();
+            decoded
+        } else {
+            let t = plan.mt0 + Tick(plan.fd.0 * step as i64);
+            vec![(step, t, decode(t))]
+        };
+        for (s_idx, t, frame_opt) in batch {
+            if prog.cancel.load(Ordering::Relaxed) {
+                return (done, Some("stopped".into()));
+            }
+            let Some((nw, nh, rgba)) = frame_opt else { return (done, Some(format!("can't decode frame {s_idx}"))) };
+            if (nw, nh) != (w, h) {
+                return (done, Some("frame dimensions changed during propagation".into()));
+            }
+            let extra = keys.iter().find(|k| (k.time - t.0).abs() <= plan.half_frame).map(|k| k.strokes.as_slice()).unwrap_or(&[]);
+            let Some(next) = segment(w, h, &rgba, extra, Some((w, h, &cur))) else {
+                return (done, Some(format!("the model could not segment frame {s_idx}")));
+            };
+            put_cached_matte(plan.s_hash, t.0, Arc::new(CachedMatte::from_f32(w, h, &next)));
+            cur = next;
+            done += 1;
+            prog.done.store(done, Ordering::Relaxed);
+            *prog.status.lock().unwrap_or_else(|e| e.into_inner()) = format!("Frame {s_idx} of {}", plan.steps);
         }
-        let extra = keys.iter().find(|k| (k.time - t.0).abs() <= plan.half_frame).map(|k| k.strokes.as_slice()).unwrap_or(&[]);
-        let Some(next) = segment(w, h, &rgba, extra, Some((w, h, &cur))) else { return (done, Some(format!("the model could not segment frame {step}"))) };
-        put_cached_matte(plan.s_hash, t.0, Arc::new(CachedMatte::from_f32(w, h, &next)));
-        cur = next;
-        done += 1;
-        prog.done.store(done, Ordering::Relaxed);
-        *prog.status.lock().unwrap_or_else(|e| e.into_inner()) = format!("Frame {step} of {}", plan.steps);
+        step += if plan.backward { BACK_CHUNK } else { 1 };
     }
     (done, None)
 }

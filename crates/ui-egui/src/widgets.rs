@@ -555,23 +555,12 @@ impl CenteredDialog for egui::Window<'_> {
     }
 }
 
-/// Mod: frosted-glass backdrop (a blurred, dimmed still of the window, see [`crate::backdrop`])
-/// with a soft vignette, painted strictly behind modal popup dialogs (never behind right-click
+/// Mod: frosted-glass backdrop (a Gaussian-blurred, smoothly vignetted, dimmed still of the window,
+/// see [`crate::backdrop`]), painted strictly behind modal popup dialogs (never behind right-click
 /// context menus or hamburger menus).
 pub fn paint_modal_backdrop(painter: &egui::Painter, screen: Rect, alpha_mul: f32) {
     let k = alpha_mul.clamp(0.0, 1.0);
-    if !crate::backdrop::paint(painter, screen, k) {
-        return;
-    }
-    // Subtle outer vignette bands so the center popup pops visually.
-    let edge_a = (46.0 * k) as u8;
-    let edge_col = Color32::from_rgba_unmultiplied(4, 5, 8, edge_a);
-    let band_x = (screen.width() * 0.14).clamp(24.0, 220.0);
-    let band_y = (screen.height() * 0.14).clamp(24.0, 160.0);
-    painter.rect_filled(Rect::from_min_max(screen.min, pos2(screen.max.x, screen.min.y + band_y)), 0.0, edge_col);
-    painter.rect_filled(Rect::from_min_max(pos2(screen.min.x, screen.max.y - band_y), screen.max), 0.0, edge_col);
-    painter.rect_filled(Rect::from_min_max(screen.min, pos2(screen.min.x + band_x, screen.max.y)), 0.0, edge_col);
-    painter.rect_filled(Rect::from_min_max(pos2(screen.max.x - band_x, screen.min.y), screen.max), 0.0, edge_col);
+    let _ = crate::backdrop::paint(painter, screen, k);
 }
 
 /// Level meter bar (dBFS), vertical.

@@ -47,6 +47,10 @@ pub struct Host {
     pub remove: Box<dyn FnMut() -> Result<Status, String>>,
     /// Whether to show the one-time first-start offer (release builds only, not dev builds).
     pub offer_on_first_start: bool,
+    /// Optional `.fcproj` project file association (Windows per-user `HKCU\Software\Classes`).
+    pub fcproj_status: Option<Box<dyn Fn() -> Status>>,
+    pub fcproj_register: Option<Box<dyn FnMut() -> Result<Status, String>>>,
+    pub fcproj_unregister: Option<Box<dyn FnMut() -> Result<Status, String>>>,
 }
 
 #[derive(Default)]
@@ -60,8 +64,30 @@ pub(crate) fn status(app: &FilmcraftApp) -> Status {
     app.hooks.start_menu.as_ref().map_or(Status::Unsupported, |host| (host.status)())
 }
 
-/// `app.addToStartMenu` / `app.removeFromStartMenu`.
+/// The `.fcproj` file-association status as the host reports it (`Unsupported` if unavailable).
+pub(crate) fn fcproj_status(app: &FilmcraftApp) -> Status {
+    app.hooks.start_menu.as_ref().and_then(|host| host.fcproj_status.as_ref()).map_or(Status::Unsupported, |f| f())
+}
+
+/// `app.addToStartMenu` / `app.removeFromStartMenu` / `app.registerFileAssociation` / `app.unregisterFileAssociation`.
 pub(crate) fn run(app: &mut FilmcraftApp, id: &str) -> Result<Value, String> {
+    if id == "app.registerFileAssociation" || id == "app.unregisterFileAssociation" {
+        let reg = id == "app.registerFileAssociation";
+        let host = app.hooks.start_menu.as_mut().ok_or_else(|| tl!("This build cannot register .fcproj files.").to_string())?;
+        let status = if reg {
+            let f = host.fcproj_register.as_mut().ok_or_else(|| tl!("This build cannot register .fcproj files.").to_string())?;
+            f()?
+        } else {
+            let f = host.fcproj_unregister.as_mut().ok_or_else(|| tl!("This build cannot register .fcproj files.").to_string())?;
+            f()?
+        };
+        app.ui.status = if reg {
+            tl!(".fcproj files are now associated with Maku Editor.").into()
+        } else {
+            tl!(".fcproj file association was removed.").into()
+        };
+        return Ok(json!({"status": status.as_str()}));
+    }
     let adding = id == "app.addToStartMenu";
     let host = app.hooks.start_menu.as_mut().ok_or_else(|| tl!("This build cannot add itself to the Start menu.").to_string())?;
     let status = if adding { (host.add)()? } else { (host.remove)()? };

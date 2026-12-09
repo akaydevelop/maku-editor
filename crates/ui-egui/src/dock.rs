@@ -927,8 +927,8 @@ pub(crate) struct DocumentTab {
 }
 
 impl DocumentTab {
-    pub(crate) const STRIP_INSET: f32 = 12.0;
-    pub(crate) const GAP: f32 = 8.0;
+    pub(crate) const STRIP_INSET: f32 = 4.0;
+    pub(crate) const GAP: f32 = 4.0;
 
     pub(crate) fn new(painter: &egui::Painter, name: &str, selected: bool, closable: bool) -> Self {
         let label = painter.layout_no_wrap(name.to_owned(), Tokens::ui(12.0), egui::Color32::WHITE);
@@ -940,11 +940,25 @@ impl DocumentTab {
     }
 
     pub(crate) fn width(&self) -> f32 {
-        self.label_offset() + self.label.size().x + 8.0
+        self.label_offset() + self.label.size().x + 10.0
     }
 
     /// Draw inside the caller's tab hit target. The caller handles document-specific actions.
     pub(crate) fn show(self, ui: &mut egui::Ui, painter: &egui::Painter, tab: &egui::Response, close_id: egui::Id, t: &Tokens) -> Option<egui::Response> {
+        self.show_with_focus(ui, painter, tab, close_id, t, false)
+    }
+
+    /// Draw inside the caller's tab hit target; when `panel_focused` is true and this tab is
+    /// selected, the panel's connected focus contour wraps over the tab so no bottom underline is drawn.
+    pub(crate) fn show_with_focus(
+        self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        tab: &egui::Response,
+        close_id: egui::Id,
+        t: &Tokens,
+        panel_focused: bool,
+    ) -> Option<egui::Response> {
         tab.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, tab.enabled(), self.selected, self.label.text()));
         ui.ctx().accesskit_node_builder(tab.id, |node| {
             node.set_role(egui::accesskit::Role::Tab);
@@ -952,19 +966,22 @@ impl DocumentTab {
         });
         paint_widget_focus(painter, tab, t);
         let rect = tab.rect;
+        if self.selected {
+            painter.rect_filled(rect, egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, t.panel_bg);
+        }
         let label_x = rect.left() + self.label_offset();
         let label_right = (label_x + self.label.size().x).min(rect.right() - 8.0);
         let col = if self.selected || tab.hovered() { t.tab_text_active } else { t.tab_text };
         let text = painter.with_clip_rect(Rect::from_min_max(rect.min, pos2(rect.right() - 8.0, rect.bottom())));
         text.galley_with_override_text_color(pos2(label_x, rect.center().y - self.label.size().y / 2.0), self.label, col);
-        if self.selected && label_right > label_x {
-            let y = rect.bottom() - 2.0;
-            painter.line_segment([pos2(label_x, y), pos2(label_right, y)], Stroke::new(1.0, t.tab_text_active));
+        if self.selected && !panel_focused && label_right > label_x {
+            let y = rect.bottom() - 1.5;
+            painter.line_segment([pos2(label_x, y), pos2(label_right, y)], Stroke::new(1.5, t.tab_text_active.gamma_multiply(0.65)));
         }
         if !self.show_close {
             return None;
         }
-        let cross = Rect::from_center_size(pos2(rect.left() + 10.0, rect.center().y), vec2(8.0, 8.0));
+        let cross = Rect::from_center_size(pos2(rect.left() + 11.0, rect.center().y), vec2(8.0, 8.0));
         let close = ui.interact(cross.expand(4.0), close_id, Sense::click());
         let stroke = Stroke::new(1.2, if close.hovered() { t.tab_text_active } else { t.tab_text });
         painter.line_segment([cross.left_top(), cross.right_bottom()], stroke);
@@ -1020,18 +1037,26 @@ pub fn sequence_tabs_width(ui: &egui::Ui, seqs: &SeqTabs) -> f32 {
 
 /// Draw the Timeline panel's sequence tabs in `strip`: one tab per open sequence, × on the active
 /// one, drag to reorder, middle-click to close, the wheel to step through them, and a » list
-/// when they don't fit.
-pub fn sequence_tabs(ui: &mut egui::Ui, strip: Rect, seqs: &SeqTabs, t: &Tokens, reg: &mut crate::automation::Registry) -> Vec<SeqAction> {
+/// pinned to the top-right when they don't fit. Returns `(actions, active_tab_rect)`.
+pub fn sequence_tabs(
+    ui: &mut egui::Ui,
+    strip: Rect,
+    seqs: &SeqTabs,
+    t: &Tokens,
+    reg: &mut crate::automation::Registry,
+    panel_focused: bool,
+) -> (Vec<SeqAction>, Option<Rect>) {
     let mut actions = Vec::new();
+    let mut active_rect = None;
     let painter = ui.painter_at(strip);
     let active_at = seqs.open.iter().position(|(id, _)| seqs.active == Some(*id)).unwrap_or(0);
     // Which tabs fit. The active tab is always shown: tabs before it are left out until it
     // fits, then as many after it as there is room for. The » list reaches the rest.
     let widths = sequence_widths(ui, seqs);
     let span = |from: usize, to: usize| widths.get(from..=to).map_or(0.0, |w| w.iter().sum::<f32>() + DocumentTab::GAP * w.len() as f32);
-    let room = strip.width() - DocumentTab::STRIP_INSET;
-    let all_fit = span(0, seqs.open.len().saturating_sub(1)) <= room;
-    let room = if all_fit { room } else { room - 24.0 };
+    let room = (strip.width() - DocumentTab::STRIP_INSET).max(0.0);
+    let all_fit = seqs.open.is_empty() || span(0, seqs.open.len().saturating_sub(1)) <= room;
+    let room = if all_fit { room } else { (room - 26.0).max(0.0) };
     let mut first = 0;
     while first < active_at && span(first, active_at) > room {
         first += 1;
@@ -1041,7 +1066,7 @@ pub fn sequence_tabs(ui: &mut egui::Ui, strip: Rect, seqs: &SeqTabs, t: &Tokens,
         last += 1;
     }
     let list_id = egui::Id::unique("timeline-tab-list");
-    let more = (!all_fit).then(|| Rect::from_min_size(pos2(strip.max.x - 22.0, strip.center().y - 10.0), vec2(18.0, 20.0)));
+    let more = (!all_fit).then(|| Rect::from_min_size(pos2(strip.max.x - 24.0, strip.center().y - 10.0), vec2(20.0, 20.0)));
     let mut list_opened = false;
     if let Some(r) = more {
         let resp = ui.interact(r, egui::Id::unique("timeline-tab-overflow"), Sense::click());
@@ -1072,18 +1097,25 @@ pub fn sequence_tabs(ui: &mut egui::Ui, strip: Rect, seqs: &SeqTabs, t: &Tokens,
     } else {
         ui.ctx().data_mut(|d| d.remove::<f32>(wheel_id));
     }
+    let tabs_max_x = more.map_or(strip.max.x - 4.0, |r| r.min.x - 4.0);
     let mut x = strip.min.x + DocumentTab::STRIP_INSET;
     let mut tab_responses = Vec::new();
     for (i, (id, name)) in seqs.open.iter().enumerate().take(last + 1).skip(first) {
         let is_active = seqs.active == Some(*id);
         let tab = DocumentTab::new(&painter, name, is_active, true);
-        let w = widths.get(i).copied().unwrap_or(0.0);
+        let w = widths.get(i).copied().unwrap_or(0.0).min((tabs_max_x - x).max(0.0));
+        if w <= 4.0 {
+            break;
+        }
         let tab_rect = Rect::from_min_size(pos2(x, strip.min.y), vec2(w, strip.height()));
+        if is_active {
+            active_rect = Some(tab_rect);
+        }
         // a sequence tab keeps its identity when the tabs are reordered under the pointer
         let resp = ui.interact(tab_rect, egui::Id::unique(("tab-seq", *id)), Sense::click_and_drag());
         reg.add_response(&format!("timeline.tab.{id}"), &resp, name);
         let mut closed = false;
-        if let Some(close) = tab.show(ui, &painter, &resp, egui::Id::unique(("tab-close", *id)), t) {
+        if let Some(close) = tab.show_with_focus(ui, &painter, &resp, egui::Id::unique(("tab-close", *id)), t, panel_focused) {
             close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, close.enabled(), tl!("close sequence")));
             reg.add_response(&format!("timeline.tab.{id}.close"), &close, tl!("close sequence"));
             if close.clicked() {
@@ -1098,10 +1130,6 @@ pub fn sequence_tabs(ui: &mut egui::Ui, strip: Rect, seqs: &SeqTabs, t: &Tokens,
             actions.push(SeqAction::Close(*id));
         }
         if resp.secondary_clicked() {
-            // The menu opens on the first whole pixel below the pointer. egui paints an area on
-            // whole pixels but tests clicks against the position it was given, so a menu opened at
-            // the pointer itself took the clicks on the tab row above its painted edge: a second
-            // right-click on a neighbouring tab, at the same height, reached the menu.
             let at = resp.interact_pointer_pos().unwrap_or(tab_rect.left_bottom());
             let ppp = ui.ctx().pixels_per_point().max(1e-3);
             actions.push(SeqAction::Menu(*id, pos2((at.x * ppp).round() / ppp, ((at.y * ppp).floor() + 1.0) / ppp)));
@@ -1144,7 +1172,7 @@ pub fn sequence_tabs(ui: &mut egui::Ui, strip: Rect, seqs: &SeqTabs, t: &Tokens,
     } else if list_open {
         ui.ctx().data_mut(|d| d.remove::<bool>(list_id));
     }
-    actions
+    (actions, active_rect)
 }
 
 pub(crate) fn paint_widget_focus(painter: &egui::Painter, response: &egui::Response, tokens: &Tokens) {

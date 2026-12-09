@@ -12,25 +12,31 @@ pub struct Stroke<'a> {
 
 /// Most points sampled from strokes of one kind. They are not all prompts: they check SAM's
 /// candidates ([`agreement`]) and supply corrections ([`corrections`]).
-const MAX_SAMPLED: usize = 64;
-/// Most stroke points of one kind given to SAM at once. SAM is trained on a handful of clicks;
-/// dozens along long strokes make every candidate soft and uncertain.
-const MAX_PROMPTS: usize = 6;
+const MAX_SAMPLED: usize = 96;
+/// Most stroke points of one kind given to SAM at once: enough to cover multi-part subjects
+/// cleanly without over-prompting SAM's decoder into fragmented sub-parts.
+const MAX_PROMPTS: usize = 5;
 /// Spacing of points sampled along a stroke, as a fraction of the image.
 const STROKE_STEP: f32 = 0.025;
 
-/// Points along painted strokes: every stroke's ends and points spaced along it, thinned evenly
-/// over the strokes when one kind has many. Give these to [`prompt_subset`], [`pick`] and
-/// [`corrections`].
+/// Points along painted strokes: every stroke's midpoint first (so no separate stroke is ever
+/// dropped), then ends and spaced points along it, thinned evenly over the strokes.
 pub fn from_strokes(strokes: &[Stroke<'_>]) -> Vec<Point> {
     let mut out = Vec::new();
     for fg in [true, false] {
-        let mut pts: Vec<[f32; 2]> = Vec::new();
+        let mut anchors: Vec<[f32; 2]> = Vec::new();
+        let mut detail: Vec<[f32; 2]> = Vec::new();
         for s in strokes.iter().filter(|s| s.foreground == fg) {
-            sample_polyline(s.pts, &mut pts);
+            if s.pts.len() >= 3 {
+                anchors.push(s.pts[s.pts.len() / 2]);
+            }
+            sample_polyline(s.pts, &mut detail);
         }
         let label = if fg { Label::Foreground } else { Label::Background };
-        out.extend(spread(&pts, MAX_SAMPLED).into_iter().map(|[x, y]| Point { x, y, label }));
+        let mut combined = Vec::with_capacity(anchors.len() + detail.len());
+        combined.extend(anchors);
+        combined.extend(detail);
+        out.extend(spread(&combined, MAX_SAMPLED).into_iter().map(|[x, y]| Point { x, y, label }));
     }
     out
 }

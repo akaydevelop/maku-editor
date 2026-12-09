@@ -140,7 +140,7 @@ impl FxEnv for ItemEnv<'_> {
             return None;
         }
         let o = RenderOptions { captions: false, working_output: true, depth: self.opts.depth + 1, ..self.opts };
-        Some(crate::render_seq_tracks(self.project, self.seq, self.t, o, self.sources, Some(index)))
+        Some(crate::render_track_source(self.project, self.seq, self.t, o, self.sources, index))
     }
     fn layer_to_output(&self) -> Affine {
         self.layer_to_output

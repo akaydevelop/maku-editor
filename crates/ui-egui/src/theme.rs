@@ -503,7 +503,8 @@ pub fn craft_theme(t: &Tokens) -> Option<Arc<craft_theme::ThemeDef>> {
 fn pinned_colors(t: &Tokens) -> PinnedColors {
     use craft_theme::ColorToken;
     [
-        (ColorToken::SurfaceBackground, t.app_bg),
+        // Mod: keep dock tab strips on Maku's warm pink-tinted tab_bg rather than pure black app_bg.
+        (ColorToken::SurfaceBackground, t.tab_bg),
         (ColorToken::SurfaceCanvas, t.plot_bg),
         // The tab strip and the panels' headers sit on the window chrome.
         (ColorToken::SurfaceChrome, t.tab_bg),
@@ -596,7 +597,9 @@ pub fn apply_visuals(ctx: &egui::Context, t: &Tokens) {
     v.window_fill = t.panel_bg;
     v.extreme_bg_color = t.field_bg;
     v.faint_bg_color = t.row_alt;
-    v.override_text_color = Some(t.text);
+    // Mod: do NOT set `override_text_color` globally, so `v.selection.stroke` (`t.on_accent()`,
+    // dark `#1f1015` ink on `#EC7F94` pink) applies cleanly to selected menu/list labels.
+    v.override_text_color = None;
     v.selection.bg_fill = t.accent;
     v.selection.stroke = Stroke::new(1.0, t.on_accent());
     v.hyperlink_color = t.accent;

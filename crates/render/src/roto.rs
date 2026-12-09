@@ -146,8 +146,8 @@ pub fn clear_matte_cache() {
 
 // ------------------------------------------------------------------ Segmentation model hook
 
-/// Maximum width of mattes a segmentation model makes (sharper than the classic matte's).
-pub const ROTO_MODEL_W: usize = 960;
+/// Maximum width of mattes a segmentation model makes (matches EdgeTAM/SAM 2.1's 1024px input 1:1).
+pub const ROTO_MODEL_W: usize = 1024;
 
 /// A segmentation model that turns painted strokes into a matte: SAM 2.1 when the engine was
 /// built with it and the model is downloaded. The renderer and propagation ask it first and fall
@@ -273,14 +273,109 @@ pub fn matte_from_grid(side: usize, grid: &[f32], w: usize, h: usize, luma: &[f3
         .collect()
 }
 
+/// Keep only 4-connected foreground components of `hard` that touch at least one painted
+/// Foreground stroke pixel, eliminating disconnected stray background islands (e.g. distant text
+/// or LED spots). Returns `hard` unchanged if no FG seed overlaps `hard`.
+fn keep_fg_touched_components(w: usize, h: usize, hard: &mut [f32], fg_seed: &[bool]) {
+    let n = w * h;
+    if n == 0 || hard.len() != n || fg_seed.len() != n {
+        return;
+    }
+    let mut keep = vec![false; n];
+    let mut queue = VecDeque::new();
+    for i in 0..n {
+        if fg_seed[i] && hard[i] >= 0.5 {
+            keep[i] = true;
+            queue.push_back(i);
+        }
+    }
+    if queue.is_empty() {
+        return;
+    }
+    while let Some(idx) = queue.pop_front() {
+        let x = idx % w;
+        let y = idx / w;
+        if x > 0 {
+            let nb = idx - 1;
+            if !keep[nb] && hard[nb] >= 0.5 {
+                keep[nb] = true;
+                queue.push_back(nb);
+            }
+        }
+        if x + 1 < w {
+            let nb = idx + 1;
+            if !keep[nb] && hard[nb] >= 0.5 {
+                keep[nb] = true;
+                queue.push_back(nb);
+            }
+        }
+        if y > 0 {
+            let nb = idx - w;
+            if !keep[nb] && hard[nb] >= 0.5 {
+                keep[nb] = true;
+                queue.push_back(nb);
+            }
+        }
+        if y + 1 < h {
+            let nb = idx + w;
+            if !keep[nb] && hard[nb] >= 0.5 {
+                keep[nb] = true;
+                queue.push_back(nb);
+            }
+        }
+    }
+    for (v, &k) in hard.iter_mut().zip(&keep) {
+        if !k {
+            *v = 0.0;
+        }
+    }
+}
+
+/// Turn a model's probability grid into a `w`×`h` matte using a full 3-channel RGB Guided Filter
+/// (He et al.) restricted strictly to a narrow morphological band around the mask boundary so
+/// chroma edges snap cleanly while deep interior pixels stay solid `1.0` (never punching dark
+/// holes over high-contrast interior linework or skin/clothes transitions) and far exterior stays
+/// clean `0.0`. `Refine` strokes widen soft hair/edge matting anywhere painted.
+pub fn matte_from_grid_rgb(side: usize, grid: &[f32], w: usize, h: usize, rgba8: &[u8], strokes: &[RotoStroke], edge_radius: usize) -> Vec<f32> {
+    let mut hard: Vec<f32> = resample(grid, side, side, w, h).into_iter().map(|p| if p >= 0.5 { 1.0 } else { 0.0 }).collect();
+    if rgba8.len() < w * h * 4 {
+        return hard;
+    }
+    let (fg_seed, _, refine) = rasterize_strokes(w, h, strokes);
+    if strokes.iter().any(|s| s.kind == RotoBrushKind::Fg) {
+        keep_fg_touched_components(w, h, &mut hard, &fg_seed);
+    }
+    let r = edge_radius.clamp(2, 12);
+    let band_r = r.clamp(3, 8);
+    let hard_pack: Vec<[f32; 2]> = hard.iter().map(|&v| [1.0, v]).collect();
+    let band_sum = box_sum(w, h, &hard_pack, band_r);
+    let guided = guided_filter_rgb(w, h, rgba8, &hard, r, 1e-3);
+    (0..w * h)
+        .into_par_iter()
+        .map(|i| {
+            if refine[i] {
+                return guided[i].clamp(0.0, 1.0);
+            }
+            let local_mean = band_sum[i][1] / band_sum[i][0].max(1.0);
+            if local_mean >= 0.995 {
+                1.0
+            } else if local_mean <= 0.005 {
+                0.0
+            } else {
+                // Tighten non-refine boundary pixels cleanly so faint halos vanish while keeping smooth AA.
+                smoothstep_f32(0.18, 0.82, guided[i].clamp(0.0, 1.0))
+            }
+        })
+        .collect()
+}
+
 /// A model matte for one frame of an [`Image`], or `None` when no model is ready.
 fn model_matte(img: &Image, strokes: &[RotoStroke], edge_radius_px: f32) -> Option<(usize, usize, Vec<f32>)> {
     let model = ready_model()?;
     let (w, h, rgba8) = image_to_srgb8(img, ROTO_MODEL_W);
     let (side, grid) = model.segment(w, h, &rgba8, strokes, None)?;
-    let luma = luma_of_srgb8(w, h, &rgba8);
     let r = (edge_radius_px * w as f32 / img.w.max(1) as f32).round() as usize;
-    Some((w, h, matte_from_grid(side, &grid, w, h, &luma, strokes, r)))
+    Some((w, h, matte_from_grid_rgb(side, &grid, w, h, &rgba8, strokes, r)))
 }
 
 /// Matte refinement & display parameters evaluated at a frame.
@@ -646,6 +741,93 @@ fn guided_filter_gray(w: usize, h: usize, guide: &[f32], p: &[f32], radius: usiz
             let ma = ab_sum[i][0] * inv;
             let mb = ab_sum[i][1] * inv;
             (ma * guide[i] + mb).clamp(0.0, 1.0)
+        })
+        .collect()
+}
+
+/// Full 3-channel RGB Guided Filter (He, Sun, Tang 2013): snaps soft/coarse segmentation mattes
+/// onto true colour edges using the local 3×3 RGB covariance matrix per pixel.
+fn guided_filter_rgb(w: usize, h: usize, rgba8: &[u8], p: &[f32], radius: usize, eps: f32) -> Vec<f32> {
+    let n = w * h;
+    if n == 0 || radius == 0 || rgba8.len() < n * 4 || p.len() != n {
+        return p.to_vec();
+    }
+    let inv255 = 1.0 / 255.0;
+    // Pass 1a: [1, r, g, b, p]
+    let pack1: Vec<[f32; 5]> = (0..n)
+        .into_par_iter()
+        .map(|i| {
+            let r = rgba8[i * 4] as f32 * inv255;
+            let g = rgba8[i * 4 + 1] as f32 * inv255;
+            let b = rgba8[i * 4 + 2] as f32 * inv255;
+            [1.0, r, g, b, p[i]]
+        })
+        .collect();
+    // Pass 1b: [rr, rg, rb, gg, gb, bb, rp, gp, bp]
+    let pack2: Vec<[f32; 9]> = (0..n)
+        .into_par_iter()
+        .map(|i| {
+            let r = rgba8[i * 4] as f32 * inv255;
+            let g = rgba8[i * 4 + 1] as f32 * inv255;
+            let b = rgba8[i * 4 + 2] as f32 * inv255;
+            let pv = p[i];
+            [r * r, r * g, r * b, g * g, g * b, b * b, r * pv, g * pv, b * pv]
+        })
+        .collect();
+    let s1 = box_sum(w, h, &pack1, radius);
+    let s2 = box_sum(w, h, &pack2, radius);
+
+    // Solve (Sigma_i + eps*I) * a = cov_ip analytically via symmetric 3×3 cofactors.
+    let ab: Vec<[f32; 4]> = (0..n)
+        .into_par_iter()
+        .map(|i| {
+            let inv = 1.0 / s1[i][0].max(1.0);
+            let mr = s1[i][1] * inv;
+            let mg = s1[i][2] * inv;
+            let mb = s1[i][3] * inv;
+            let mp = s1[i][4] * inv;
+
+            let vrr = s2[i][0] * inv - mr * mr + eps;
+            let vrg = s2[i][1] * inv - mr * mg;
+            let vrb = s2[i][2] * inv - mr * mb;
+            let vgg = s2[i][3] * inv - mg * mg + eps;
+            let vgb = s2[i][4] * inv - mg * mb;
+            let vbb = s2[i][5] * inv - mb * mb + eps;
+
+            let crp = s2[i][6] * inv - mr * mp;
+            let cgp = s2[i][7] * inv - mg * mp;
+            let cbp = s2[i][8] * inv - mb * mp;
+
+            let c00 = vgg * vbb - vgb * vgb;
+            let c01 = vrb * vgb - vrg * vbb;
+            let c02 = vrg * vgb - vrb * vgg;
+            let c11 = vrr * vbb - vrb * vrb;
+            let c12 = vrg * vrb - vrr * vgb;
+            let c22 = vrr * vgg - vrg * vrg;
+
+            let det = vrr * c00 + vrg * c01 + vrb * c02;
+            let inv_det = if det.abs() > 1e-12 { 1.0 / det } else { 0.0 };
+            let ar = (c00 * crp + c01 * cgp + c02 * cbp) * inv_det;
+            let ag = (c01 * crp + c11 * cgp + c12 * cbp) * inv_det;
+            let ab_c = (c02 * crp + c12 * cgp + c22 * cbp) * inv_det;
+            let b = mp - ar * mr - ag * mg - ab_c * mb;
+            [ar, ag, ab_c, b]
+        })
+        .collect();
+
+    let ab_sum = box_sum(w, h, &ab, radius);
+    (0..n)
+        .into_par_iter()
+        .map(|i| {
+            let inv = 1.0 / s1[i][0].max(1.0);
+            let r = rgba8[i * 4] as f32 * inv255;
+            let g = rgba8[i * 4 + 1] as f32 * inv255;
+            let b = rgba8[i * 4 + 2] as f32 * inv255;
+            let ma_r = ab_sum[i][0] * inv;
+            let ma_g = ab_sum[i][1] * inv;
+            let ma_b = ab_sum[i][2] * inv;
+            let mb = ab_sum[i][3] * inv;
+            (ma_r * r + ma_g * g + ma_b * b + mb).clamp(0.0, 1.0)
         })
         .collect()
 }
@@ -1158,6 +1340,53 @@ mod tests {
         assert_eq!(at(4, 4), 0.0);
         assert_eq!(at(w - 4, h - 4), 0.0);
         assert!(at(w / 2, h / 2) > 0.9);
+    }
+
+    #[test]
+    fn matte_from_grid_rgb_keeps_deep_interior_solid_without_holes() {
+        // High-contrast dark interior stripes/dots inside a bright foreground must stay solid 1.0.
+        let (side, w, h) = (64usize, 128usize, 96usize);
+        let grid: Vec<f32> = (0..side * side)
+            .map(|i| if (12..52).contains(&(i % side)) && (10..54).contains(&(i / side)) { 0.95 } else { 0.05 })
+            .collect();
+        let mut rgba = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let dark_line = (x == w / 2 || y == h / 2) || ((x + y) % 11 == 0);
+                let px = if dark_line { [15, 10, 12, 255] } else { [248, 236, 232, 255] };
+                rgba[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(&px);
+            }
+        }
+        let a = matte_from_grid_rgb(side, &grid, w, h, &rgba, &[], 6);
+        for y in (h / 3)..(2 * h / 3) {
+            for x in (w / 3)..(2 * w / 3) {
+                assert_eq!(a[y * w + x], 1.0, "hole at ({x},{y}): {}", a[y * w + x]);
+            }
+        }
+        assert_eq!(a[2 * w + 2], 0.0);
+    }
+
+    #[test]
+    fn matte_from_grid_rgb_drops_untouched_disconnected_islands() {
+        let (side, w, h) = (64usize, 128usize, 96usize);
+        // Main subject on the left (x 8..28) + stray disconnected island on the right (x 44..56).
+        let grid: Vec<f32> = (0..side * side)
+            .map(|i| {
+                let (x, y) = (i % side, i / side);
+                if (8..28).contains(&x) && (12..52).contains(&y) {
+                    0.95
+                } else if (44..56).contains(&x) && (20..40).contains(&y) {
+                    0.90
+                } else {
+                    0.05
+                }
+            })
+            .collect();
+        let rgba = vec![180u8; w * h * 4];
+        let strokes = vec![RotoStroke { kind: RotoBrushKind::Fg, radius: 0.03, pts: vec![[0.25, 0.5]] }];
+        let a = matte_from_grid_rgb(side, &grid, w, h, &rgba, &strokes, 4);
+        assert_eq!(a[(h / 2) * w + (w / 4)], 1.0, "painted subject must stay opaque");
+        assert_eq!(a[(h / 2) * w + (w * 50 / 64)], 0.0, "untouched disconnected island must be dropped");
     }
 
     fn synthetic_circle(w: usize, h: usize, cx: f32, cy: f32, r: f32) -> (Vec<[f32; 3]>, Gray) {

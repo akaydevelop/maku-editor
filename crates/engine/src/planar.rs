@@ -17,7 +17,7 @@ use crate::{EngineError, Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
 
-const TRACK_MAX_WIDTH: f64 = 960.0;
+const TRACK_MAX_WIDTH: f64 = 640.0;
 const SURFACE_IDS: [&str; 4] = ["surface_tl", "surface_tr", "surface_br", "surface_bl"];
 
 fn spec(id: &'static str, label: &'static str, params: &'static str, run: Run) -> CommandSpec {
@@ -47,7 +47,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "planar.bake",
             "Bake Planar Track",
-            r#"{"clip":id?,"effect":index|id?="planar_tracker","target":"cornerPin"|"motion","destClip":id?}"#,
+            r#"{"clip":id?,"effect":index|id?="planar_tracker","target":"cornerPin"|"transform"|"motion","destClip":id?}"#,
             bake,
         ),
     ]
@@ -120,11 +120,12 @@ fn motion_model_from_effect(e: &EffectInstance) -> TrackMethod {
 
 pub fn surface_quad_at(e: &EffectInstance, t: Tick, size: (u32, u32)) -> [Vec2; 4] {
     let (w, h) = (size.0.max(1) as f64, size.1.max(1) as f64);
+    // Mod: auto-fit the default planar surface to the clip's full frame.
     let defaults = [
-        Vec2::new(w * 0.25, h * 0.25),
-        Vec2::new(w * 0.75, h * 0.25),
-        Vec2::new(w * 0.75, h * 0.75),
-        Vec2::new(w * 0.25, h * 0.75),
+        Vec2::new(0.0, 0.0),
+        Vec2::new(w, 0.0),
+        Vec2::new(w, h),
+        Vec2::new(0.0, h),
     ];
     let mut out = defaults;
     for (i, id) in SURFACE_IDS.iter().enumerate() {
@@ -217,6 +218,8 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
                 // Mod: decode backward tracks in ascending 24-frame chunks so long-GOP H.264/MKV
                 // decoders run sequentially forward, then track each chunk in reverse order.
                 const BACK_CHUNK: usize = 24;
+                const MAX_LOST_STREAK: usize = 15;
+                let mut lost_streak = 0usize;
                 let mut step = 1usize;
                 'track_loop: while step <= steps {
                     if prog.cancel.load(Ordering::Relaxed) {
@@ -263,13 +266,25 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
                             .collect();
                         let fallback: [Vec2; 4] = [quad[0] * k_prev, quad[1] * k_prev, quad[2] * k_prev, quad[3] * k_prev];
                         let fb_slice = if flat_masks.is_empty() { Some(&fallback[..]) } else { None };
-                        let Some(st) = filmcraft_render::planar::track_planar_step(&prev, &next, &flat_masks, fb_slice, method) else {
-                            err = Some(format!("lost planar track after {} frame(s): not enough texture in search region", s_idx - 1));
-                            break 'track_loop;
+                        let (h_clip, inliers) = match filmcraft_render::planar::track_planar_step(&prev, &next, &flat_masks, fb_slice, method) {
+                            Some(st) => {
+                                lost_streak = 0;
+                                let hc = Homography::from_affine(&Affine::scale(1.0 / k, 1.0 / k))
+                                    .then_apply(&st.homography)
+                                    .then_apply(&Homography::from_affine(&Affine::scale(k_prev, k_prev)));
+                                (hc, st.inliers)
+                            }
+                            None => {
+                                // Momentary blink, motion blur or flat frame: hold position and keep going
+                                // instead of aborting the whole clip after one weak frame.
+                                lost_streak += 1;
+                                if lost_streak > MAX_LOST_STREAK {
+                                    err = Some(format!("lost planar track after {} frame(s): not enough texture in search region", s_idx - 1));
+                                    break 'track_loop;
+                                }
+                                (Homography::IDENTITY, 0)
+                            }
                         };
-                        let h_clip = Homography::from_affine(&Affine::scale(1.0 / k, 1.0 / k))
-                            .then_apply(&st.homography)
-                            .then_apply(&Homography::from_affine(&Affine::scale(k_prev, k_prev)));
                         for corner in &mut quad {
                             if let Some(q) = h_clip.apply(*corner) {
                                 *corner = q;
@@ -281,7 +296,7 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
                         lock(&out).push(PlanarKey { time: t, quad, masks: masks.iter().map(|m| m.0.clone()).collect() });
                         done += 1;
                         prog.done.store(done, Ordering::Relaxed);
-                        *lock(&prog.status) = format!("Frame {s_idx} of {steps} · {} inliers", st.inliers);
+                        *lock(&prog.status) = format!("Frame {s_idx} of {steps} · {inliers} inliers");
                         prev = next;
                         k_prev = k;
                         step = s_idx + 1;
@@ -378,8 +393,8 @@ fn expand_surface(s: &mut Session, p: &Value) -> Result<Value> {
 fn bake(s: &mut Session, p: &Value) -> Result<Value> {
     let (seq_id, clip, ei) = resolve_target(s, p)?;
     let target = str_p(p, "target").unwrap_or("cornerPin");
-    if target != "cornerPin" && target != "motion" {
-        return Err(bad("planar.bake", "`target` must be `cornerPin` or `motion`"));
+    if target != "cornerPin" && target != "motion" && target != "transform" {
+        return Err(bad("planar.bake", "`target` must be `cornerPin`, `transform` or `motion`"));
     }
     let dest_clip = clip_p(p, "destClip").unwrap_or(clip);
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
@@ -404,10 +419,10 @@ fn bake(s: &mut Session, p: &Value) -> Result<Value> {
         times.insert(src_it.source_time_at(ph));
     }
 
-    // Collect (dest_media_time, quad_in_dest_px)
+    // Collect (dest_media_time, quad_in_src_px, quad_in_dest_px)
     let sx = dest_size.0.max(1) as f64 / src_size.0.max(1) as f64;
     let sy = dest_size.1.max(1) as f64 / src_size.1.max(1) as f64;
-    let samples: Vec<(Tick, [Vec2; 4])> = times
+    let samples: Vec<(Tick, [Vec2; 4], [Vec2; 4])> = times
         .into_iter()
         .map(|src_mt| {
             let q = surface_quad_at(eff, src_mt, src_size);
@@ -424,7 +439,7 @@ fn bake(s: &mut Session, p: &Value) -> Result<Value> {
                 let tl = src_it.start + (src_mt - src_it.source_in);
                 dest_it.source_time_at(tl.clamp(dest_it.start, dest_it.end() - Tick(1)))
             };
-            (dest_mt, q_dest)
+            (dest_mt, q, q_dest)
         })
         .collect();
 
@@ -445,7 +460,7 @@ fn bake(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             };
             let cp = &mut it.effects[ci];
-            for (t, q) in &samples {
+            for (t, _, q) in &samples {
                 set_point_param(cp, "upper_left", *t, q[0], true);
                 set_point_param(cp, "upper_right", *t, q[1], true);
                 set_point_param(cp, "lower_right", *t, q[2], true);
@@ -454,22 +469,23 @@ fn bake(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(())
         })?;
     } else {
-        // Decompose surface motion relative to first sample into Motion (Position, Scale, Rotation)
-        let ref_q = samples.first().map(|s| s.1).unwrap_or([Vec2::ZERO; 4]);
-        let ref_center = (ref_q[0] + ref_q[1] + ref_q[2] + ref_q[3]) * 0.25;
-        let seq_cx = seq_size.0.max(1) as f64 * 0.5;
-        let seq_cy = seq_size.1.max(1) as f64 * 0.5;
-        let px_to_seq_x = seq_size.0.max(1) as f64 / dest_size.0.max(1) as f64;
-        let px_to_seq_y = seq_size.1.max(1) as f64 / dest_size.1.max(1) as f64;
+        // Mod: bake planar track into a standard `Transform` effect (`transform`) rather than
+        // intrinsic `Motion`, leaving `Motion` completely free to reposition/rescale the layer.
+        let ref_q_src = samples.first().map(|s| s.1).unwrap_or([Vec2::ZERO; 4]);
+        let ref_center_src = (ref_q_src[0] + ref_q_src[1] + ref_q_src[2] + ref_q_src[3]) * 0.25;
+        let dest_cx = dest_size.0.max(1) as f64 * 0.5;
+        let dest_cy = dest_size.1.max(1) as f64 * 0.5;
+        let src_to_seq_x = seq_size.0.max(1) as f64 / src_size.0.max(1) as f64;
+        let src_to_seq_y = seq_size.1.max(1) as f64 / src_size.1.max(1) as f64;
 
-        let motion_keys: Vec<(Tick, Vec2, f64, f64)> = samples
+        let transform_keys: Vec<(Tick, Vec2, f64, f64)> = samples
             .iter()
-            .map(|(t, q)| {
-                let c = (q[0] + q[1] + q[2] + q[3]) * 0.25;
-                let delta = c - ref_center;
-                let pos = Vec2::new(seq_cx + delta.x * px_to_seq_x, seq_cy + delta.y * px_to_seq_y);
-                let (scale_pct, rot_deg) = Homography::from_quads(ref_q, *q)
-                    .and_then(|h| h.jacobian_at(ref_center))
+            .map(|(t, q_src, _)| {
+                let c = (q_src[0] + q_src[1] + q_src[2] + q_src[3]) * 0.25;
+                let delta = c - ref_center_src;
+                let pos = Vec2::new(dest_cx + delta.x * src_to_seq_x, dest_cy + delta.y * src_to_seq_y);
+                let (scale_pct, rot_deg) = Homography::from_quads(ref_q_src, *q_src)
+                    .and_then(|h| h.jacobian_at(ref_center_src))
                     .map(|j| {
                         let sx_l = j[0][0].hypot(j[1][0]);
                         let sy_l = j[0][1].hypot(j[1][1]);
@@ -482,16 +498,30 @@ fn bake(s: &mut Session, p: &Value) -> Result<Value> {
             })
             .collect();
 
-        s.edit("Bake Planar Track to Motion", move |pr, _| {
+        s.edit("Bake Planar Track to Transform", move |pr, _| {
             let seq = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
             let (_, it) = seq.find_item_mut(dest_clip).ok_or(filmcraft_edit::EditError::NoItem(dest_clip))?;
-            let m = it.effects.iter_mut().find(|e| e.effect == "motion").ok_or_else(|| bad("planar.bake", "destination clip has no Motion effect"))?;
-            for &(t, pos, sc, rot) in &motion_keys {
-                set_point_param(m, "position", t, pos, true);
-                if let Some(p) = m.params.get_mut("scale") {
+            let ti = match it.effects.iter().position(|e| e.effect == "transform") {
+                Some(i) => i,
+                None => {
+                    let def = find_effect("transform").ok_or_else(|| bad("planar.bake", "transform effect missing"))?;
+                    let mut inst = def.instance();
+                    resolve_auto_points(&mut inst, dest_size, seq_size);
+                    let pos = it.effects.iter().position(|e| e.effect == "motion").unwrap_or(it.effects.len());
+                    it.effects.insert(pos, inst);
+                    pos
+                }
+            };
+            let tr = &mut it.effects[ti];
+            if let Some(u) = tr.params.get_mut("uniform_scale") {
+                u.value = ParamValue::Bool(true);
+            }
+            for &(t, pos, sc, rot) in &transform_keys {
+                set_point_param(tr, "position", t, pos, true);
+                if let Some(p) = tr.params.get_mut("scale_height") {
                     p.put_keyframe(t, ParamValue::Float(sc));
                 }
-                if let Some(p) = m.params.get_mut("rotation") {
+                if let Some(p) = tr.params.get_mut("rotation") {
                     p.put_keyframe(t, ParamValue::Float(rot));
                 }
             }
@@ -598,13 +628,15 @@ mod tests {
         )
         .unwrap();
         s.execute("planar.bake", json!({"clip": cid.0, "target": "cornerPin"})).unwrap();
-        s.execute("planar.bake", json!({"clip": cid.0, "target": "motion"})).unwrap();
+        s.execute("planar.bake", json!({"clip": cid.0, "target": "transform"})).unwrap();
 
         let seq = s.active_sequence().unwrap();
         let (_, it) = seq.find_item(cid).unwrap();
         let cp = it.effects.iter().find(|e| e.effect == "corner_pin").unwrap();
         let ul = cp.param("upper_left").unwrap().keyframes[0].value.as_vec2().unwrap();
         assert!((ul.x - 100.0).abs() < 1e-6 && (ul.y - 100.0).abs() < 1e-6);
+        let tr = it.effects.iter().find(|e| e.effect == "transform").unwrap();
+        assert!(!tr.param("position").unwrap().keyframes.is_empty());
 
         s.execute("planar.expandSurface", json!({"clip": cid.0})).unwrap();
         let seq = s.active_sequence().unwrap();

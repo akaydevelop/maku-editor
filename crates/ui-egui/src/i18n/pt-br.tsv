@@ -4651,3 +4651,20 @@
 	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
 	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 passo, destino 14 Mbps, AAC 320 kbps
 	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 passo, destino 35 Mbps, AAC 320 kbps
+
+Associate .fcproj Files	Associar arquivos .fcproj
+Remove .fcproj Association	Remover associação .fcproj
+This build cannot register .fcproj files.	Esta versão não pode registrar arquivos .fcproj.
+.fcproj files are now associated with Maku Editor.	Arquivos .fcproj agora estão associados ao Maku Editor.
+.fcproj file association was removed.	A associação de arquivos .fcproj foi removida.
+.fcproj project files open with Maku Editor (with custom project icon).	Arquivos .fcproj abrem com o Maku Editor (com ícone exclusivo de projeto).
+.fcproj file association points to another copy of Maku Editor.	A associação de .fcproj aponta para outra cópia do Maku Editor.
+.fcproj files are not yet associated with Maku Editor.	Arquivos .fcproj ainda não estão associados ao Maku Editor.
+Update .fcproj association	Atualizar associação .fcproj
+Set as default for .fcproj	Definir como padrão para .fcproj
+Remove .fcproj association	Remover associação .fcproj
+Bake planar track to Transform effect (keeps Motion free to reposition)	Aplicar rastreio no efeito Transformar (mantém Movimento livre para reposicionar)
+Apply Transform to…	Aplicar Transformar em…
+Find media	Encontrar mídia
+Relative to the project first	Relativo ao projeto primeiro
+At its saved location first	No local salvo primeiro

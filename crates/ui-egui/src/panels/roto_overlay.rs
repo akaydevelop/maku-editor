@@ -293,21 +293,36 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
         [(c.x / cw).clamp(0.0, 1.0) as f32, (c.y / ch).clamp(0.0, 1.0) as f32]
     };
 
-    // Draw existing strokes at current frame faintly so the user sees where they painted
+    // Draw clean, sleek guide strokes with smooth round caps (no mitered bowties or heavy
+    // overlapping blobs hiding the cutout edge underneath).
+    let paint_round_stroke = |painter: &egui::Painter, pts: &[Pos2], width: f32, col: Color32| {
+        if pts.is_empty() {
+            return;
+        }
+        let stroke_w = width.clamp(2.5, 5.0);
+        let rad = stroke_w * 0.5;
+        if pts.len() == 1 {
+            painter.circle_filled(pts[0], rad.max(2.5), col);
+            return;
+        }
+        for seg in pts.windows(2) {
+            painter.line_segment([seg[0], seg[1]], Stroke::new(stroke_w, col));
+            painter.circle_filled(seg[0], rad, col);
+        }
+        if let Some(&last) = pts.last() {
+            painter.circle_filled(last, rad, col);
+        }
+    };
     let painter = ui.painter().with_clip_rect(pic);
     let keys = parse_strokes(strokes_json(eff));
     let rate = app.session.project.item(it.item).map(|i| i.frame_rate()).unwrap_or(seq.settings.frame_rate);
     let half_frame = (rate.frame_duration().0 / 2).max(1);
     if let Some(bucket) = keys.iter().find(|k| (k.time - mt.0).abs() <= half_frame) {
         for st in &bucket.strokes {
-            let col = brush_color(st.kind).gamma_multiply(0.55);
-            let sw = (st.radius * size.0 as f32 * screen_scale * 2.0).clamp(2.0, 48.0);
-            if st.pts.len() == 1 {
-                painter.circle_filled(norm_to_screen(st.pts[0]), sw * 0.5, col);
-            } else {
-                let pts: Vec<Pos2> = st.pts.iter().map(|&p| norm_to_screen(p)).collect();
-                painter.add(egui::Shape::line(pts, Stroke::new(sw, col)));
-            }
+            let col = brush_color(st.kind).gamma_multiply(0.82);
+            let sw = (st.radius * size.0 as f32 * screen_scale * 2.0).clamp(2.5, 48.0);
+            let pts: Vec<Pos2> = st.pts.iter().map(|&p| norm_to_screen(p)).collect();
+            paint_round_stroke(&painter, &pts, sw, col);
         }
     }
 
@@ -347,17 +362,13 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
         }
     }
 
-    // Draw live stroke while dragging
+    // Draw live stroke while dragging (smooth round caps)
     if let Some(kind) = draft.kind
         && !draft.pts.is_empty()
     {
-        let col = brush_color(kind).gamma_multiply(0.8);
+        let col = brush_color(kind).gamma_multiply(0.45);
         let pts: Vec<Pos2> = draft.pts.iter().map(|&p| norm_to_screen(p)).collect();
-        if pts.len() == 1 {
-            painter.circle_filled(pts[0], screen_radius, col);
-        } else {
-            painter.add(egui::Shape::line(pts, Stroke::new(screen_radius * 2.0, col)));
-        }
+        paint_round_stroke(&painter, &pts, screen_radius * 2.0, col);
     }
 
     // Commit stroke on drag release (1 undo step)

@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="sheetBg" x1="36" y1="14" x2="220" y2="242" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2e2334"/>
+      <stop offset="52%" stop-color="#1a1520"/>
+      <stop offset="100%" stop-color="#100d15"/>
+    </linearGradient>
+    <radialGradient id="roseAura" cx="116" cy="96" r="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff749e" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#120f17" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sheetStroke" x1="36" y1="14" x2="220" y2="242" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6c5277"/>
+      <stop offset="55%" stop-color="#45354e"/>
+      <stop offset="100%" stop-color="#2a2132"/>
+    </linearGradient>
+    <linearGradient id="foldGrad" x1="156" y1="14" x2="222" y2="80" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#533d5e"/>
+      <stop offset="100%" stop-color="#312438"/>
+    </linearGradient>
+    <linearGradient id="kanjiGrad" x1="48" y1="28" x2="136" y2="118" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffc0d4"/>
+      <stop offset="55%" stop-color="#f27a9d"/>
+      <stop offset="100%" stop-color="#d83f6e"/>
+    </linearGradient>
+    <linearGradient id="clipPink1" x1="56" y1="130" x2="122" y2="152" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f48fa7"/><stop offset="100%" stop-color="#e36486"/>
+    </linearGradient>
+    <linearGradient id="clipPink2" x1="128" y1="130" x2="200" y2="152" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#df6088"/><stop offset="100%" stop-color="#c33f6b"/>
+    </linearGradient>
+    <linearGradient id="clipBlue1" x1="56" y1="159" x2="102" y2="181" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7c9cf2"/><stop offset="100%" stop-color="#5b7ee0"/>
+    </linearGradient>
+    <linearGradient id="clipBlue2" x1="108" y1="159" x2="200" y2="181" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5e7fe0"/><stop offset="100%" stop-color="#4362c4"/>
+    </linearGradient>
+    <linearGradient id="clipAmber" x1="56" y1="188" x2="170" y2="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ebb058"/><stop offset="100%" stop-color="#cd8733"/>
+    </linearGradient>
+    <clipPath id="docClip">
+      <path d="M56 14 H156 L222 80 V220 C222 232 212 242 200 242 H56 C44 242 34 232 34 220 V36 C34 24 44 14 56 14 Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- Document body -->
+  <g clip-path="url(#docClip)">
+    <rect x="34" y="14" width="188" height="228" fill="url(#sheetBg)"/>
+    <rect x="34" y="14" width="188" height="228" fill="url(#roseAura)"/>
+    <!-- Subtle inner timeline tray -->
+    <rect x="48" y="118" width="160" height="106" rx="12" fill="#100d14" fill-opacity="0.65" stroke="#362a3d" stroke-width="2"/>
+  </g>
+
+  <!-- Crisp document border -->
+  <path d="M56 14 H156 L222 80 V220 C222 232 212 242 200 242 H56 C44 242 34 232 34 220 V36 C34 24 44 14 56 14 Z"
+        fill="none" stroke="url(#sheetStroke)" stroke-width="7" stroke-linejoin="round"/>
+
+  <!-- Folded top-right corner -->
+  <path d="M156 14 V62 C156 72 164 80 174 80 H222 Z" fill="url(#foldGrad)" stroke="#6c5277" stroke-width="3" stroke-linejoin="round"/>
+
+  <!-- Sculpted Maku 幕 Kanji emblem (top-left) -->
+  <g transform="translate(46, 26) scale(0.092)" fill="url(#kanjiGrad)">
+    <rect x="248" y="218" width="528" height="58" rx="29"/>
+    <rect x="360" y="164" width="58" height="124" rx="28"/>
+    <rect x="606" y="164" width="58" height="124" rx="28"/>
+    <rect x="318" y="318" width="388" height="164" rx="34" fill="none" stroke="url(#kanjiGrad)" stroke-width="58"/>
+    <rect x="336" y="382" width="352" height="42" rx="14"/>
+    <rect x="228" y="534" width="568" height="58" rx="29"/>
+    <path d="M 444 556 Q 354 612 242 676" fill="none" stroke="url(#kanjiGrad)" stroke-width="58" stroke-linecap="round"/>
+    <path d="M 580 556 Q 670 612 782 676" fill="none" stroke="url(#kanjiGrad)" stroke-width="58" stroke-linecap="round"/>
+    <path d="M 358 802 V 674 Q 358 648 384 648 H 640 Q 666 648 666 674 V 802" fill="none" stroke="url(#kanjiGrad)" stroke-width="58" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="483" y="594" width="58" height="266" rx="28"/>
+  </g>
+
+  <!-- Timeline tracks (Option C signature) -->
+  <rect x="56" y="130" width="66" height="22" rx="6" fill="url(#clipPink1)"/>
+  <rect x="128" y="130" width="72" height="22" rx="6" fill="url(#clipPink2)"/>
+
+  <rect x="56" y="159" width="46" height="22" rx="6" fill="url(#clipBlue1)"/>
+  <rect x="108" y="159" width="92" height="22" rx="6" fill="url(#clipBlue2)"/>
+
+  <rect x="56" y="188" width="114" height="22" rx="6" fill="url(#clipAmber)"/>
+
+  <!-- Playhead needle + head -->
+  <rect x="122" y="124" width="6" height="94" rx="3" fill="#fff3f6"/>
+  <polygon points="114,118 136,118 125,131" fill="#ec7f94"/>
+</svg>

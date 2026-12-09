@@ -106,7 +106,7 @@ pub fn output_size(seq: &Sequence, scale: f32) -> (usize, usize) {
 /// to those bytes ([`VideoFrame::to_opaque_srgb8`]), without the float picture in between.
 pub fn render_sequence_rgba8(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider) -> (usize, usize, Vec<u8>) {
     let Some(seq) = project.sequence(seq_id) else { return (1, 1, Image::new(1, 1).over_black_with_alpha_rgba8()) };
-    let canvas = seq_canvas(project, seq, t, opts, sources, None);
+    let canvas = seq_canvas(project, seq, t, opts, sources, None, false);
     if let Some(px) = canvas.frame.as_ref().and_then(|(f, n)| f.to_opaque_srgb8(*n)) {
         return (canvas.w, canvas.h, px);
     }
@@ -227,11 +227,25 @@ impl Layer {
 /// Render a sequence, or only its video track `only` (a multi-camera angle; drawn even when the
 /// track's output is off).
 pub(crate) fn render_seq_tracks(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider, only: Option<usize>) -> Image {
-    seq_canvas(project, seq, t, opts, sources, only).into_image()
+    seq_canvas(project, seq, t, opts, sources, only, false).into_image()
+}
+
+/// Render a single video track as an effect source (e.g. Corner Pin Insert / Track Matte),
+/// including individually disabled (`Shift+E`) clips so users don't have to hide the entire track.
+pub(crate) fn render_track_source(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider, track_index: usize) -> Image {
+    seq_canvas(project, seq, t, opts, sources, Some(track_index), true).into_image()
 }
 
 /// [`render_seq_tracks`] before its frame is converted to an image.
-fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider, only: Option<usize>) -> Canvas {
+fn seq_canvas(
+    project: &Project,
+    seq: &Sequence,
+    t: Tick,
+    opts: RenderOptions,
+    sources: &dyn SourceProvider,
+    only: Option<usize>,
+    include_disabled_items: bool,
+) -> Canvas {
     let (w, h) = output_size(seq, opts.scale);
     let mut canvas = Canvas::new(w, h);
     if opts.depth > MAX_NEST_DEPTH {
@@ -283,7 +297,7 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
             continue;
         }
         let Some(item) = track.item_at(t) else { continue };
-        if !item.enabled {
+        if !item.enabled && !include_disabled_items {
             continue;
         }
         if is_adjustment(project, item) {

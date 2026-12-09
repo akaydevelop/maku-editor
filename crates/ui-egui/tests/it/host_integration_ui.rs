@@ -153,6 +153,9 @@ fn fake_start_menu(status: Rc<Cell<Status>>, adds: Rc<Cell<u32>>, offer_on_first
         }),
         remove: Box::new(|| Ok(Status::NotAdded)),
         offer_on_first_start,
+        fcproj_status: None,
+        fcproj_register: None,
+        fcproj_unregister: None,
     }
 }
 

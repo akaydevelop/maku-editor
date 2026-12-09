@@ -10,8 +10,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::path::PathBuf::from(args.next().ok_or("models dir")?);
     let gpu = args.next().as_deref() != Some("cpu");
     let t = Instant::now();
-    let mut sam = Sam2::load(&dir, gpu)?;
-    println!("load {:?} on {}", t.elapsed(), sam.device().name());
+    let mut sam = if dir.join(filmcraft_segment::catalog::ENCODER).is_file() {
+        Sam2::load_from_dir(&dir, gpu)?
+    } else {
+        Sam2::load(&dir, gpu)?
+    };
+    println!("load {:?} on {} ({})", t.elapsed(), sam.device().name(), sam.backend());
 
     let (w, h) = (640usize, 360usize);
     let (cx, cy, r) = (400.0f32, 170.0f32, 80.0f32);

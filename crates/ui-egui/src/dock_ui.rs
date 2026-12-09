@@ -551,6 +551,7 @@ impl FilmcraftApp {
             seq_menu_viewport: egui::ViewportId::ROOT,
             bodies: Vec::new(),
             group_frames: Vec::new(),
+            active_seq_tab: None,
             menu_windows: Vec::new(),
             pressed: None,
             blocked,
@@ -563,7 +564,7 @@ impl FilmcraftApp {
             area = area.focus(panel);
         }
         let output = area.show(&mut child);
-        let FilmPanels { seq_actions, mut menu, seq_menu_viewport, bodies, group_frames, pressed, .. } = panels;
+        let FilmPanels { seq_actions, mut menu, seq_menu_viewport, bodies, group_frames, active_seq_tab, pressed, .. } = panels;
         self.dock_specs = specs;
         ctx.data_mut(|data| data.insert_temp(bodies_id(), bodies));
         self.dock_windows = output.windows;
@@ -609,7 +610,7 @@ impl FilmcraftApp {
                 self.raise_program_for_timeline();
             }
         }
-        self.paint_group_marks(&ctx, &child, &output.sources, &group_frames);
+        self.paint_group_marks(&ctx, &child, &output.sources, &group_frames, active_seq_tab);
         // The fallback delivers a drop once. Keep it until root input drains it, even if
         // another layout pass publishes an empty output before the next root frame.
         self.window_files.extend(output.window_files.into_iter().flat_map(|drop| drop.files));
@@ -726,20 +727,109 @@ impl FilmcraftApp {
         Ok(json!({"id": id, "docked": true}))
     }
 
-    /// The underline under each visible group's active tab (accent on the focused group) and the
-    /// focus outline around the focused group, painted over the dock after `area.show`.
+    /// Paint a connected folder-tab focus outline (Option C + rounded tab base):
+    /// rounded 4px outer body corners, smooth 4px concave curves rising into the active tab,
+    /// and rounded 4px top corners on the active tab.
+    fn paint_connected_focus_outline(painter: &egui::Painter, frame: Rect, active_tab: Option<Rect>, col: egui::Color32, panel_bg: egui::Color32) {
+        let stroke = Stroke::new(1.25, col);
+        let Some(tab) = active_tab else {
+            painter.rect_stroke(frame, 4.0, stroke, StrokeKind::Inside);
+            return;
+        };
+        let l = frame.left() + 0.5;
+        let r = frame.right() - 0.5;
+        let t_y = frame.top() + 0.5;
+        let b = frame.bottom() - 0.5;
+        let seam_y = tab.bottom().clamp(t_y + 6.0, b - 6.0);
+        let tab_l = tab.left().clamp(l, r - 8.0);
+        let tab_r = tab.right().clamp(tab_l + 8.0, r);
+        let tab_h = (seam_y - t_y).max(2.0);
+        let body_h = (b - seam_y).max(2.0);
+
+        let r_top = 4.0_f32.min(tab_h * 0.45).min((tab_r - tab_l) * 0.25);
+        let r_out = 4.0_f32.min(body_h * 0.45).min((r - l) * 0.25);
+        let left_span = (tab_l - l).max(0.0);
+        let right_span = (r - tab_r).max(0.0);
+        // Concave base fillets where the active tab meets the horizontal seam.
+        let r_bl = if left_span >= 4.0 { 4.0_f32.min(left_span * 0.45).min(tab_h * 0.45) } else { 0.0 };
+        let r_br = if right_span >= 4.0 { 4.0_f32.min(right_span * 0.45).min(tab_h * 0.45) } else { 0.0 };
+        let r_tl_body = if left_span >= r_bl + 4.0 { r_out.min((left_span - r_bl) * 0.5) } else { 0.0 };
+        let r_tr_body = if right_span >= r_br + 4.0 { r_out.min((right_span - r_br) * 0.5) } else { 0.0 };
+
+        // Merge active tab seamlessly into the panel body below it.
+        if tab_r - tab_l > 2.0 {
+            painter.line_segment([egui::pos2(tab_l + 1.0, seam_y), egui::pos2(tab_r - 1.0, seam_y)], Stroke::new(2.0, panel_bg));
+        }
+
+        let push_arc = |pts: &mut Vec<egui::Pos2>, cx: f32, cy: f32, rad: f32, a0: f32, a1: f32| {
+            if rad <= 0.2 {
+                return;
+            }
+            const STEPS: usize = 6;
+            for i in 0..=STEPS {
+                let a = a0 + (a1 - a0) * (i as f32 / STEPS as f32);
+                pts.push(egui::pos2(cx + rad * a.cos(), cy + rad * a.sin()));
+            }
+        };
+
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let mut pts = Vec::with_capacity(64);
+        // Bottom-left outer corner (from bottom going up left edge: 90° -> 180°)
+        push_arc(&mut pts, l + r_out, b - r_out, r_out, FRAC_PI_2, PI);
+        // Top-left of body at seam_y (going up left edge then right along seam: 180° -> 270°)
+        if r_tl_body > 0.2 {
+            push_arc(&mut pts, l + r_tl_body, seam_y + r_tl_body, r_tl_body, PI, 1.5 * PI);
+        } else if left_span > 0.5 {
+            pts.push(egui::pos2(l, seam_y));
+        }
+        // Concave fillet rising into tab_l (center at (tab_l - r_bl, seam_y - r_bl), 90° -> 0°)
+        if r_bl > 0.2 {
+            push_arc(&mut pts, tab_l - r_bl, seam_y - r_bl, r_bl, FRAC_PI_2, 0.0);
+        } else if left_span > 0.5 {
+            pts.push(egui::pos2(tab_l, seam_y));
+        }
+        // Active tab top-left corner (180° -> 270°)
+        push_arc(&mut pts, tab_l + r_top, t_y + r_top, r_top, PI, 1.5 * PI);
+        // Active tab top-right corner (270° -> 360°)
+        push_arc(&mut pts, tab_r - r_top, t_y + r_top, r_top, 1.5 * PI, 2.0 * PI);
+        // Concave fillet descending from tab_r onto seam_y (center at (tab_r + r_br, seam_y - r_br), 180° -> 90°)
+        if r_br > 0.2 {
+            push_arc(&mut pts, tab_r + r_br, seam_y - r_br, r_br, PI, FRAC_PI_2);
+        } else if right_span > 0.5 {
+            pts.push(egui::pos2(tab_r, seam_y));
+        }
+        // Top-right of body at seam_y (270° -> 360°)
+        if r_tr_body > 0.2 {
+            push_arc(&mut pts, r - r_tr_body, seam_y + r_tr_body, r_tr_body, 1.5 * PI, 2.0 * PI);
+        } else if right_span > 0.5 {
+            pts.push(egui::pos2(r, seam_y));
+        }
+        // Bottom-right outer corner (0° -> 90°)
+        push_arc(&mut pts, r - r_out, b - r_out, r_out, 0.0, FRAC_PI_2);
+        // Close back to bottom-left arc start
+        if let Some(&first) = pts.first() {
+            pts.push(first);
+        }
+        painter.add(egui::Shape::line(pts, stroke));
+    }
+
+    /// The underline under each unfocused group's active tab and the connected folder-tab focus
+    /// outline around the focused group (rising up over its active tab), painted over the dock
+    /// after `area.show`.
     fn paint_group_marks(
         &self,
         ctx: &egui::Context,
         child: &egui::Ui,
         sources: &[DockSource<PanelKind>],
         group_frames: &[(PanelKind, Rect, egui::LayerId, egui::ViewportId)],
+        active_seq_tab: Option<(Rect, egui::ViewportId)>,
     ) {
         let t = self.tokens;
-        // Indicate the active/open tab of every visible panel group with a bottom underline
-        // (accent color on the focused group, active tab ink on unfocused groups).
+        // Subtle bottom underline on unfocused groups' active tabs (focused group gets the
+        // connected pink contour rising over its active tab instead).
         for source in sources {
             if let SourceKind::Tab(panel) = source.kind
+                && panel != self.ui.focused
                 && let Some(&(_, frame, layer, _)) = group_frames.iter().find(|(active, _, _, vp)| *active == panel && *vp == egui::ViewportId::ROOT)
             {
                 let tab = source.rect;
@@ -749,17 +839,33 @@ impl FilmcraftApp {
                 if x1 > x0 {
                     let clip = if layer == child.layer_id() { child.clip_rect().intersect(frame) } else { frame };
                     let y = tab.bottom() - 1.5;
-                    let col = if panel == self.ui.focused { t.accent } else { t.tab_text_active.gamma_multiply(0.75) };
-                    ctx.layer_painter(layer).with_clip_rect(clip).line_segment([egui::pos2(x0, y), egui::pos2(x1, y)], Stroke::new(2.0, col));
+                    let col = t.tab_text_active.gamma_multiply(0.65);
+                    ctx.layer_painter(layer).with_clip_rect(clip).line_segment([egui::pos2(x0, y), egui::pos2(x1, y)], Stroke::new(1.5, col));
                 }
             }
         }
-        // Painted after `area.show` so the focus outline frames the whole panel group (header and
-        // body, flush with the dock's outer border) and neither child backgrounds nor the dock's
-        // grey frame stroke can cover it (#1075).
+        // Connected focus outline: traces along the header/body seam, rises around the active tab,
+        // and wraps the focused panel body.
         if let Some(&(_, frame, layer, _)) = group_frames.iter().find(|(panel, _, _, vp)| *panel == self.ui.focused && *vp == egui::ViewportId::ROOT) {
             let clip = if layer == child.layer_id() { child.clip_rect() } else { frame };
-            ctx.layer_painter(layer).with_clip_rect(clip).rect_stroke(frame, 0.0, Stroke::new(1.0, t.focus), StrokeKind::Inside);
+            let active_tab = if self.ui.focused == PanelKind::Timeline {
+                active_seq_tab
+                    .filter(|(_, vp)| *vp == egui::ViewportId::ROOT)
+                    .map(|(r, _)| r)
+                    .or_else(|| {
+                        sources.iter().find_map(|s| match s.kind {
+                            SourceKind::Tab(p) if p == self.ui.focused && s.viewport == egui::ViewportId::ROOT => Some(s.rect),
+                            _ => None,
+                        })
+                    })
+            } else {
+                sources.iter().find_map(|s| match s.kind {
+                    SourceKind::Tab(p) if p == self.ui.focused && s.viewport == egui::ViewportId::ROOT => Some(s.rect),
+                    _ => None,
+                })
+            };
+            let painter = ctx.layer_painter(layer).with_clip_rect(clip);
+            Self::paint_connected_focus_outline(&painter, frame, active_tab, t.focus, t.panel_bg);
         }
     }
 
@@ -926,6 +1032,8 @@ struct FilmPanels<'a> {
     bodies: Vec<(PanelKind, Rect, egui::LayerId)>,
     /// Outer frame rect of each shown panel group (header + body), for the active-panel focus outline.
     group_frames: Vec<(PanelKind, Rect, egui::LayerId, egui::ViewportId)>,
+    /// Active sequence tab rect in the Timeline's header (for the connected focus contour).
+    active_seq_tab: Option<(Rect, egui::ViewportId)>,
     /// The floating OS windows whose ≡ menu was drawn this pass.
     menu_windows: Vec<egui::ViewportId>,
     /// The panel whose body a pointer press landed in this pass.
@@ -999,28 +1107,76 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         if self.app.ui.focused == *panel && viewport != egui::ViewportId::ROOT {
             let frame = self.group_frames.iter().rev().find(|(p, _, _, vp)| p == panel && *vp == viewport).map_or(rect, |&(_, f, _, _)| f);
             let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique(("panel-focus-outline", panel.id())));
-            ui.ctx().layer_painter(layer).with_clip_rect(frame).rect_stroke(frame, 0.0, Stroke::new(1.0, t.focus), StrokeKind::Inside);
+            let active_tab = (*panel == PanelKind::Timeline).then(|| self.active_seq_tab.filter(|(_, vp)| *vp == viewport).map(|(r, _)| r)).flatten();
+            let painter = ui.ctx().layer_painter(layer).with_clip_rect(frame);
+            FilmcraftApp::paint_connected_focus_outline(&painter, frame, active_tab, t.focus, t.panel_bg);
         }
     }
 
-    fn group_view(&mut self, panels: &[PanelKind], active: usize, ui: &mut egui::Ui, at: GroupAt, _cx: &mut BodyCx<'_>) -> Option<f32> {
-        if let GroupAt::Show(rect) = at
-            && !ui.is_sizing_pass()
-            && let Some(&panel) = panels.get(active)
-        {
+    fn group_view(&mut self, panels: &[PanelKind], active: usize, ui: &mut egui::Ui, at: GroupAt, cx: &mut BodyCx<'_>) -> Option<f32> {
+        let GroupAt::Show(rect) = at else { return None };
+        let Some(&panel) = panels.get(active) else { return None };
+        if !ui.is_sizing_pass() {
             self.group_frames.push((panel, rect, ui.layer_id(), ui.ctx().viewport_id()));
+        }
+        // Mod: when Timeline is the only panel in its group and at least one sequence is open,
+        // omit the redundant "Timeline" panel tab so ≡ sits at top-left, sequence tabs span the
+        // entire header, and » sits pinned at top-right.
+        let line = craft_ui::runtime::env::Env::of(ui).tokens.size.panel_header;
+        if panels == [PanelKind::Timeline] && !self.seqs.open.is_empty() && rect.height() > line + 4.0 {
+            crate::framework::app_style(ui);
+            let t = self.tokens;
+            let header = Rect::from_min_size(rect.min, vec2(rect.width(), line));
+            let body_rect = Rect::from_min_max(egui::pos2(rect.min.x, header.max.y), rect.max);
+            if !ui.is_sizing_pass() {
+                ui.painter().rect_filled(header, 0.0, t.tab_bg);
+                ui.painter().line_segment(
+                    [egui::pos2(header.left(), header.bottom() - 0.5), egui::pos2(header.right(), header.bottom() - 0.5)],
+                    Stroke::new(1.0, t.separator),
+                );
+                self.block_native(ui);
+                if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(header) {
+                    self.pressed = Some(PanelKind::Timeline);
+                }
+                let menu = Rect::from_min_size(header.min, vec2(MENU_W, line));
+                let btn_rect = Rect::from_center_size(menu.center(), vec2(18.0, 18.0));
+                let response = ui.interact(btn_rect, egui::Id::unique(("panel-menu-button", panel.id())), Sense::click());
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, response.enabled(), "panel menu"));
+                self.app.auto.add_response(&format!("panel.menu.{}", panel.id()), &response, "panel menu");
+                let color = if response.hovered() { t.tab_text_active } else { t.tab_text };
+                icons::paint(ui.painter(), Rect::from_center_size(btn_rect.center(), vec2(16.0, 16.0)), Icon::Hamburger, color);
+                dock::paint_widget_focus(ui.painter(), &response, &t);
+                if response.clicked() {
+                    self.app.ui.focused = panel;
+                    self.menu = Some((panel, btn_rect.left_bottom(), ui.ctx().viewport_id()));
+                }
+                let strip = Rect::from_min_max(egui::pos2(menu.max.x, header.min.y), header.max);
+                let focused = self.app.ui.focused == PanelKind::Timeline;
+                let (actions, active_rect) = dock::sequence_tabs(ui, strip, &self.seqs, &t, &mut self.app.auto, focused);
+                if let Some(r) = active_rect {
+                    self.active_seq_tab = Some((r, ui.ctx().viewport_id()));
+                }
+                if actions.iter().any(|a| matches!(a, SeqAction::Menu(..))) {
+                    self.seq_menu_viewport = ui.ctx().viewport_id();
+                }
+                self.seq_actions.extend(actions);
+                ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, t.separator), StrokeKind::Inside);
+            }
+            let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body_rect).id_salt("timeline-custom-body"));
+            body_ui.set_clip_rect(body_rect.intersect(ui.clip_rect()));
+            self.body(&PanelKind::Timeline, &mut body_ui, cx);
+            return Some(rect.height());
         }
         None
     }
 
-    /// The Timeline's sequence tabs while the Timeline is shown, then the ≡ panel menu of the
-    /// group's shown panel. The sequence tabs take at most two thirds of the room, so the group's
-    /// own tabs keep some; past that they scroll into their » list.
+    /// The ≡ panel menu button at the start (top-left) of each group's header, followed by the
+    /// Timeline's sequence tabs when Timeline shares a group with other panels.
     fn group_header(&mut self, panels: &[PanelKind], active: usize, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
         let Some(active) = panels.get(active).copied() else { return };
         crate::framework::app_style(ui);
         let t = self.tokens;
-        // Mod: the strip of sequence tabs only with two or more open (one names the panel's tab)
+        // Mod: the strip of sequence tabs only with two or more open when sharing a group
         let sequences = active == PanelKind::Timeline && self.seqs.open.len() > 1;
         let width = if sequences { (self.seq_width + MENU_W).min(ui.available_width() * 2.0 / 3.0).max(MENU_W) } else { MENU_W };
         // Match craft-ui's panel tab height (`size.panel_header`) so the ≡ button and sequence
@@ -1032,21 +1188,10 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
             return;
         }
         self.block_native(ui);
-        // A press on the header's own widgets (a sequence tab, the ≡ button) is no press on the
-        // group's surface in next, so the group does not take the focus: the app focuses the
-        // group's shown panel itself, as a press anywhere in the group did in production.
         if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(header) {
             self.pressed = Some(active);
         }
-        let menu = Rect::from_min_max(egui::pos2((header.max.x - MENU_W).max(header.min.x), header.min.y), header.max);
-        if sequences {
-            let strip = Rect::from_min_max(header.min, egui::pos2(menu.min.x, header.max.y));
-            let actions = dock::sequence_tabs(ui, strip, &self.seqs, &t, &mut self.app.auto);
-            if actions.iter().any(|a| matches!(a, SeqAction::Menu(..))) {
-                self.seq_menu_viewport = ui.ctx().viewport_id();
-            }
-            self.seq_actions.extend(actions);
-        }
+        let menu = Rect::from_min_size(header.min, vec2(MENU_W.min(header.width()), line));
         let rect = Rect::from_center_size(menu.center(), vec2(18.0, 18.0));
         let response = ui.interact(rect, egui::Id::unique(("panel-menu-button", active.id())), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, response.enabled(), "panel menu"));
@@ -1057,6 +1202,18 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         if response.clicked() {
             self.app.ui.focused = active;
             self.menu = Some((active, rect.left_bottom(), ui.ctx().viewport_id()));
+        }
+        if sequences {
+            let strip = Rect::from_min_max(egui::pos2(menu.max.x, header.min.y), header.max);
+            let focused = self.app.ui.focused == PanelKind::Timeline;
+            let (actions, active_rect) = dock::sequence_tabs(ui, strip, &self.seqs, &t, &mut self.app.auto, focused);
+            if let Some(r) = active_rect {
+                self.active_seq_tab = Some((r, ui.ctx().viewport_id()));
+            }
+            if actions.iter().any(|a| matches!(a, SeqAction::Menu(..))) {
+                self.seq_menu_viewport = ui.ctx().viewport_id();
+            }
+            self.seq_actions.extend(actions);
         }
     }
 }

@@ -1,4 +1,4 @@
-//! The SAM 2.1 Hiera-Tiny files: ONNX exports of Meta's `facebook/sam2.1-hiera-tiny`
+//! The SAM 2.1 Hiera-Small files: ONNX exports of Meta's `facebook/sam2.1-hiera-small`
 //! (Apache-2.0) published by `onnx-community`, pinned to one revision.
 
 use std::path::{Path, PathBuf};
@@ -13,19 +13,19 @@ pub struct File {
 }
 
 /// The directory name under the models directory.
-pub const PACKAGE_ID: &str = "sam2.1-hiera-tiny";
+pub const PACKAGE_ID: &str = "sam2.1-hiera-small";
 /// The name shown to people.
-pub const PACKAGE_NAME: &str = "SAM 2.1 Hiera-Tiny";
+pub const PACKAGE_NAME: &str = "SAM 2.1 Hiera-Small";
 /// SPDX licence of the weights.
 pub const LICENSE: &str = "Apache-2.0";
 /// Where the weights come from.
-pub const SOURCE: &str = "https://huggingface.co/onnx-community/sam2.1-hiera-tiny-ONNX";
+pub const SOURCE: &str = "https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX";
 
 macro_rules! hf {
     ($name:literal, $sha:literal, $size:literal) => {
         File {
             name: $name,
-            url: concat!("https://huggingface.co/onnx-community/sam2.1-hiera-tiny-ONNX/resolve/b9034919d2d898944252ac8984061e0efa48ed21/onnx/", $name),
+            url: concat!("https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX/resolve/e0218acf80c8609ba2c7e53ef9666927653193fa/onnx/", $name),
             sha256: $sha,
             size: $size,
         }
@@ -39,13 +39,13 @@ pub const DECODER: &str = "prompt_encoder_mask_decoder.onnx";
 
 /// Every file of the package.
 pub const FILES: [File; 4] = [
-    hf!("vision_encoder.onnx", "4f30aacd3aaefbca81a0b7fe4c1fc96345570ea0a6f80ced599493d1b3be2e8c", 354238),
-    hf!("vision_encoder.onnx_data", "e83df9866a5afe68ea7f0f721f18f65137fc3acbf0da1c74e946d363e09c69cc", 134084864),
-    hf!("prompt_encoder_mask_decoder.onnx", "874414704c5d686db7d206a35f6e15d26563d50c8c4468fccc6739bd7e491dcf", 213114),
-    hf!("prompt_encoder_mask_decoder.onnx_data", "e9874d900dd4134ed60eab1e97910327c2419e0b2954485d8fd6e7f1a1470f47", 20958208),
+    hf!("vision_encoder.onnx", "aacf1f7137bb6fffcf6bf166abcfabe28f57a76059254f3fb611c4a64a208119", 467440),
+    hf!("vision_encoder.onnx_data", "260fd1f0a34e72a3dc79a739e563b4facc0ba75504818b433a1f808e66637456", 162476288),
+    hf!("prompt_encoder_mask_decoder.onnx", "079c59b261f723ff5c6a125e69b0170a957b21c58738c28d2b0394ecd0587d7f", 213114),
+    hf!("prompt_encoder_mask_decoder.onnx_data", "f9e59a584ab8ced21fa812c211bc01084204db1c9e92a5ef4fb3a49972b4e864", 20958208),
 ];
 
-/// `models_dir/sam2.1-hiera-tiny/`.
+/// `models_dir/sam2.1-hiera-small/`.
 pub fn package_dir(models_dir: &Path) -> PathBuf {
     models_dir.join(PACKAGE_ID)
 }

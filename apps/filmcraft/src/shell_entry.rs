@@ -21,11 +21,26 @@ pub fn host() -> Option<Host> {
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         let place = || real_place().ok_or_else(|| "this system has no per-user Start menu folder".to_string());
+        #[cfg(target_os = "windows")]
+        let (fcproj_status, fcproj_register, fcproj_unregister): (
+            Option<Box<dyn Fn() -> Status>>,
+            Option<Box<dyn FnMut() -> Result<Status, String>>>,
+            Option<Box<dyn FnMut() -> Result<Status, String>>>,
+        ) = (
+            Some(Box::new(windows_fcproj_status)),
+            Some(Box::new(windows_fcproj_register)),
+            Some(Box::new(windows_fcproj_unregister)),
+        );
+        #[cfg(not(target_os = "windows"))]
+        let (fcproj_status, fcproj_register, fcproj_unregister) = (None, None, None);
         Some(Host {
             status: Box::new(|| real_place().map_or(Status::Unsupported, |place| status_in(&place))),
             add: Box::new(move || add_in(&place()?)),
             remove: Box::new(move || remove_in(&place()?)),
             offer_on_first_start: !cfg!(debug_assertions),
+            fcproj_status,
+            fcproj_register,
+            fcproj_unregister,
         })
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
@@ -163,7 +178,114 @@ fn windows_add(place: &Place) -> Result<Status, String> {
     if let Err(e) = filmcraft_platform::shortcut::set_process_app_user_model_id(app_user_model_id()) {
         log::debug!("process AppUserModelID not set: {e}");
     }
+    // Also register/refresh `.fcproj` file association with Maku's dedicated project icon so
+    // double-clicking projects and Explorer icons work out of the box.
+    if let Err(e) = windows_fcproj_register() {
+        log::debug!("could not register .fcproj association: {e}");
+    }
     Ok(Status::Added)
+}
+
+#[cfg(target_os = "windows")]
+const FCPROJ_PROGID: &str = "MakuEditor.Project";
+#[cfg(target_os = "windows")]
+const FCPROJ_ICO_BYTES: &[u8] = include_bytes!("../../../assets/app-icon/maku-fcproj.ico");
+
+#[cfg(target_os = "windows")]
+fn fcproj_icon_path() -> Option<PathBuf> {
+    let roaming = std::env::var_os("APPDATA").filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute())?;
+    Some(roaming.join("Maku Editor").join("maku-fcproj.ico"))
+}
+
+#[cfg(target_os = "windows")]
+fn windows_fcproj_status() -> Status {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+    let Ok(exe) = std::env::current_exe() else { return Status::Unsupported };
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let Ok(cmd_key) = hkcu.open_subkey(format!(r"Software\Classes\{FCPROJ_PROGID}\shell\open\command")) else {
+        return Status::NotAdded;
+    };
+    let Ok(cmd): Result<String, _> = cmd_key.get_value("") else { return Status::NotAdded };
+    let expected_exe = cmd
+        .trim()
+        .strip_prefix('"')
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or(cmd.trim());
+    if same_program(Path::new(expected_exe), &exe) { Status::Added } else { Status::Moved }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_fcproj_register() -> Result<Status, String> {
+    use std::os::windows::process::CommandExt;
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+
+    let exe = std::env::current_exe().map_err(|e| format!("could not locate maku-editor.exe: {e}"))?;
+    let exe_str = exe.to_string_lossy();
+    let ico_path = fcproj_icon_path().ok_or_else(|| "could not locate APPDATA folder".to_string())?;
+    if let Some(parent) = ico_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("could not create data folder: {e}"))?;
+    }
+    std::fs::write(&ico_path, FCPROJ_ICO_BYTES).map_err(|e| format!("could not write .fcproj icon: {e}"))?;
+    let ico_ref = format!("\"{}\",0", ico_path.to_string_lossy());
+    let open_cmd = format!("\"{exe_str}\" \"%1\"");
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (ext_key, _) = hkcu.create_subkey(r"Software\Classes\.fcproj").map_err(|e| format!("registry error (.fcproj): {e}"))?;
+    ext_key.set_value("", &FCPROJ_PROGID).map_err(|e| format!("registry error: {e}"))?;
+    let (owp, _) = ext_key.create_subkey("OpenWithProgids").map_err(|e| format!("registry error: {e}"))?;
+    owp.set_value(FCPROJ_PROGID, &"").map_err(|e| format!("registry error: {e}"))?;
+
+    let (prog_key, _) = hkcu.create_subkey(format!(r"Software\Classes\{FCPROJ_PROGID}")).map_err(|e| format!("registry error (ProgID): {e}"))?;
+    prog_key.set_value("", &"Maku Editor Project").map_err(|e| format!("registry error: {e}"))?;
+    let (icon_key, _) = prog_key.create_subkey("DefaultIcon").map_err(|e| format!("registry error: {e}"))?;
+    icon_key.set_value("", &ico_ref).map_err(|e| format!("registry error: {e}"))?;
+    let (cmd_key, _) = prog_key.create_subkey(r"shell\open\command").map_err(|e| format!("registry error: {e}"))?;
+    cmd_key.set_value("", &open_cmd).map_err(|e| format!("registry error: {e}"))?;
+
+    // Register under Applications\maku-editor.exe so Windows "Open with…" lists Maku Editor cleanly.
+    if let Some(exe_name) = exe.file_name().and_then(|n| n.to_str()) {
+        let app_sub = format!(r"Software\Classes\Applications\{exe_name}");
+        if let Ok((app_key, _)) = hkcu.create_subkey(&app_sub) {
+            let _ = app_key.set_value("FriendlyAppName", &NAME);
+            if let Ok((ai, _)) = app_key.create_subkey("DefaultIcon") {
+                let _ = ai.set_value("", &format!("\"{exe_str}\",0"));
+            }
+            if let Ok((ac, _)) = app_key.create_subkey(r"shell\open\command") {
+                let _ = ac.set_value("", &open_cmd);
+            }
+            if let Ok((st, _)) = app_key.create_subkey("SupportedTypes") {
+                let _ = st.set_value(".fcproj", &"");
+            }
+        }
+    }
+
+    // Refresh Windows Explorer's icon/association cache silently.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("ie4uinit.exe").arg("-show").creation_flags(CREATE_NO_WINDOW).spawn();
+    Ok(Status::Added)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_fcproj_unregister() -> Result<Status, String> {
+    use std::os::windows::process::CommandExt;
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let _ = hkcu.delete_subkey_all(format!(r"Software\Classes\{FCPROJ_PROGID}"));
+    if let Ok(ext) = hkcu.open_subkey_with_flags(r"Software\Classes\.fcproj", winreg::enums::KEY_ALL_ACCESS) {
+        if ext.get_value::<String, _>("").is_ok_and(|v| v == FCPROJ_PROGID) {
+            let _ = ext.delete_value("");
+        }
+        if let Ok(owp) = ext.open_subkey_with_flags("OpenWithProgids", winreg::enums::KEY_ALL_ACCESS) {
+            let _ = owp.delete_value(FCPROJ_PROGID);
+        }
+    }
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("ie4uinit.exe").arg("-show").creation_flags(CREATE_NO_WINDOW).spawn();
+    Ok(Status::NotAdded)
 }
 
 #[cfg(target_os = "windows")]

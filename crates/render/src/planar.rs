@@ -17,7 +17,7 @@ use crate::image::Image;
 use crate::mask::{FlatMask, coverage};
 use crate::track::{Gray, MAX_FEATURES, Prepared, fit_robust, klt_track_pair};
 
-const RANSAC_ITERS: usize = 400;
+const RANSAC_ITERS: usize = 120;
 const RANSAC_THRESH: f64 = 1.5;
 
 /// Deterministic xorshift PRNG for reproducible RANSAC sampling.
@@ -173,6 +173,7 @@ pub fn fit_homography_robust(method: TrackMethod, src: &[Vec2], dst: &[Vec2]) ->
     let mut sample_d = Vec::with_capacity(k);
     let mut picked = Vec::with_capacity(k);
 
+    let early_stop = ((n * 85) / 100).max(k + 4).min(n);
     for _ in 0..RANSAC_ITERS {
         picked.clear();
         let mut tries = 0;
@@ -196,7 +197,7 @@ pub fn fit_homography_robust(method: TrackMethod, src: &[Vec2], dst: &[Vec2]) ->
         let inl = inliers_of(&h);
         if inl.len() > best.len() {
             best = inl;
-            if best.len() == n {
+            if best.len() >= early_stop {
                 break;
             }
         }
@@ -322,7 +323,7 @@ fn refine_ic_lk(a: &Prepared, b: &Prepared, cov_base: &[f32], init: Homography, 
     if active_count < 36 {
         return init;
     }
-    let stride = (((active_count as f64) / 1400.0).sqrt().ceil() as usize).max(1);
+    let stride = (((active_count as f64) / 900.0).sqrt().ceil() as usize).max(1);
 
     let mut cur = init;
     let huber_delta = 0.06f64;
@@ -376,7 +377,7 @@ fn refine_ic_lk(a: &Prepared, b: &Prepared, cov_base: &[f32], init: Homography, 
         let mut h_norm = h_lvl.then_apply(&from_norm);
 
         let mut lambda = 1e-3f64;
-        let iters = if lvl == 0 { 10 } else { 8 };
+        let iters = if lvl == 0 { 6 } else { 5 };
         for _ in 0..iters {
             let mut hess = [[0.0; 8]; 8];
             let mut rhs = [0.0; 8];
@@ -446,7 +447,7 @@ fn refine_ic_lk(a: &Prepared, b: &Prepared, cov_base: &[f32], init: Homography, 
             let Some(dw_inv) = dw.inverse() else { break };
             h_norm = h_norm.then_apply(&dw_inv);
             let step_norm: f64 = dp[..dof].iter().map(|v| v * v).sum::<f64>().sqrt();
-            if step_norm < 1e-4 {
+            if step_norm < 5e-4 {
                 break;
             }
         }
@@ -536,8 +537,26 @@ pub fn track_planar_step(
     // Adaptive feature spacing: small masks (e.g. eyes/logos) need denser corner sampling.
     let mask_px = cov.iter().filter(|&&v| v >= 0.5).count();
     let min_dist = if mask_px < 2500 { 2.5 } else { 5.0 };
-    let feats = features_in_mask(base, &cov, MAX_FEATURES, min_dist);
-    if feats.len() < 4 {
+    let mut feats = features_in_mask(base, &cov, MAX_FEATURES, min_dist);
+    // Low-texture/cel-shaded regions (e.g. anime/VTuber faces) can yield < 4 strong corners:
+    // fall back to a regular sample grid inside the search region so KLT + IC-LK still lock on.
+    if feats.len() < 6 && mask_px >= 9 {
+        let step = ((mask_px as f32 / 32.0).sqrt().round() as usize).clamp(2, 16);
+        for y in (2..h.saturating_sub(2)).step_by(step) {
+            for x in (2..w.saturating_sub(2)).step_by(step) {
+                if cov[y * w + x] >= 0.5 {
+                    feats.push([x as f32, y as f32]);
+                    if feats.len() >= MAX_FEATURES {
+                        break;
+                    }
+                }
+            }
+            if feats.len() >= MAX_FEATURES {
+                break;
+            }
+        }
+    }
+    if feats.is_empty() {
         return None;
     }
     let pairs: Vec<(Vec2, Vec2)> = feats
@@ -550,24 +569,26 @@ pub fn track_planar_step(
     let (src, dst): (Vec<Vec2>, Vec<Vec2>) = pairs.into_iter().unzip();
     let (wf, hf) = (w as f64, h as f64);
 
-    // Graceful model fallback if high-DOF Perspective/Affine is ill-conditioned on a small search region.
+    // Graceful model fallback chain: Perspective -> Affine -> PSR -> Position -> IC-LK from identity.
+    let fallback_pos = || {
+        fit_homography_robust(TrackMethod::Position, &src, &dst)
+            .filter(|(hm, _)| homography_is_sane(hm, wf, hf))
+            .map(|(hm, inl)| (hm, inl, TrackMethod::Position))
+    };
     let (coarse, inliers, eff_method) = match fit_homography_robust(method, &src, &dst) {
         Some((hm, inl)) if homography_is_sane(&hm, wf, hf) => (hm, inl, method),
         _ if method == TrackMethod::Perspective => match fit_homography_robust(TrackMethod::Affine, &src, &dst) {
             Some((hm, inl)) if homography_is_sane(&hm, wf, hf) => (hm, inl, TrackMethod::Affine),
-            _ => {
-                let (hm, inl) = fit_homography_robust(TrackMethod::PositionScaleRotation, &src, &dst)?;
-                (hm, inl, TrackMethod::PositionScaleRotation)
-            }
+            _ => match fit_homography_robust(TrackMethod::PositionScaleRotation, &src, &dst) {
+                Some((hm, inl)) if homography_is_sane(&hm, wf, hf) => (hm, inl, TrackMethod::PositionScaleRotation),
+                _ => fallback_pos().unwrap_or((Homography::IDENTITY, 0, TrackMethod::Affine)),
+            },
         },
-        _ if method == TrackMethod::Affine => {
-            let (hm, inl) = fit_homography_robust(TrackMethod::PositionScaleRotation, &src, &dst)?;
-            (hm, inl, TrackMethod::PositionScaleRotation)
-        }
-        other => {
-            let (hm, inl) = other?;
-            (hm, inl, method)
-        }
+        _ if method == TrackMethod::Affine => match fit_homography_robust(TrackMethod::PositionScaleRotation, &src, &dst) {
+            Some((hm, inl)) if homography_is_sane(&hm, wf, hf) => (hm, inl, TrackMethod::PositionScaleRotation),
+            _ => fallback_pos().unwrap_or((Homography::IDENTITY, 0, TrackMethod::Affine)),
+        },
+        _ => fallback_pos()?,
     };
 
     let homography = match eff_method {

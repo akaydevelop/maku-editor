@@ -589,9 +589,11 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.line(&[(6.5, 14.0), (6.5, 10.0), (9.5, 10.0), (9.5, 14.0)]);
         }
         Workspaces => {
-            pen.rect(1.5, 2.5, 14.5, 13.5);
-            pen.line(&[(6.0, 2.5), (6.0, 13.5)]);
-            pen.line(&[(6.0, 8.0), (14.5, 8.0)]);
+            // Filled 3-pane workspace glyph matching Maku's filled icon style.
+            let rad = 1.5 * pen.s();
+            pen.painter.rect_filled(Rect::from_min_max(pen.p(1.5, 2.2), pen.p(6.2, 13.8)), rad, pen.color);
+            pen.painter.rect_filled(Rect::from_min_max(pen.p(7.6, 2.2), pen.p(14.5, 7.3)), rad, pen.color);
+            pen.painter.rect_filled(Rect::from_min_max(pen.p(7.6, 8.7), pen.p(14.5, 13.8)), rad, pen.color);
         }
         Hamburger => {
             for y in [4.5, 8.0, 11.5] {

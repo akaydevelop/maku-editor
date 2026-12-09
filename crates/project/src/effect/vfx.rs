@@ -75,10 +75,11 @@ pub fn auto_point(effect: &str, param: &str) -> Option<(f64, f64)> {
         ("four_color_gradient", "p2") => (0.75, 0.25),
         ("four_color_gradient", "p3") => (0.25, 0.75),
         ("four_color_gradient", "p4") => (0.75, 0.75),
-        ("planar_tracker", "surface_tl") => (0.25, 0.25),
-        ("planar_tracker", "surface_tr") => (0.75, 0.25),
-        ("planar_tracker", "surface_br") => (0.75, 0.75),
-        ("planar_tracker", "surface_bl") => (0.25, 0.75),
+        // Mod: auto-fit Planar Tracker surface corners to the full clip frame by default.
+        ("planar_tracker", "surface_tl") => (0.0, 0.0),
+        ("planar_tracker", "surface_tr") => (1.0, 0.0),
+        ("planar_tracker", "surface_br") => (1.0, 1.0),
+        ("planar_tracker", "surface_bl") => (0.0, 1.0),
         _ => return None,
     })
 }

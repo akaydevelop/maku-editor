@@ -861,6 +861,33 @@ fn custom(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft, name: &str
                     d.message = crate::menus::invoke_command(app, ui.ctx(), "app.removeFromStartMenu", json!({})).err().unwrap_or_default();
                 }
             });
+            let assoc = crate::start_menu::fcproj_status(app);
+            if assoc != crate::start_menu::Status::Unsupported {
+                ui.add_space(10.0);
+                let assoc_text = match assoc {
+                    crate::start_menu::Status::Added => tl!(".fcproj project files open with Maku Editor (with custom project icon)."),
+                    crate::start_menu::Status::Moved => tl!(".fcproj file association points to another copy of Maku Editor."),
+                    crate::start_menu::Status::NotAdded => tl!(".fcproj files are not yet associated with Maku Editor."),
+                    crate::start_menu::Status::Unsupported => "",
+                };
+                note(ui, &t, assoc_text);
+                ui.horizontal(|ui| {
+                    use crate::start_menu::Status;
+                    if matches!(assoc, Status::NotAdded | Status::Moved) {
+                        let label = if assoc == Status::Moved {
+                            tl!("Update .fcproj association")
+                        } else {
+                            tl!("Set as default for .fcproj")
+                        };
+                        if button(app, ui, "settings.fcproj.register", label, false) {
+                            d.message = crate::menus::invoke_command(app, ui.ctx(), "app.registerFileAssociation", json!({})).err().unwrap_or_default();
+                        }
+                    }
+                    if matches!(assoc, Status::Added | Status::Moved) && button(app, ui, "settings.fcproj.unregister", tl!("Remove .fcproj association"), false) {
+                        d.message = crate::menus::invoke_command(app, ui.ctx(), "app.unregisterFileAssociation", json!({})).err().unwrap_or_default();
+                    }
+                });
+            }
         }
         "agents" => agents_page(app, ui, d),
         "appearanceModes" => appearance_modes(app, ui, d),

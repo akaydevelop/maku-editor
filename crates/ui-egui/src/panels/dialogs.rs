@@ -7,6 +7,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     // Mod: frosted backdrop behind modal dialogs (never right-click or hamburger menus).
     // Drawn non-interactively on Order::Middle before any modal Window so every modal sits cleanly above it.
     let modal_open = app.dialog.is_some() || app.ui.clip_dialog.is_some() || app.ui.extras.dialog.is_some();
+    let fade = ctx.animate_bool_with_time(egui::Id::unique("modal-dialog-backdrop-fade"), modal_open && app.ui.fx_palette.is_none(), 0.11);
     if modal_open && app.ui.fx_palette.is_none() {
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("modal-dialog-backdrop"))
@@ -14,7 +15,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             .interactable(false)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
-                crate::widgets::paint_modal_backdrop(ui.painter(), screen, 0.85);
+                crate::widgets::paint_modal_backdrop(ui.painter(), screen, fade);
             });
     }
     crate::panels::marker_properties::show(app, ctx);
