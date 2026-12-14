@@ -508,6 +508,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
     let fill = face.fill.0;
     let col = Color32::from_rgb(fill.r() / 2, fill.g() / 2, fill.b() / 2);
     let gain = waveform_display_gain(peaks.max, it.gain_db);
+    let volume = crate::panels::timeline_volume::waveform_gain(it);
     let mut mesh = egui::Mesh::default();
     let dur_px = f64::from(body.width()).max(1.0);
     let body_min_x = f64::from(body.min.x);
@@ -542,7 +543,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
             }
             m
         });
-        m *= crate::panels::timeline_volume::gain_at(it, t0);
+        m *= volume(t0);
         let h = if dynamic {
             let db = 20.0 * (m * gain).max(1e-5).log10();
             ((db + 48.0) / 48.0).clamp(0.0, 1.0) * area.height()
@@ -699,6 +700,7 @@ mod tests {
             audio_streams: Vec::new(),
             container: "mkv".into(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: None,
         };
         let src = TwoStreams(info);

@@ -202,11 +202,12 @@ fn propagate(s: &mut Session, p: &Value) -> Result<Value> {
     // Mod: a decoder of its own (as exports and proxies take): the monitors' shared source seeks back to the
     // playhead on every repaint, and each step after it decoded forward again from the last keyframe, so the job
     // slowed down the further it got.
-    let src = s
-        .media
-        .own_source(&s.project, it.item, &*s.services)
-        .or_else(|| s.source(it.item))
-        .ok_or_else(|| EngineError::Other("the clip has no media to propagate".into()))?;
+    let src = filmcraft_render::SourceProvider::source(
+        &s.media.full_res_provider(s.project.clone(), s.services.clone()).own_sources(),
+        it.item,
+    )
+    .or_else(|| s.source(it.item))
+    .ok_or_else(|| EngineError::Other("the clip has no media to propagate".into()))?;
     let size = filmcraft_render::source_size(&s.project, it.item).ok_or_else(|| bad("roto.propagate", "the clip has no picture"))?;
     let scale = (ROTO_WORK_W as f64 / size.0.max(1) as f64).min(1.0) as f32;
     let edge_r_px = eff.param("edge_radius").and_then(|p| p.value.as_f64()).unwrap_or(6.0) as f32;

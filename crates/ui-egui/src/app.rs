@@ -102,6 +102,7 @@ impl FilmcraftApp {
             scrub_sequence: None,
             scrub: Default::default(),
             dialog: None,
+            system_info: None,
             updates_rt: Default::default(),
             native_dialog: None,
             textures: HashMap::new(),

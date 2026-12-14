@@ -1039,3 +1039,21 @@ fn font_list_names_the_bundled_families_with_weights_and_a_filter() {
     assert!(weights.len() >= 4 && weights.contains(&400) && weights.contains(&700), "{weights:?}");
     assert!(sans[0]["faces"].as_array().unwrap().iter().all(|f| f["source"] == "bundled"));
 }
+
+#[test]
+fn graphic_navigation_follows_graphics_in_the_active_sequence_across_undo() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name":"Navigation", "video":2, "audio":1})).unwrap();
+    let check = |s: &Session, expected| {
+        for command in ["graphics.selectNextGraphic", "graphics.selectPreviousGraphic"] {
+            assert_eq!(s.is_enabled(command), expected, "{command}");
+        }
+    };
+    check(&s, false);
+    s.execute("graphics.newText", json!({"text":"First"})).unwrap();
+    check(&s, true);
+    s.execute("edit.undo", json!({})).unwrap();
+    check(&s, false);
+    s.execute("edit.redo", json!({})).unwrap();
+    check(&s, true);
+}

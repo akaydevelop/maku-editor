@@ -102,7 +102,19 @@ pub fn command_specs() -> &'static [CommandSpec] {
 }
 
 pub fn find(id: &str) -> Option<&'static CommandSpec> {
-    command_specs().iter().find(|c| c.id == id)
+    use std::collections::HashMap;
+    // The input hook and the menu bar ask about every command on every pass.
+    // Index only the immutable definitions. Enablement still reads the live session.
+    static BY_ID: OnceLock<HashMap<&'static str, &'static CommandSpec>> = OnceLock::new();
+    let index = BY_ID.get_or_init(|| {
+        let specs = command_specs();
+        let mut map = HashMap::with_capacity(specs.len());
+        for spec in specs {
+            map.entry(spec.id).or_insert(spec);
+        }
+        map
+    });
+    index.get(id).copied()
 }
 
 // ---------- enablement ----------
@@ -1119,7 +1131,11 @@ fn import_source(
     record: filmcraft_project::FileRecord,
     bin: Option<filmcraft_project::BinId>,
 ) -> Result<ItemId> {
+    // A file whose picture FilmCraft can't show is not brought in to show only the slate.
+    let src = crate::dolby_vision::showable(src)?;
     let mut info = src.info().clone();
+    // the reel the file names (a QuickTime timecode track's source name) is the clip's Tape Name
+    let reel = src.reel();
     // Settings ▸ Labels ▸ Label Defaults
     let label = s.prefs.labels.for_media(info.kind, info.has_video(), info.has_audio());
     // Settings ▸ Media ▸ Indeterminate Media Timebase: the frame rate stills report
@@ -1131,7 +1147,7 @@ fn import_source(
     let path_s = path.to_string();
     s.media.allow(path);
     let id = s.edit(&format!("Import {name}"), |p, _| {
-        Ok(p.add_item(
+        let id = p.add_item(
             &name,
             label,
             ItemKind::Media(Box::new(MediaClip {
@@ -1148,7 +1164,11 @@ fn import_source(
                 last_read: Some(record),
             })),
             bin,
-        ))
+        );
+        if let (Some(reel), Some(it)) = (reel, p.item_mut(id)) {
+            it.metadata.insert("Tape Name".into(), reel);
+        }
+        Ok(id)
     })?;
     s.note_reads(&[id]);
     s.media.insert_file(id, path, src);
@@ -4480,11 +4500,12 @@ fn build() -> Vec<CommandSpec> {
         query!(
             "sequence.inspect",
             "Inspect Sequence",
-            r#"{"item":id?,"tracks":[id|"V1"|"A2"]? (only these tracks),"range":{"start":t,"end":t}? (t: ticks, "timecode", {"seconds"|"frame"|"timecode"}; only clips, transitions and markers overlapping it),"effects":bool=true (false: no effect stacks, `effectCount` instead); filtered replies add clipCount, returned, markerCount, filter"}"#,
+            r#"{"item":id?,"from":ticks|time?,"to":ticks|time?,"tracks":[id|"V1"|"A2"]? (only these tracks),"range":{"start":t,"end":t}? (t: ticks, "timecode", {"seconds"|"frame"|"timecode"}; only clips, transitions and markers overlapping it),"effects":bool=true (false: no effect stacks, `effectCount` instead); filtered replies add clipCount, returned, markerCount, filter"}"#,
             |s, p| {
                 let id = item_p(p, "item").or(s.state.active_sequence).ok_or(EngineError::NoSequence)?;
                 let q = s.project.sequence(id).ok_or(EngineError::NoSequence)?;
-                crate::agent_api::filter_inspect(q, p, inspect_sequence(s, id, q))
+                let window = inspect_window(p, q)?;
+                crate::agent_api::filter_inspect(q, p, inspect_sequence(s, id, q, window))
             }
         ),
         query!("state.inspect", "Inspect Editor State", "{}", |s, _| Ok(serde_json::to_value(&s.state).unwrap_or_default())),
@@ -5699,20 +5720,42 @@ fn inspect_param(p: &filmcraft_project::Param) -> Value {
     json!({"value": format!("{:?}", p.value), "json": serde_json::to_value(&p.value).unwrap_or_default(), "keyframes": p.keyframes.len(), "keys": keys})
 }
 
-pub fn inspect_sequence(s: &Session, id: ItemId, q: &filmcraft_project::Sequence) -> Value {
+/// The `from`/`to` span a `sequence.inspect` call is limited to (ticks or time objects; an open end
+/// reaches the start of the sequence or the end of time), or `None` for the whole sequence.
+fn inspect_window(p: &Value, q: &filmcraft_project::Sequence) -> Result<Option<(Tick, Tick)>> {
+    let (rate, df) = (q.settings.frame_rate, q.settings.drop_frame);
+    let from = tick_or_time_p(p, "from", rate, df, "sequence.inspect")?;
+    let to = tick_or_time_p(p, "to", rate, df, "sequence.inspect")?;
+    if from.is_none() && to.is_none() {
+        return Ok(None);
+    }
+    let (from, to) = (from.unwrap_or(Tick::ZERO), to.unwrap_or(Tick(i64::MAX)));
+    if from >= to {
+        return Err(bad("sequence.inspect", "`from` must be before `to`"));
+    }
+    Ok(Some((from, to)))
+}
+
+/// Whether `start`..`start + duration` touches the window; a zero-length span (a point marker) counts at its start.
+fn in_window(window: Option<(Tick, Tick)>, start: Tick, duration: Tick) -> bool {
+    window.is_none_or(|(from, to)| start < to && start.0.saturating_add(duration.0.max(1)) > from.0)
+}
+
+/// The sequence as JSON; with a `window`, only the clips, transitions and markers that touch it.
+pub fn inspect_sequence(s: &Session, id: ItemId, q: &filmcraft_project::Sequence, window: Option<(Tick, Tick)>) -> Value {
     let rate = q.settings.frame_rate;
     let tr = |t: &filmcraft_project::Track| {
         json!({
             "id": t.id.0, "name": t.name, "locked": t.locked, "syncLock": t.sync_lock, "enabled": t.enabled, "muted": t.muted, "solo": t.solo,
             "label": t.label.map(|l| l.name()),
-            "items": t.items.iter().map(|i| json!({
+            "items": t.items.iter().filter(|i| in_window(window, i.start, i.duration)).map(|i| json!({
                 "clip": i.id.0, "item": i.item.0, "name": i.name, "start": i.start.0, "duration": i.duration.0,
                 "startFrame": rate.frame_at(i.start), "durationFrames": rate.frame_at(i.duration), "sourceIn": i.source_in.0, "speed": i.speed, "reverse": i.reverse, "maintainPitch": i.maintain_pitch,
                 "end": i.end().0, "endFrame": rate.frame_at(i.end()), "sourceOut": i.source_out().0, "gainDb": i.gain_db,
                 "enabled": i.enabled, "link": i.link, "label": i.label.name(), "customLabelColor": i.custom_label_color,
                 "effects": i.effects.iter().map(|e| json!({"effect": e.effect, "enabled": e.enabled, "masks": e.masks.len(), "params": inspect_params(e)})).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
-            "transitions": t.transitions.iter().map(|x| json!({"id": x.id.0, "effect": x.effect.effect, "start": x.start.0, "duration": x.duration.0, "from": x.from.map(|c| c.0), "to": x.to.map(|c| c.0), "reverse": x.reverse, "align": filmcraft_edit::transitions::bounds(t, x).map(|b| filmcraft_edit::transitions::alignment(x, b.1, rate.frame_duration()).id()), "params": x.effect.params.iter().map(|(k, v)| (k.clone(), serde_json::to_value(&v.value).unwrap_or_default())).collect::<serde_json::Map<_, _>>()})).collect::<Vec<_>>(),
+            "transitions": t.transitions.iter().filter(|x| in_window(window, x.start, x.duration)).map(|x| json!({"id": x.id.0, "effect": x.effect.effect, "start": x.start.0, "duration": x.duration.0, "from": x.from.map(|c| c.0), "to": x.to.map(|c| c.0), "reverse": x.reverse, "align": filmcraft_edit::transitions::bounds(t, x).map(|b| filmcraft_edit::transitions::alignment(x, b.1, rate.frame_duration()).id()), "params": x.effect.params.iter().map(|(k, v)| (k.clone(), serde_json::to_value(&v.value).unwrap_or_default())).collect::<serde_json::Map<_, _>>()})).collect::<Vec<_>>(),
         })
     };
     // the frames export renders, a partial last frame included
@@ -5727,7 +5770,8 @@ pub fn inspect_sequence(s: &Session, id: ItemId, q: &filmcraft_project::Sequence
         "in": q.mark_in.map(|t| t.0),
         "out": q.mark_out.map(|t| t.0),
         "split": q.split,
-        "markers": q.markers.iter().map(|m| json!({"id": m.id.0, "start": m.start.0, "duration": m.duration.0, "kind": format!("{:?}", m.kind), "name": m.name, "comment": m.comment, "color": m.color_value(), "author": m.author, "url": m.url})).collect::<Vec<_>>(),
+        "window": window.map(|(from, to)| json!({"from": from.0, "to": to.0})),
+        "markers": q.markers.iter().filter(|m| in_window(window, m.start, m.duration)).map(|m| json!({"id": m.id.0, "start": m.start.0, "duration": m.duration.0, "kind": format!("{:?}", m.kind), "name": m.name, "comment": m.comment, "color": m.color_value(), "author": m.author, "url": m.url})).collect::<Vec<_>>(),
         "video": q.video_tracks.iter().map(tr).collect::<Vec<_>>(),
         "audio": q.audio_tracks.iter().map(tr).collect::<Vec<_>>(),
         "selection": s.state.selection.iter().map(|c| c.0).collect::<Vec<_>>(),
@@ -6085,4 +6129,18 @@ fn auto_save_dir(s: &Session) -> std::path::PathBuf {
 
 fn auto_save_name(s: &Session) -> String {
     s.path.as_deref().and_then(|p| std::path::Path::new(p).file_stem()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| s.project.name.clone())
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::{command_specs, find};
+
+    #[test]
+    fn indexed_commands_match_the_first_registry_entry() {
+        for spec in command_specs() {
+            let first = command_specs().iter().find(|c| c.id == spec.id);
+            assert!(find(spec.id).zip(first).is_some_and(|(actual, expected)| std::ptr::eq(actual, expected)), "{}", spec.id);
+        }
+        assert!(find("not.a.registered.command").is_none());
+    }
 }

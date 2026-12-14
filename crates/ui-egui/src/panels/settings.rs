@@ -1173,20 +1173,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui) -> bool {
                 .show(ui, &mut model)
         },
     );
-    let (closed, page, pick) = (output.closed.is_some(), output.page, output.pick_color);
     let mut draft = model.draft;
-    // The window's own pick wins: the output names the page shown when the pass began, so taking it would undo a
-    // click on another category in that pass.
-    match (state.selected.is_empty(), page) {
-        (false, _) => draft.page = state.selected.clone(),
-        (true, Some(page)) => draft.page = page,
-        (true, None) => {}
-    }
+    // A sidebar click changes the selection for the next pass. output.page still names the page drawn this pass.
+    draft.page.clone_from(&state.selected);
     draft.window = state;
-    if let Some(request) = pick {
+    if let Some(request) = output.pick_color {
         draft.picking = Some(ColorPick::new(request));
     }
-    if closed {
+    if output.closed.is_some() {
         return false;
     }
     app.ui.settings = Some(draft);
