@@ -21,7 +21,7 @@ filmcraft-isobmff = { workspace = true }
 filmcraft-matroska = { workspace = true }
 craft-media = { workspace = true, features = ["avi", "mpegts", "mxf", "ogg"] }
 filmcraft-bitstream = { workspace = true }
-craft-jpeg = { git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "9bb982a8d7b0c2aeaefef49bda919218210dfa04" }
+craft-jpeg = { git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
 rayon = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
@@ -32,8 +32,8 @@ symphonia = { version = "0.5.5", default-features = false, features = ["aac", "m
 
 [dev-dependencies]
 filmcraft-testkit = { workspace = true }
-# real HEVC pictures for the colour tests
-craft-video = { workspace = true, features = ["hevc-encode"] }
+# real HEVC and AV1 pictures for the colour tests
+craft-video = { workspace = true, features = ["hevc-encode", "av1-encode"] }
 # synthetic DNG frames for the CinemaDNG-in-MXF tests
 filmcraft-dng = { workspace = true, features = ["writer"] }
 serde_json = { workspace = true }

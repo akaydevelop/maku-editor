@@ -28,7 +28,7 @@ pub struct OpenGroup {
     limit: usize,
     document_epoch: u64,
     state: EditorState,
-    redo: Vec<(String, Arc<filmcraft_project::Project>, Option<String>)>,
+    redo: Vec<crate::HistoryStep>,
 }
 
 impl Session {
@@ -49,9 +49,9 @@ impl Session {
         }
         // the first step holds the project as it was before the group; the redo step made by Undo
         // is the project after the last edit, taken from the live project then
-        let (_, before, origin) = self.history.undo[first].clone();
+        let (_, before, origin, display_peer) = self.history.undo[first].clone();
         self.history.undo.truncate(first);
-        self.history.undo.push((label.to_string(), before, origin));
+        self.history.undo.push((label.to_string(), before, origin, if n == 1 { display_peer } else { None }));
         self.history.merge_key = None;
         n
     }
