@@ -160,7 +160,10 @@ pub fn settings_page(app: &mut FilmcraftApp, ui: &mut egui::Ui, values: &mut Val
                         r.label = None;
                     }
                     for l in Label::ALL {
-                        let col = crate::panels::settings::label_color(app, l);
+                        let col = {
+                            let [r, g, b] = app.session.prefs.labels.rgb(l);
+                            egui::Color32::from_rgb(r, g, b)
+                        };
                         ui.horizontal(|ui| {
                             let (sw, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
                             ui.painter().rect_filled(sw, 2.0, col);

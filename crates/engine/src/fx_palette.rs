@@ -27,19 +27,37 @@ const MAX_RECENTS: usize = 24;
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum FxItemRef {
-    Effect { id: String },
-    Transition { id: String },
-    Preset { name: String },
-    LumetriPreset { name: String },
+    Effect {
+        id: String,
+    },
+    Transition {
+        id: String,
+    },
+    Preset {
+        name: String,
+    },
+    LumetriPreset {
+        name: String,
+    },
     /// `"adjustment_layer"` | `"color_matte"` | `"text_layer"`.
-    Synthetic { synthetic: String },
+    Synthetic {
+        synthetic: String,
+    },
     /// One of the 16 `Label::ALL` preset names (e.g. `"Violet"`, `"Rose"`).
-    Label { name: String },
-    ProjectItem { id: u64 },
+    Label {
+        name: String,
+    },
+    ProjectItem {
+        id: u64,
+    },
     /// Built-in action command id (e.g. `"clip.nest"`, `"mode.export"`, `"fxPalette.repeatLast"`).
-    Action { command: String },
+    Action {
+        command: String,
+    },
     /// User-defined multi-step macro chain id.
-    Chain { id: String },
+    Chain {
+        id: String,
+    },
 }
 
 impl FxItemRef {
@@ -243,10 +261,7 @@ fn apply_synthetic(s: &mut Session, kind: &str) -> Result<Value> {
                 Ok(json!({"synthetic": kind, "item": item_id, "track": track_name, "placed": placed}))
             }
             "text_layer" => {
-                let res = s.execute(
-                    "graphics.newText",
-                    json!({"text": "New Text", "newClip": true, "seconds": secs, "track": track_idx, "time": start.0}),
-                )?;
+                let res = s.execute("graphics.newText", json!({"text": "New Text", "newClip": true, "seconds": secs, "track": track_idx, "time": start.0}))?;
                 Ok(json!({"synthetic": kind, "track": track_name, "result": res}))
             }
             _ => Err(bad("fxPalette.apply", format!("unknown synthetic item \"{kind}\""))),
@@ -303,14 +318,8 @@ fn apply_single(s: &mut Session, item: &FxItemRef, clips: Option<&[u64]>, depth:
             s.execute(command, json!({}))
         }
         FxItemRef::Chain { id } => {
-            let chain = s
-                .prefs
-                .fx_palette
-                .chains
-                .iter()
-                .find(|c| c.id == *id)
-                .cloned()
-                .ok_or_else(|| bad("fxPalette.apply", format!("chain \"{id}\" not found")))?;
+            let chain =
+                s.prefs.fx_palette.chains.iter().find(|c| c.id == *id).cloned().ok_or_else(|| bad("fxPalette.apply", format!("chain \"{id}\" not found")))?;
             if chain.steps.is_empty() {
                 return Err(bad("fxPalette.apply", format!("chain \"{}\" has no steps", chain.name)));
             }
@@ -557,7 +566,8 @@ fn default_external_settings_path() -> Option<std::path::PathBuf> {
     let candidates = [
         std::env::var_os("LOCALAPPDATA").map(|d| Path::new(&d).join("FxPalette").join("settings.json")),
         std::env::var_os("APPDATA").map(|d| Path::new(&d).join("FxPalette").join("settings.json")),
-        std::env::var_os("APPDATA").map(|d| Path::new(&d).join("Adobe").join("CEP").join("extensions").join("com.akaydevelops.fxpalette").join("settings.json")),
+        std::env::var_os("APPDATA")
+            .map(|d| Path::new(&d).join("Adobe").join("CEP").join("extensions").join("com.akaydevelops.fxpalette").join("settings.json")),
     ];
     candidates.into_iter().flatten().find(|p| p.is_file())
 }

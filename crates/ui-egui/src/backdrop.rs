@@ -29,7 +29,12 @@ struct State {
     ready_at: Option<f64>,
     /// The viewport size the still was taken at; a resize takes a new one.
     size: [u32; 2],
+    /// `ctx.input(|i| i.time)` when the still was asked for.
+    asked_at: f64,
 }
+
+/// The longest a popup waits for its blurred still before it shows anyway.
+const HOLD_SECS: f64 = 0.25;
 
 fn state_id() -> egui::Id {
     egui::Id::unique("modal-backdrop-blur")
@@ -59,7 +64,7 @@ fn blurred(ctx: &Context) -> (Option<TextureHandle>, f32, bool) {
                 waker.request_repaint();
             });
         })));
-        st = State { last_frame: frame, inbox: Some(inbox), texture: None, ready_at: None, size };
+        st = State { last_frame: frame, inbox: Some(inbox), texture: None, ready_at: None, size, asked_at: now };
         asked_now = true;
     } else if st.texture.is_none() {
         let arrived = st.inbox.as_ref().and_then(|inbox| inbox.lock().unwrap_or_else(PoisonError::into_inner).take());
@@ -82,6 +87,20 @@ fn blurred(ctx: &Context) -> (Option<TextureHandle>, f32, bool) {
     let tex = st.texture.clone();
     ctx.data_mut(|d| d.insert_temp(state_id(), st));
     (tex, blur_fade, asked_now)
+}
+
+/// Whether a popup that paints this backdrop may show this pass: once its blurred still has arrived, or after
+/// [`HOLD_SECS`]. A popup that waits for it keeps itself out of the captured still and starts its fade after the
+/// capture's readback hitch, so the fade runs smoothly. Call it every pass the popup is open, before painting it.
+pub fn ready(ctx: &Context) -> bool {
+    let (tex, _, _) = blurred(ctx);
+    if tex.is_some() {
+        return true;
+    }
+    let now = ctx.input(|i| i.time);
+    let asked_at = ctx.data(|d| d.get_temp::<State>(state_id())).map_or(now, |st| st.asked_at);
+    ctx.request_repaint();
+    now - asked_at >= HOLD_SECS
 }
 
 /// Paint the frosted-glass backdrop over `screen`, faded smoothly by `alpha_mul` (`0..1`).
@@ -147,9 +166,7 @@ pub fn blur(image: &ColorImage) -> ColorImage {
     }
     ColorImage::new(
         [sw, sh],
-        px.iter()
-            .map(|p| Color32::from_rgb(p[0].clamp(0.0, 255.0) as u8, p[1].clamp(0.0, 255.0) as u8, p[2].clamp(0.0, 255.0) as u8))
-            .collect(),
+        px.iter().map(|p| Color32::from_rgb(p[0].clamp(0.0, 255.0) as u8, p[1].clamp(0.0, 255.0) as u8, p[2].clamp(0.0, 255.0) as u8)).collect(),
     )
 }
 

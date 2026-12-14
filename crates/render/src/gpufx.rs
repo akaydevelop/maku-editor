@@ -1211,15 +1211,13 @@ impl FxOp {
             FxOp::ShutterAffine(s) => s.samples.iter().all(|(m, op)| m.iter().all(|v| v.is_finite()) && op.is_finite()),
             FxOp::CraftTurbulence(t) => [t.amount, t.size, t.cplx, t.tau, t.ox, t.oy].iter().all(|v| v.is_finite()) && t.size > 0.0,
             FxOp::CraftDisplace(d) => [d.mh, d.mv, d.size, d.speed, d.t].iter().all(|v| v.is_finite()) && d.size > 0.0,
-            FxOp::CraftGlow { glow: g, .. } => {
-                [g.lo, g.hi, g.tol, g.radius, g.chroma, g.sat, g.hot, g.gain]
-                    .iter()
-                    .chain(&g.key)
-                    .chain(&g.custom)
-                    .chain(&g.grad_inner)
-                    .chain(&g.grad_outer)
-                    .all(|v| v.is_finite())
-            }
+            FxOp::CraftGlow { glow: g, .. } => [g.lo, g.hi, g.tol, g.radius, g.chroma, g.sat, g.hot, g.gain]
+                .iter()
+                .chain(&g.key)
+                .chain(&g.custom)
+                .chain(&g.grad_inner)
+                .chain(&g.grad_outer)
+                .all(|v| v.is_finite()),
             FxOp::OpacityMasks { masks } => {
                 let total_pts: usize = masks.iter().map(|m| m.pts.len()).sum();
                 total_pts <= 4096 && masks.len() <= 64

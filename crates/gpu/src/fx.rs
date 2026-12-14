@@ -582,22 +582,14 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             if ct.amount.abs() >= 1e-4 {
                 let s_lo = (ct.seed & 0xffff_ffff) as u32;
                 let s_hi = (ct.seed >> 32) as u32;
-                out.push(step(
-                    OP_FC_TURBULENCE,
-                    [ct.dir, ct.pin, ct.edges, s_lo],
-                    &[ct.amount, ct.size, ct.cplx, ct.tau, ct.ox, ct.oy, f32::from_bits(s_hi)],
-                ));
+                out.push(step(OP_FC_TURBULENCE, [ct.dir, ct.pin, ct.edges, s_lo], &[ct.amount, ct.size, ct.cplx, ct.tau, ct.ox, ct.oy, f32::from_bits(s_hi)]));
             }
         }
         FxOp::CraftDisplace(cd) => {
             if cd.mh.abs() >= 1e-4 || cd.mv.abs() >= 1e-4 {
                 let s_lo = (cd.seed & 0xffff_ffff) as u32;
                 let s_hi = (cd.seed >> 32) as u32;
-                out.push(step(
-                    OP_FC_DISPLACE,
-                    [cd.mode, cd.edges, s_lo, s_hi],
-                    &[cd.mh, cd.mv, cd.size, cd.speed, cd.t],
-                ));
+                out.push(step(OP_FC_DISPLACE, [cd.mode, cd.edges, s_lo, s_hi], &[cd.mh, cd.mv, cd.size, cd.speed, cd.t]));
             }
         }
         FxOp::CraftGlow { glow: g, boxes } => {
@@ -618,19 +610,7 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             let mut fin = step(
                 OP_FC_GLOW_FINISH,
                 [g.color_source, g.behind as u32, g.blend, g.protect as u32],
-                &[
-                    g.sat,
-                    g.hot,
-                    g.gain,
-                    g.chroma,
-                    g.grad_inner[0],
-                    g.grad_inner[1],
-                    g.grad_inner[2],
-                    0.0,
-                    g.grad_outer[0],
-                    g.grad_outer[1],
-                    g.grad_outer[2],
-                ],
+                &[g.sat, g.hot, g.gain, g.chroma, g.grad_inner[0], g.grad_inner[1], g.grad_inner[2], 0.0, g.grad_outer[0], g.grad_outer[1], g.grad_outer[2]],
             );
             fin.slots = SlotUse { src: Some(SLOT_ACC), aux: Some(SLOT_ORIG), release: true, ..Default::default() };
             out.push(fin);

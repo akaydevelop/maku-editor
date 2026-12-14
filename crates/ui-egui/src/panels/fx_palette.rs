@@ -785,22 +785,18 @@ fn execute_item(app: &mut FilmcraftApp, ctx: &egui::Context, item: &FxItemRef) -
     app.session.execute("fxPalette.apply", json!({"item": val})).map(|_| ()).map_err(|e| e.to_string())
 }
 
-fn start_drag_for(ui: &egui::Ui, item: &FxItemRef) -> bool {
-    match item {
-        FxItemRef::Effect { id } | FxItemRef::Transition { id } => {
-            crate::panels::start_drag_effect(ui, id);
-            true
-        }
-        FxItemRef::Preset { name } => {
-            crate::panels::start_drag_effect(ui, &format!("preset:{name}"));
-            true
-        }
-        FxItemRef::LumetriPreset { name } => {
-            crate::panels::start_drag_lumetri_preset(ui, name);
-            true
-        }
-        _ => false,
-    }
+fn start_drag_for(app: &FilmcraftApp, ui: &egui::Ui, item: &FxItemRef) -> bool {
+    use crate::drag::DragPayload;
+    let payload = match item {
+        FxItemRef::Effect { id } | FxItemRef::Transition { id } => DragPayload::Effect(id.clone()),
+        FxItemRef::Preset { name } => DragPayload::Effect(format!("{}{name}", crate::drag::PRESET_PREFIX)),
+        FxItemRef::LumetriPreset { name } => DragPayload::Effect(format!("{}{name}", crate::drag::LUMETRI_PRESET_PREFIX)),
+        _ => return false,
+    };
+    let preview = payload.preview(app);
+    let env = craft::ui::runtime::env::Env::of(ui);
+    craft::ui::runtime::drag::start(ui.ctx(), ui.scope_id(), &env.view(), std::sync::Arc::new(payload), Vec::new(), preview);
+    true
 }
 
 /// Renders the FX Palette floating overlay when `app.ui.fx_palette` is `Some`.
@@ -827,15 +823,13 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     // Also allow Ctrl+Space again to toggle closed cleanly.
     let toggle_close = ctx.input_mut(|i| {
         let mut hit = false;
-        if let Some((pat, key)) = crate::menus::parse_shortcut("Ctrl+Space") {
-            i.events.retain(|e| match e {
-                egui::Event::Key { key: k, modifiers: m, pressed: true, repeat, .. } if *k == key && crate::menus::chord_held(*m, *k, pat) => {
-                    hit |= !repeat;
-                    false
-                }
-                _ => true,
-            });
-        }
+        i.events.retain(|e| match e {
+            egui::Event::Key { key: egui::Key::Space, modifiers: m, pressed: true, repeat, .. } if m.command && !m.shift && !m.alt => {
+                hit |= !repeat;
+                false
+            }
+            _ => true,
+        });
         hit
     });
     if toggle_close && !state.just_opened {
@@ -846,6 +840,13 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
 
     let t = app.tokens;
     let screen = ctx.content_rect();
+    // Mod: wait for the blurred still before showing, so the capture's hitch lands before the fade, and the palette
+    // stays out of the still it blurs.
+    if !crate::backdrop::ready(ctx) {
+        state.opened_at = ctx.input(|i| i.time);
+        app.ui.fx_palette = Some(state);
+        return;
+    }
     let elapsed = (ctx.input(|i| i.time) - state.opened_at).max(0.0);
     let alpha_mul = if app.session.prefs.appearance.animations { (elapsed / 0.12).clamp(0.0, 1.0) as f32 } else { 1.0 };
     if alpha_mul < 1.0 {
@@ -1001,13 +1002,14 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 ui.painter().rect_filled(pill_r, 5.0, pill_bg);
                 ui.painter().galley(pos2(pill_r.center().x - pill_galley.size().x * 0.5, pill_r.center().y - pill_galley.size().y * 0.5), pill_galley, pill_fg);
 
-                let edit_r = Rect::from_min_max(pos2(field_r.left() + 30.0, field_r.top()), pos2((pill_r.left() - 8.0).max(field_r.left() + 60.0), field_r.bottom()));
+                let edit_r =
+                    Rect::from_min_max(pos2(field_r.left() + 30.0, field_r.top()), pos2((pill_r.left() - 8.0).max(field_r.left() + 60.0), field_r.bottom()));
                 let search_id = egui::Id::unique(SEARCH_ID_SALT);
                 let edit = egui::TextEdit::singleline(&mut state.query)
                     .id(search_id)
                     .frame(egui::Frame::NONE)
                     .font(Tokens::ui(13.5))
-                    .vertical_align(egui::Align::Center)
+                    .align(egui::Align2::LEFT_CENTER)
                     .desired_width(edit_r.width())
                     .hint_text(tl!("Search FX, transitions, presets, /v /a /t /p /r /l /c…"));
                 let search_resp = ui
@@ -1044,7 +1046,9 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 let extra_per_tab = ((row_w - natural_total - gaps_total) / tab_labels.len() as f32).max(10.0);
                 let mut tab_widths: Vec<f32> = text_widths.iter().map(|w| (w + extra_per_tab).floor()).collect();
                 let sum_w: f32 = tab_widths.iter().sum::<f32>() + gaps_total;
-                if sum_w <= row_w + 1.0 && let Some(last) = tab_widths.last_mut() {
+                if sum_w <= row_w + 1.0
+                    && let Some(last) = tab_widths.last_mut()
+                {
                     *last += row_w - sum_w;
                 }
 
@@ -1211,13 +1215,21 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                                 let bolt_r = Rect::from_min_size(pos2(gpu_rect.left() + 5.0, gpu_rect.center().y - 4.5), vec2(bolt_w, 9.0));
                                 paint_filled_bolt(ui.painter(), bolt_r, gpu_fg);
                                 ui.painter().galley(pos2(bolt_r.right() + 3.0, gpu_rect.center().y - g.size().y * 0.5), g, gpu_fg);
-                                ui.painter().galley(pos2(badge_rect.left() + 6.0, badge_rect.center().y - badge_galley.size().y * 0.5), badge_galley, entry.color);
+                                ui.painter().galley(
+                                    pos2(badge_rect.left() + 6.0, badge_rect.center().y - badge_galley.size().y * 0.5),
+                                    badge_galley,
+                                    entry.color,
+                                );
                                 ui.interact(gpu_rect, egui::Id::unique(("fxp-gpu", idx)), Sense::hover())
                                     .on_hover_text(tl!("GPU-accelerated: renders on the graphics card and plays back in real time"));
                                 right_edge = gpu_rect.left() - 6.0;
                             } else {
                                 ui.painter().rect_filled(badge_rect, 4.0, entry.color.gamma_multiply(0.14));
-                                ui.painter().galley(pos2(badge_rect.left() + 6.0, badge_rect.center().y - badge_galley.size().y * 0.5), badge_galley, entry.color);
+                                ui.painter().galley(
+                                    pos2(badge_rect.left() + 6.0, badge_rect.center().y - badge_galley.size().y * 0.5),
+                                    badge_galley,
+                                    entry.color,
+                                );
                             }
                             if idx < 9 {
                                 let hint = format!("Alt+{}", idx + 1);
@@ -1244,7 +1256,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                                     if shift_held { !app.session.prefs.fx_palette.close_on_apply } else { app.session.prefs.fx_palette.close_on_apply };
                                 trigger_apply = Some((entry.item.clone(), close_after));
                             }
-                            if resp.drag_started_by(egui::PointerButton::Primary) && start_drag_for(ui, &entry.item) {
+                            if resp.drag_started_by(egui::PointerButton::Primary) && start_drag_for(app, ui, &entry.item) {
                                 started_drag = true;
                             }
                             resp.context_menu(|ui| {

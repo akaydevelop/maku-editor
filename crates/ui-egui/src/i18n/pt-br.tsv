@@ -1,3 +1,4 @@
+@id	language.name	Português (Brasil)
 # Brazilian Portuguese (pt-br) catalog. Same format as `es.tsv`: context <TAB> source <TAB> translation.
 #
 # Clean-room: every entry was written from the plain meaning of the English text using ordinary
@@ -583,6 +584,7 @@
 	Create a caption track or import a caption file.	Crie uma faixa de legendas ou importe um arquivo de legendas.
 	Create new caption track	Criar nova faixa de legendas
 	Import captions file…	Importar arquivo de legendas…
+	Import Captions…	Importar arquivo de legendas…
 	New {format} track	Nova faixa {format}
 	Add caption at playhead	Adicionar legenda no cursor de reprodução
 	Split caption at playhead	Dividir legenda no cursor de reprodução
@@ -4652,19 +4654,32 @@
 	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 passo, destino 14 Mbps, AAC 320 kbps
 	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 passo, destino 35 Mbps, AAC 320 kbps
 
-Associate .fcproj Files	Associar arquivos .fcproj
-Remove .fcproj Association	Remover associação .fcproj
-This build cannot register .fcproj files.	Esta versão não pode registrar arquivos .fcproj.
-.fcproj files are now associated with Maku Editor.	Arquivos .fcproj agora estão associados ao Maku Editor.
-.fcproj file association was removed.	A associação de arquivos .fcproj foi removida.
-.fcproj project files open with Maku Editor (with custom project icon).	Arquivos .fcproj abrem com o Maku Editor (com ícone exclusivo de projeto).
-.fcproj file association points to another copy of Maku Editor.	A associação de .fcproj aponta para outra cópia do Maku Editor.
-.fcproj files are not yet associated with Maku Editor.	Arquivos .fcproj ainda não estão associados ao Maku Editor.
-Update .fcproj association	Atualizar associação .fcproj
-Set as default for .fcproj	Definir como padrão para .fcproj
-Remove .fcproj association	Remover associação .fcproj
-Bake planar track to Transform effect (keeps Motion free to reposition)	Aplicar rastreio no efeito Transformar (mantém Movimento livre para reposicionar)
-Apply Transform to…	Aplicar Transformar em…
-Find media	Encontrar mídia
-Relative to the project first	Relativo ao projeto primeiro
-At its saved location first	No local salvo primeiro
+	Associate .fcproj Files	Associar arquivos .fcproj
+	Remove .fcproj Association	Remover associação .fcproj
+	This build cannot register .fcproj files.	Esta versão não pode registrar arquivos .fcproj.
+	.fcproj files are now associated with Maku Editor.	Arquivos .fcproj agora estão associados ao Maku Editor.
+	.fcproj file association was removed.	A associação de arquivos .fcproj foi removida.
+	.fcproj project files open with Maku Editor (with custom project icon).	Arquivos .fcproj abrem com o Maku Editor (com ícone exclusivo de projeto).
+	.fcproj file association points to another copy of Maku Editor.	A associação de .fcproj aponta para outra cópia do Maku Editor.
+	.fcproj files are not yet associated with Maku Editor.	Arquivos .fcproj ainda não estão associados ao Maku Editor.
+	Update .fcproj association	Atualizar associação .fcproj
+	Set as default for .fcproj	Definir como padrão para .fcproj
+	Remove .fcproj association	Remover associação .fcproj
+	Bake planar track to Transform effect (keeps Motion free to reposition)	Aplicar rastreio no efeito Transformar (mantém Movimento livre para reposicionar)
+	Apply Transform to…	Aplicar Transformar em…
+	Find media	Encontrar mídia
+	Relative to the project first	Relativo ao projeto primeiro
+	At its saved location first	No local salvo primeiro
+	Action	Ação
+	Move Up	Mover para cima
+	Move Down	Mover para baixo
+	No buttons	Nenhum botão
+	Propagate the matte backward with optical flow	Propagar a máscara para trás com fluxo óptico
+	Propagate the matte forward with optical flow	Propagar a máscara para frente com fluxo óptico
+	Paint Keep strokes on the Program monitor to start	Pinte traços de Manter no monitor Programa para começar
+	Keep: paint what stays (Alt paints Remove)	Manter: pinte o que fica (Alt pinta Remover)
+	Remove: paint what goes (Alt paints Keep)	Remover: pinte o que sai (Alt pinta Manter)
+	Edge: paint over hair and soft edges	Borda: pinte sobre cabelo e bordas suaves
+	Brush size: drag sideways or scroll ([ and ] also work)	Tamanho do pincel: arraste para os lados ou role ([ e ] também funcionam)
+	Clear the strokes on this frame	Limpar os traços deste quadro
+	Turn the matte into an editable mask	Transformar a máscara de recorte em máscara editável

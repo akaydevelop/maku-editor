@@ -14,7 +14,7 @@
 /// (`maku-editor-<version>` tags), numbered apart from upstream FilmCraft's (the workspace
 /// version), so an upstream merge never makes the updater offer or skip a Maku release. Bump it for
 /// each release; the release workflow refuses a tag that doesn't match it.
-pub const MAKU_VERSION: &str = "1.2.0";
+pub const MAKU_VERSION: &str = "1.3.0";
 
 pub mod aaf_omf;
 pub mod agent_api;
@@ -630,6 +630,10 @@ pub struct Session {
     pub caption_style_clipboard: Option<filmcraft_project::CaptionStyle>,
     /// Export presets (built-in + the user's, persisted in the data directory) and favourites.
     pub export_presets: export_tools::ExportPresetLibrary,
+    /// Cached graphics template library, invalidated when its directory changes.
+    pub(crate) template_library: Option<Arc<Vec<graphic_templates::LibraryEntry>>>,
+    /// Revision of the cached graphics template library.
+    pub(crate) template_library_revision: u64,
     /// The export queue (session state, not saved with the project).
     pub export_queue: export_tools::ExportQueue,
     /// Exports run a batch at a time by [`Session::pump_jobs`] (hosts without threads: web).
@@ -664,22 +668,55 @@ pub struct SteppedJob {
     pub result: Arc<std::sync::Mutex<Option<std::result::Result<filmcraft_export::Report, String>>>>,
 }
 
+/// What a background job is, so readers need not parse its label.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JobKind {
+    /// A foreground export.
+    Export,
+    /// A Quick Export.
+    QuickExport,
+    /// A render-queue item.
+    Queue,
+    /// A preview video segment render.
+    Preview,
+    /// An audio preview render.
+    AudioPreview,
+    /// Any other job.
+    #[default]
+    Other,
+}
+
 /// A background job with shared progress.
 #[derive(Clone)]
 pub struct Job {
     pub id: u64,
     pub label: String,
+    /// What the job is; job records are not saved.
+    pub kind: JobKind,
     pub progress: Arc<filmcraft_export::Progress>,
     pub result: Arc<std::sync::Mutex<Option<std::result::Result<filmcraft_export::Report, String>>>>,
 }
 
 impl Job {
+    /// A job record of the given kind, with fresh progress and no result.
+    pub fn new(id: u64, label: String, kind: JobKind) -> Self {
+        Self { id, label, kind, progress: Default::default(), result: Default::default() }
+    }
+
     pub fn to_json(&self) -> Value {
         use std::sync::atomic::Ordering;
         let res = self.result.lock().unwrap_or_else(|e| e.into_inner()).clone();
         serde_json::json!({
             "id": self.id,
             "label": self.label,
+            "kind": match self.kind {
+                JobKind::Export => "export",
+                JobKind::QuickExport => "quickExport",
+                JobKind::Queue => "queue",
+                JobKind::Preview => "preview",
+                JobKind::AudioPreview => "audioPreview",
+                JobKind::Other => "other",
+            },
             "progress": self.progress.fraction(),
             // seconds left at the job's recent speed; null until it can tell
             "etaSeconds": self.progress.eta().map(|d| d.as_secs_f64()),
@@ -745,6 +782,8 @@ impl Session {
             caption_style_presets: Default::default(),
             caption_style_clipboard: None,
             export_presets: Default::default(),
+            template_library: None,
+            template_library_revision: 0,
             export_queue: Default::default(),
             stepped: Vec::new(),
             transcriber: None,
@@ -874,7 +913,7 @@ impl Session {
     /// settings name the folders agents may use, so only the person changes them, in the dialog.
     /// A save that fails leaves the settings as they were, so the dialog's next OK still sees the
     /// change and tries again.
-    pub fn set_agent_settings(&mut self, agents: craft_control::agents::AgentSettings) -> std::io::Result<()> {
+    pub fn set_agent_settings(&mut self, agents: autosave::Integrations) -> std::io::Result<()> {
         let before = self.prefs.integrations.clone();
         let mut next = self.prefs.clone();
         next.integrations = agents;
@@ -888,10 +927,14 @@ impl Session {
 
     pub fn set_prefs(&mut self, p: autosave::Preferences) -> std::io::Result<()> {
         let cache_changed = self.prefs.media_cache != p.media_cache;
+        let decoding_changed = self.prefs.playback.hardware_decoding != p.playback.hardware_decoding;
         self.prefs = p;
         // the session mirrors the persisted Selection Follows Playhead toggle (#3089)
         self.state.selection_follows_playhead = self.prefs.timeline.selection_follows_playhead;
-        self.prefs.apply_hardware_decoding();
+        // The switch is process-wide: a change of another setting leaves it as it is.
+        if decoding_changed {
+            self.prefs.apply_hardware_decoding();
+        }
         if cache_changed {
             self.apply_media_cache();
         }
@@ -950,6 +993,10 @@ impl Session {
         let journal = spec.journal && !commands::reports_only(id, &params);
         if self.exec_depth == 0 && journal && self.trim_play.active() {
             self.settle_trim_playback(id);
+        }
+        // a live switching pass held open past its stop ends before any other edit
+        if self.exec_depth == 0 && journal && !multicam::keeps_held_pass(id) {
+            self.close_held_pass();
         }
         if let Err(why) = self.enabled_for(spec, &params) {
             let e = EngineError::Disabled(id.to_string(), why);
@@ -1294,7 +1341,19 @@ impl Session {
         }
     }
 
+    /// Ends a live switching pass held open past its stop, as [`Session::execute`] does before an
+    /// edit: the pass is then one undo step like any other, and a later stop can't replay its cuts
+    /// over the state that undo or redo leaves (the History panel calls them directly).
+    fn close_held_pass(&mut self) {
+        if self.mcrec.held()
+            && let Err(e) = multicam::close_held(self)
+        {
+            self.log.push(panels::Level::Warning, "multicam.recordStop", e.to_string());
+        }
+    }
+
     pub fn undo(&mut self) -> Option<String> {
+        self.close_held_pass();
         let (label, prev, origin) = self.history.undo.pop()?;
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, prev);
@@ -1306,6 +1365,7 @@ impl Session {
     }
 
     pub fn redo(&mut self) -> Option<String> {
+        self.close_held_pass();
         let (label, next, origin) = self.history.redo.pop()?;
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, next);
@@ -1400,6 +1460,15 @@ impl Session {
 
     pub fn active_sequence(&self) -> Option<&Sequence> {
         self.state.active_sequence.and_then(|s| self.project.sequence(s))
+    }
+
+    /// The id for a new job: one past every job's id, so ids grow as jobs start.
+    pub fn next_job_id(&self) -> u64 {
+        match self.jobs.iter().map(|job| job.id).max() {
+            None => 1,
+            // a job may hold the last id (a stand-in a capture holds): the smallest id no job has, never a wrap to one in use
+            Some(last) => last.checked_add(1).unwrap_or_else(|| (1..=u64::MAX).find(|id| self.jobs.iter().all(|job| job.id != *id)).unwrap_or(0)),
+        }
     }
 
     pub fn playhead(&self) -> Tick {

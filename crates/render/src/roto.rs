@@ -1346,9 +1346,7 @@ mod tests {
     fn matte_from_grid_rgb_keeps_deep_interior_solid_without_holes() {
         // High-contrast dark interior stripes/dots inside a bright foreground must stay solid 1.0.
         let (side, w, h) = (64usize, 128usize, 96usize);
-        let grid: Vec<f32> = (0..side * side)
-            .map(|i| if (12..52).contains(&(i % side)) && (10..54).contains(&(i / side)) { 0.95 } else { 0.05 })
-            .collect();
+        let grid: Vec<f32> = (0..side * side).map(|i| if (12..52).contains(&(i % side)) && (10..54).contains(&(i / side)) { 0.95 } else { 0.05 }).collect();
         let mut rgba = vec![0u8; w * h * 4];
         for y in 0..h {
             for x in 0..w {

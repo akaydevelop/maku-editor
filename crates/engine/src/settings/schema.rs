@@ -84,11 +84,22 @@ pub enum Row {
     Custom(&'static str),
 }
 
+/// How a settings page lays out its groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Columns {
+    /// One under another.
+    Stacked,
+    /// Side by side in two columns where the page has the room (Labels: its colours beside its defaults and presets).
+    Two,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Category {
     /// Category id: first segment of its keys, `app.settings.<id>` command, `settings.category.<id>`.
     pub id: &'static str,
     pub title: &'static str,
+    /// How the page lays out its groups.
+    pub columns: Columns,
     pub rows: &'static [Row],
 }
 
@@ -218,6 +229,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "general",
         title: "General",
+        columns: Columns::Stacked,
         rows: &[
             f(
                 "general.interfaceLanguage",
@@ -226,7 +238,7 @@ pub(super) static CATEGORIES: &[Category] = &[
                     ("system", "System Language"),
                     ("en", "English"),
                     // Alphabetical by the language's own name after English; Cyrillic, then
-                    // CJK names follow the Latin ones. Edit ▸ Language lists them the same way.
+                    // Devanagari, then CJK names follow the Latin ones. Edit ▸ Language lists them the same way.
                     ("id", "Bahasa Indonesia"),
                     ("bs", "Bosanski"),
                     ("cs", "Čeština"),
@@ -240,6 +252,7 @@ pub(super) static CATEGORIES: &[Category] = &[
                     ("tr", "Türkçe"),
                     ("ru", "Русский"),
                     ("uk", "Українська"),
+                    ("hi", "हिन्दी"),
                     ("ja", "日本語"),
                     ("zh-cn", "简体中文"),
                     ("ko", "한국어"),
@@ -280,6 +293,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "appearance",
         title: "Appearance",
+        columns: Columns::Stacked,
         rows: &[
             // Drawn by the dialog as the Appearance Mode selector above the light and dark theme
             // cards; the fields below keep their keys, validation and `prefs.schema` entries.
@@ -297,6 +311,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "audio",
         title: "Audio",
+        columns: Columns::Stacked,
         rows: &[
             f("audio.automatchTime", "Automatch Time", float(0.0, 30.0, 3, "seconds"), true),
             f("audio.mixdownType", "5.1 Mixdown Type", Kind::Choice(MIXDOWN), true),
@@ -324,6 +339,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "audioHardware",
         title: "Audio Hardware",
+        columns: Columns::Stacked,
         rows: &[
             f("audioHardware.deviceClass", "Device Class", Kind::Device(DeviceList::Hosts), true),
             f("audioHardware.defaultInput", "Default Input", Kind::Device(DeviceList::Inputs), false),
@@ -344,6 +360,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "autoSave",
         title: "Auto Save",
+        columns: Columns::Stacked,
         rows: &[
             Row::Group(
                 "Local Projects",
@@ -370,6 +387,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "color",
         title: "Color",
+        columns: Columns::Stacked,
         rows: &[
             Row::Group(
                 "Display Color Settings",
@@ -385,6 +403,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "graphics",
         title: "Graphics",
+        columns: Columns::Stacked,
         rows: &[
             Row::Group(
                 "Text",
@@ -423,8 +442,9 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "labels",
         title: "Labels",
+        columns: Columns::Two,
         rows: &[
-            Row::Custom("labelColors"),
+            Row::Group("Label Colors", &[Row::Custom("labelColors")]),
             Row::Group(
                 "Label Defaults",
                 &[
@@ -438,12 +458,13 @@ pub(super) static CATEGORIES: &[Category] = &[
                     f("labels.defaults.captions", "Captions", Kind::Label, false),
                 ],
             ),
-            Row::Custom("labelPresets"),
+            Row::Group("Label Color Presets", &[Row::Custom("labelPresets")]),
         ],
     },
     Category {
         id: "media",
         title: "Media",
+        columns: Columns::Stacked,
         rows: &[
             f("media.indeterminateTimebase", "Indeterminate Media Timebase", Kind::Choice(TIMEBASE), true),
             f("media.timecode", "Timecode", Kind::Choice(TIMECODE), false),
@@ -475,6 +496,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "mediaAnalysis",
         title: "Media Analysis & Transcription",
+        columns: Columns::Stacked,
         rows: &[
             f("mediaAnalysis.cacheResults", "Cache analysis results for re-use", Kind::Choice(ANALYSIS_CACHE), true),
             Row::Note(
@@ -497,6 +519,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "mediaCache",
         title: "Media Cache",
+        columns: Columns::Stacked,
         rows: &[
             Row::Group(
                 "Media Cache Files",
@@ -524,6 +547,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "memory",
         title: "Memory",
+        columns: Columns::Stacked,
         rows: &[
             Row::Custom("memoryInfo"),
             f("memory.ramReservedGb", "RAM reserved for other applications", int(1.0, 1024.0, "GB"), false),
@@ -533,6 +557,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "playback",
         title: "Playback",
+        columns: Columns::Stacked,
         rows: &[
             f("playback.prerollSeconds", "Preroll", float(0.0, 60.0, 0, "seconds"), true),
             f("playback.startWaitSeconds", "Wait for playback frames", float(0.1, 2.0, 1, "seconds"), true),
@@ -552,6 +577,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "plugins",
         title: "Plugins",
+        columns: Columns::Stacked,
         rows: &[
             Row::Group("Plugins", &[b("plugins.developerMode", "Enable developer mode", false)]),
             Row::Note("No plugins are installed. Changes will take effect the next time you start Maku Editor."),
@@ -560,6 +586,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "timeline",
         title: "Timeline",
+        columns: Columns::Stacked,
         rows: &[
             f("timeline.videoTransitionDuration", "Video Transition Default Duration", Kind::Duration { unit_key: "timeline.videoTransitionUnit" }, true),
             f("timeline.audioTransitionDuration", "Audio Transition Default Duration", Kind::Duration { unit_key: "timeline.audioTransitionUnit" }, true),
@@ -591,6 +618,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "trim",
         title: "Trim",
+        columns: Columns::Stacked,
         rows: &[
             f("trim.largeTrimOffset", "Large Trim Offset", int(1.0, 1000.0, "frames"), true),
             f("trim.largeTrimOffsetAudio", "", int(1.0, 100_000.0, "Audio Time Units"), false),
@@ -606,6 +634,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "quickTools",
         title: "Quick Tools",
+        columns: Columns::Stacked,
         rows: &[
             Row::Note(
                 "The buttons of the Quick Tools panel: each runs a command or applies an effect to the selected clips. Shift-click an effect button to add its second effect.",
@@ -616,6 +645,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "fxPalette",
         title: "FX Palette",
+        columns: Columns::Stacked,
         rows: &[
             Row::Note(
                 "Keyboard-first floating palette (Ctrl+Space) for effects, transitions, presets, project items, labels, synthetic layers, and multi-effect chains.",
@@ -635,6 +665,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "organize",
         title: "Re-Organize",
+        columns: Columns::Stacked,
         rows: &[
             Row::Note(
                 "The template the Project panel's Re-Organize button applies. Each item goes by the first rule it matches; empty fields match anything. One undo step.",
@@ -645,6 +676,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "frameClipboard",
         title: "Frame Clipboard",
+        columns: Columns::Stacked,
         rows: &[
             b("frameClipboard.saveCopies", "Keep a copy of each copied frame", true),
             Row::Field(Field {
@@ -676,7 +708,7 @@ pub(super) static CATEGORIES: &[Category] = &[
         ],
     },
     // The agent settings (`integrations.*`): drawn whole by the shared Agents page, set only there.
-    Category { id: "integrations", title: "AI Integrations", rows: &[Row::Custom("agents")] },
+    Category { id: "integrations", title: "AI Integrations", rows: &[Row::Custom("agents")], columns: Columns::Stacked },
 ];
 
 /// Every field of every category (groups flattened), in dialog order.
@@ -796,7 +828,7 @@ pub fn sanitize(v: &mut Value, defaults: &Value) {
     }
 }
 
-/// Upgrade an older preferences file (`version` missing = v1) to [`PREFS_VERSION`].
+/// Upgrade an older preferences file (`version` missing = v1) to `PREFS_VERSION`.
 pub fn migrate(v: &mut Value) {
     let Some(m) = v.as_object_mut() else { return };
     let ver = m.get("version").and_then(Value::as_u64).unwrap_or(1);

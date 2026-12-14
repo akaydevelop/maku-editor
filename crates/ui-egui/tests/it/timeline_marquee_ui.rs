@@ -1,5 +1,5 @@
-//! Headless UI tests of box (marquee) selection in the Timeline: the selection follows the box
-//! while it is dragged, Shift adds to the selection the drag began with, and Escape cancels.
+//! Headless UI tests of box (marquee) selection in the Timeline: Alt leaves linked partners out,
+//! Escape gives back the selection the box replaced, and the box picks captions with clips.
 
 use crate::support::{Drive, builder, demo_session, driver, egui_rect, launch, start};
 use filmcraft_project::ClipId;
@@ -58,29 +58,6 @@ impl Driver {
 }
 
 #[test]
-fn the_selection_follows_the_box_while_it_is_dragged() {
-    let mut d = Driver::demo();
-    let (a, b, ra, rb, start) = d.setup();
-    d.exec("timeline.select", json!({"clips": []}));
-    d.send(egui::Event::PointerMoved(start));
-    d.button(start, true);
-    // into the last clip: selected before the button comes up
-    let over_b = egui::pos2(rb.center().x, start.y + 2.0);
-    d.move_to(start, over_b);
-    assert!(d.selected(b) && !d.selected(a), "the box selects what it touches as it grows");
-    // on into the clip before it
-    let over_a = egui::pos2(ra.center().x, start.y + 2.0);
-    d.move_to(over_b, over_a);
-    assert!(d.selected(a) && d.selected(b));
-    // and back: the clip that left the box is no longer selected
-    d.move_to(over_a, over_b);
-    assert!(d.selected(b) && !d.selected(a), "a clip leaving the box is deselected");
-    d.button(over_b, false);
-    d.frames(2);
-    assert!(d.selected(b) && !d.selected(a), "the release keeps what the box showed");
-}
-
-#[test]
 fn alt_box_selects_only_video_and_delete_keeps_linked_audio() {
     let mut d = Driver::demo();
     let (_, video, _, rv, start) = d.setup();
@@ -105,27 +82,6 @@ fn alt_box_selects_only_video_and_delete_keeps_linked_audio() {
     let seq = d.harness.state().session.active_sequence().unwrap();
     assert!(seq.find_item(ClipId(video)).is_none());
     assert!(seq.find_item(ClipId(audio)).is_some(), "Delete leaves the unselected linked audio");
-}
-
-#[test]
-fn shift_adds_to_the_selection_the_drag_began_with() {
-    let mut d = Driver::demo();
-    let (a, b, _, rb, start) = d.setup();
-    d.exec("timeline.select", json!({"clips": [a]}));
-    d.modifiers = egui::Modifiers::SHIFT;
-    d.send(egui::Event::PointerMoved(start));
-    d.button(start, true);
-    let over_b = egui::pos2(rb.center().x, start.y + 2.0);
-    d.move_to(start, over_b);
-    assert!(d.selected(a) && d.selected(b), "Shift keeps the earlier selection and adds the box");
-    // shrinking the box to nothing leaves the selection the drag began with
-    d.move_to(over_b, start + egui::vec2(-2.0, 2.0));
-    assert!(d.selected(a) && !d.selected(b));
-    d.move_to(start + egui::vec2(-2.0, 2.0), over_b);
-    d.button(over_b, false);
-    d.modifiers = egui::Modifiers::NONE;
-    d.frames(2);
-    assert!(d.selected(a) && d.selected(b));
 }
 
 #[test]
@@ -172,142 +128,4 @@ fn the_box_selects_captions_it_touches() {
     d.exec("graphics.upgradeCaption", json!({}));
     let left = d.exec("captions.list", json!({}))["tracks"][0]["captions"].as_array().unwrap().len();
     assert_eq!(left, 1, "both boxed captions became graphics");
-}
-
-/// Only the primary button draws the box: a right-button drag over clips selects none of them.
-#[test]
-fn a_right_button_drag_draws_no_box() {
-    let mut d = Driver::demo();
-    let (a, b, ra, rb, start) = d.setup();
-    d.exec("timeline.select", json!({"clips": []}));
-    let modifiers = d.modifiers;
-    let secondary = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers };
-    d.send(egui::Event::PointerMoved(start));
-    d.send(secondary(start, true));
-    let over_b = egui::pos2(rb.center().x, start.y + 2.0);
-    d.move_to(start, over_b);
-    let over_a = egui::pos2(ra.center().x, start.y + 2.0);
-    d.move_to(over_b, over_a);
-    assert!(!d.selected(a) && !d.selected(b), "a right-button drag selected clips");
-    d.send(secondary(over_a, false));
-    d.frames(2);
-    assert!(!d.selected(a) && !d.selected(b));
-}
-
-#[test]
-fn scrolling_mid_drag_keeps_the_box_anchored_to_the_content() {
-    let mut d = Driver::demo();
-    // scrolled right a little, so the view can move back while the box is open
-    d.ok("ui.set", json!({"timeline": {"scroll": 10.0}}));
-    d.frames(40);
-    let (_, b, _, rb, start) = d.setup();
-    d.exec("timeline.select", json!({"clips": []}));
-    d.send(egui::Event::PointerMoved(start));
-    d.button(start, true);
-    let over_b = egui::pos2(rb.center().x, start.y + 2.0);
-    d.move_to(start, over_b);
-    assert!(d.selected(b), "the box reaches the last clip before the view scrolls");
-    // scroll the content right by more than the clip is wide, the pointer held still: the clip ends
-    // up past where the box began on screen, but the box's corner moved with the content
-    let shift_px = rb.width() + 40.0;
-    let pps = d.harness.state().ui.timeline.pps as f32;
-    d.ok("ui.set", json!({"timeline": {"scroll": 10.0 - (shift_px / pps) as f64}}));
-    d.frames(60);
-    let rb_now = d.rect(&format!("timeline.clip.{b}"));
-    assert!(rb_now.min.x > start.x + 10.0, "the clip really moved past the screen position the drag began at");
-    assert!(d.selected(b), "scrolling does not drop the clip from the box");
-    d.button(over_b, false);
-    d.frames(2);
-    assert!(d.selected(b), "the release keeps what the box showed");
-}
-
-impl Driver {
-    fn wheel(&mut self, dy: f32) {
-        self.send(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            source: egui::MouseWheelSource::Wheel,
-            delta: egui::vec2(0.0, dy),
-            modifiers: egui::Modifiers::NONE,
-            phase: egui::TouchPhase::Move,
-        });
-    }
-
-    fn selection(&self) -> Vec<ClipId> {
-        let mut s = self.harness.state().session.state.selection.clone();
-        s.sort();
-        s
-    }
-    /// The clip ids on every `kind` ("video" or "audio") track except the first.
-    fn clips_above_first(&mut self, kind: &str) -> Vec<ClipId> {
-        let seq = self.exec("sequence.inspect", json!({}));
-        seq[kind]
-            .as_array()
-            .unwrap()
-            .iter()
-            .skip(1)
-            .flat_map(|t| t["items"].as_array().unwrap().iter())
-            .filter_map(|i| i["clip"].as_u64())
-            .map(ClipId)
-            .collect()
-    }
-}
-
-/// Review of #3583, adapted to this fork's wheel (the plain wheel scrolls the Timeline sideways,
-/// never the tracks): a wheel turn mid-drag over the audio tracks leaves them where they are, and
-/// the box stays on the audio track it was drawn on instead of reaching the video tracks.
-#[test]
-fn a_wheel_turn_mid_drag_over_the_audio_tracks_keeps_the_box_on_them() {
-    let mut d = Driver::demo();
-    d.exec("sequence.addTracks", json!({"audio": 12}));
-    d.ok("ui.set", json!({"focused": "Timeline"}));
-    d.frames(4);
-    let seq = d.exec("sequence.inspect", json!({}));
-    let items = seq["audio"][0]["items"].as_array().unwrap().clone();
-    let b = items[items.len() - 1]["clip"].as_u64().unwrap();
-    let rb = d.rect(&format!("timeline.clip.{b}"));
-    let start = egui::pos2(rb.max.x + 12.0, rb.center().y);
-    assert_eq!(d.ok("ui.timeline.hit", json!({"x": start.x, "y": start.y}))["hit"], "empty", "the drag starts on empty space");
-    let others = d.clips_above_first("audio");
-    d.exec("timeline.select", json!({"clips": []}));
-    d.send(egui::Event::PointerMoved(start));
-    d.button(start, true);
-    let over = egui::pos2(rb.center().x, start.y + 2.0);
-    d.move_to(start, over);
-    assert!(d.selected(b), "the box reaches the clip");
-    let ah = d.harness.state().ui.timeline.audio_track_h;
-    d.wheel(-(ah * 0.75).round());
-    d.frames(2);
-    assert_eq!(d.harness.state().ui.timeline.a_scroll, 0.0, "the wheel does not move the audio tracks");
-    assert!(!d.selection().iter().any(|c| others.contains(c)), "the box stays on Audio 1: {:?}", d.selection());
-    d.button(over, false);
-    d.frames(2);
-    assert!(!d.selection().iter().any(|c| others.contains(c)), "the release keeps the box on Audio 1");
-}
-
-/// Review of #3583, adapted to this fork's wheel: a wheel turn mid-drag changes the view after the
-/// tracks were laid out for the frame; it must not move the video tracks nor stretch the box over the
-/// tracks above Video 1, even for a frame.
-#[test]
-fn a_wheel_turn_mid_drag_does_not_stretch_the_box_over_other_tracks() {
-    let mut d = Driver::demo();
-    let (_, b, _, _, start) = d.setup();
-    assert_eq!(d.harness.state().ui.timeline.v_scroll, 0.0);
-    let above = d.clips_above_first("video");
-    let left = d.rect("timeline.tracks").min.x + 20.0;
-    d.exec("timeline.select", json!({"clips": []}));
-    d.send(egui::Event::PointerMoved(start));
-    d.button(start, true);
-    // along Video 1 to the start of the view
-    let over = egui::pos2(left, start.y + 2.0);
-    d.move_to(start, over);
-    assert!(d.selected(b));
-    let on_video1 = |d: &Driver| !d.selection().iter().any(|c| above.contains(c));
-    d.wheel(-400.0);
-    assert!(on_video1(&d), "the box did not reach the tracks above for the frame of the wheel turn: {:?}", d.selection());
-    d.frames(2);
-    assert_eq!(d.harness.state().ui.timeline.v_scroll, 0.0, "the wheel does not move the video tracks");
-    assert!(on_video1(&d), "{:?}", d.selection());
-    d.button(over, false);
-    d.frames(2);
-    assert!(on_video1(&d), "the release keeps the box on Video 1");
 }

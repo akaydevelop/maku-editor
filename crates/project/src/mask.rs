@@ -378,13 +378,8 @@ pub enum TrackMethod {
 }
 
 impl TrackMethod {
-    pub const ALL: [TrackMethod; 5] = [
-        TrackMethod::Position,
-        TrackMethod::PositionRotation,
-        TrackMethod::PositionScaleRotation,
-        TrackMethod::Affine,
-        TrackMethod::Perspective,
-    ];
+    pub const ALL: [TrackMethod; 5] =
+        [TrackMethod::Position, TrackMethod::PositionRotation, TrackMethod::PositionScaleRotation, TrackMethod::Affine, TrackMethod::Perspective];
     pub fn label(self) -> &'static str {
         match self {
             TrackMethod::Position => "Position",

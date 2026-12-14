@@ -1,5 +1,5 @@
-//! Mod: Assisted Roto-Matte UI — Effect Controls brush/propagation toolbar and Program Monitor
-//! interactive FG (+), BG (−), and Refine Edge brush overlay.
+//! Mod: Assisted Roto-Matte UI — the tracking transport in Effect Controls, and on the Program monitor the brush
+//! overlay with its floating Roto bar (Keep, Remove and Edge brushes, brush size, Clear frame, To mask).
 
 use std::sync::atomic::Ordering;
 
@@ -10,15 +10,17 @@ use filmcraft_render::roto::{RotoBrushKind, parse_strokes, strokes_json};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
+use crate::icons::Icon;
 use crate::theme::Tokens;
 
 const ROW_H: f32 = 24.0;
 
+/// Keep paints in the accent, Remove in blue, Edge in amber: the bar's brushes and their strokes alike.
 fn brush_color(kind: RotoBrushKind) -> Color32 {
     match kind {
-        RotoBrushKind::Fg => Color32::from_rgb(0x22, 0xC5, 0x5E),
-        RotoBrushKind::Bg => Color32::from_rgb(0xEF, 0x44, 0x44),
-        RotoBrushKind::Refine => Color32::from_rgb(0x38, 0xBD, 0xF8),
+        RotoBrushKind::Fg => Color32::from_rgb(0xEC, 0x7F, 0x94),
+        RotoBrushKind::Bg => Color32::from_rgb(0x4D, 0xA3, 0xFF),
+        RotoBrushKind::Refine => Color32::from_rgb(0xF2, 0xB8, 0x4B),
     }
 }
 
@@ -39,7 +41,8 @@ fn draw_pill(ui: &mut egui::Ui, id: egui::Id, rect: Rect, label: &str, tip: &str
     resp
 }
 
-/// Action rows shown at the top of a `roto_matte` effect in Effect Controls.
+/// The rows at the top of a `roto_matte` effect in Effect Controls: the tracking transport (the Planar Tracker's), the
+/// strokes on this frame, and the model. The brushes are on the Program monitor's Roto bar.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn effect_controls_rows(
     app: &mut FilmcraftApp,
@@ -52,36 +55,15 @@ pub(crate) fn effect_controls_rows(
     actions: &mut Vec<(String, Value)>,
 ) {
     let t = app.tokens;
+    let anim_on = app.session.prefs.appearance.animations;
+    let (btn_w, btn_h, btn_gap) = crate::panels::planar_overlay::TRANSPORT_BTN;
 
-    // Row 1: Brush tool toggles (+ FG / - BG / Refine) + stroke count badge
+    // Row 1: Track | [<<] [<1] [1>] [>>], or the progress and Stop while it tracks.
     let (r1, _) = ui.allocate_exact_size(vec2(body.width(), ROW_H), Sense::hover());
     crate::panels::effect_controls::row_line(ui, r1, &lane.vis, &t);
-    let cur_mode = match e.param("brush_mode").map(|p| &p.value) {
-        Some(ParamValue::Choice(c)) => *c,
-        _ => 0,
-    };
-    let cells = |r: Rect, w: &[f32]| crate::panels::effect_controls::action_cells(r, w);
-    let tools = [
-        (0u32, tl!("+ FG"), tl!("Paint Foreground (+) on Program Monitor (Alt flips to BG)"), RotoBrushKind::Fg),
-        (1u32, tl!("− BG"), tl!("Paint Background (−) on Program Monitor"), RotoBrushKind::Bg),
-        (2u32, tl!("Refine"), tl!("Paint Refine Edge brush for hair / soft edges"), RotoBrushKind::Refine),
-    ];
-    let c1 = cells(r1, &[1.0; 4]);
-    for ((mode, lbl, tip, kind), br) in tools.into_iter().zip(c1.iter().copied()) {
-        let col = if cur_mode == mode { Some(brush_color(kind)) } else { None };
-        if draw_pill(ui, egui::Id::unique(("roto-tool", clip.0, idx, mode)), br, lbl, tip, col, &t).clicked() {
-            actions.push(("effects.setParam".into(), json!({"clip": clip.0, "effect": idx, "param": "brush_mode", "value": mode})));
-        }
-    }
-    let total_strokes: usize = parse_strokes(strokes_json(e)).iter().map(|k| k.strokes.len()).sum();
-    let badge = tlf!("{count} strokes", count = total_strokes);
-    if let Some(&bc) = c1.get(3) {
-        ui.painter().with_clip_rect(bc).text(bc.center(), Align2::CENTER_CENTER, &badge, Tokens::ui(11.0), t.text_dim);
-    }
-
-    // Row 2: tracking (or its progress and Stop); row 3: Clear and To Mask.
-    let (r2, _) = ui.allocate_exact_size(vec2(body.width(), ROW_H), Sense::hover());
-    crate::panels::effect_controls::row_line(ui, r2, &lane.vis, &t);
+    let lx = r1.min.x + 40.0;
+    let vx = r1.min.x + (r1.width() * 0.5).max(150.0);
+    crate::panels::effect_controls::row_label(ui, pos2(lx, r1.center().y), tl!("Track"), vx - 6.0 - lx, Tokens::ui(12.0), t.text);
     let active_job = app.session.roto_jobs.iter().find(|j| j.clip == clip && j.effect == idx).map(|pj| pj.job);
     if let Some(job_id) = active_job {
         let (done, total) = app
@@ -91,40 +73,55 @@ pub(crate) fn effect_controls_rows(
             .find(|j| j.id == job_id)
             .map(|j| (j.progress.done.load(Ordering::Relaxed), j.progress.total.load(Ordering::Relaxed)))
             .unwrap_or((0, 0));
-        let c = cells(r2, &[3.0, 1.0]);
-        let msg = tlf!("Propagating {done}/{total}…", done = done, total = total);
-        ui.painter().with_clip_rect(c[0]).text(c[0].left_center(), Align2::LEFT_CENTER, &msg, Tokens::ui(11.5), t.accent);
-        let stop_lbl = tl!("Stop");
-        if draw_pill(ui, egui::Id::unique(("roto-stop", clip.0, idx)), c[1], stop_lbl, stop_lbl, Some(t.accent), &t).clicked() {
+        let right = (r1.max.x - 10.0).max(vx + 72.0);
+        let stop_r = Rect::from_min_size(pos2(right - 50.0, r1.center().y - btn_h * 0.5), vec2(50.0, btn_h));
+        let msg_r = Rect::from_min_max(pos2(vx, r1.min.y), pos2((stop_r.left() - 6.0).max(vx), r1.max.y));
+        let msg = tlf!("Tracking {done}/{total}…", done = done, total = total);
+        ui.painter().with_clip_rect(msg_r).text(msg_r.left_center(), Align2::LEFT_CENTER, &msg, Tokens::ui(11.0), t.accent);
+        let stop = tl!("Stop");
+        if draw_pill(ui, egui::Id::unique(("roto-stop", clip.0, idx)), stop_r, stop, stop, Some(t.accent), &t).clicked() {
             actions.push(("jobs.cancel".into(), json!({"job": job_id})));
         }
         ui.ctx().request_repaint();
     } else {
         let sam = model_status(ui.ctx()).get("engine").and_then(Value::as_str) == Some("sam2");
-        let (back_tip, fwd_tip) = if sam {
+        let (back, fwd) = if sam {
             (tl!("Track the object backward with SAM 2.1"), tl!("Track the object forward with SAM 2.1"))
         } else {
-            (tl!("Propagate matte backward using optical flow"), tl!("Propagate matte forward using optical flow"))
+            (tl!("Propagate the matte backward with optical flow"), tl!("Propagate the matte forward with optical flow"))
         };
-        let acts = [("backward", tl!("<< Back"), back_tip, false), ("forward", tl!("Fwd >>"), fwd_tip, true)];
-        for ((dir, lbl, tip, primary), br) in acts.into_iter().zip(cells(r2, &[1.0, 1.0])) {
-            let col = if primary { Some(t.accent) } else { None };
-            if draw_pill(ui, egui::Id::unique(("roto-act", clip.0, idx, dir)), br, lbl, tip, col, &t).clicked() {
-                actions.push(("roto.propagate".into(), json!({"clip": clip.0, "effect": idx, "direction": dir})));
+        let buttons = [
+            (Icon::TrackMaskBack, back, "backward", None),
+            (Icon::TrackMaskBackFrame, tl!("Track 1 frame backward"), "backward", Some(1u64)),
+            (Icon::TrackMaskFwdFrame, tl!("Track 1 frame forward"), "forward", Some(1u64)),
+            (Icon::TrackMaskFwd, fwd, "forward", None),
+        ];
+        let mut bx = vx;
+        for (i, (icon, tip, dir, frames)) in buttons.into_iter().enumerate() {
+            let br = Rect::from_min_size(pos2(bx, r1.center().y - btn_h * 0.5), vec2(btn_w, btn_h));
+            let id = egui::Id::unique(("roto-trk", clip.0, idx, i));
+            if crate::panels::planar_overlay::transport_button(ui, id, br, icon, tip, i == 3, anim_on, &t).clicked() {
+                let mut payload = json!({"clip": clip.0, "effect": idx, "direction": dir});
+                if let Some(n) = frames {
+                    payload["frames"] = json!(n);
+                }
+                actions.push(("roto.propagate".into(), payload));
             }
+            bx += btn_w + btn_gap;
         }
     }
-    let (r3, _) = ui.allocate_exact_size(vec2(body.width(), ROW_H), Sense::hover());
-    crate::panels::effect_controls::row_line(ui, r3, &lane.vis, &t);
-    let acts = [("clear", tl!("Clear"), tl!("Clear strokes on current frame")), ("mask", tl!("To Mask"), tl!("Convert matte to editable Bézier Opacity mask"))];
-    for ((tag, lbl, tip), br) in acts.into_iter().zip(cells(r3, &[1.0, 1.0])) {
-        if draw_pill(ui, egui::Id::unique(("roto-act", clip.0, idx, tag)), br, lbl, tip, None, &t).clicked() {
-            match tag {
-                "clear" => actions.push(("roto.clearStrokes".into(), json!({"clip": clip.0, "effect": idx, "all": false}))),
-                _ => actions.push(("roto.toMask".into(), json!({"clip": clip.0, "effect": idx}))),
-            }
-        }
-    }
+
+    // Row 2: the strokes on this frame, or how to start.
+    let (r2, _) = ui.allocate_exact_size(vec2(body.width(), ROW_H), Sense::hover());
+    crate::panels::effect_controls::row_line(ui, r2, &lane.vis, &t);
+    let total: usize = parse_strokes(strokes_json(e)).iter().map(|k| k.strokes.len()).sum();
+    let (text, color) = if total == 0 {
+        (tl!("Paint Keep strokes on the Program monitor to start").to_string(), t.text_dim)
+    } else {
+        (tlf!("{count} strokes", count = total), t.text_dim)
+    };
+    let text_r = Rect::from_min_max(pos2(lx, r2.min.y), pos2(r2.max.x - 10.0, r2.max.y));
+    ui.painter().with_clip_rect(text_r).text(text_r.left_center(), Align2::LEFT_CENTER, &text, Tokens::ui(11.0), color);
 
     model_row(app, ui, body, lane, actions);
 }
@@ -326,8 +323,10 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
         }
     }
 
-    // Interact over the picture area to capture brush drags
+    // Interact over the picture area to capture brush drags; the Roto bar, added after it, sits on top.
     let resp = ui.interact(pic, egui::Id::unique(("roto-brush-pad", clip.0, ei)), Sense::drag());
+    let bar = roto_bar(app, ui, pic, clip, ei, base_mode, radius_px);
+    let over_bar = ui.ctx().pointer_hover_pos().is_some_and(|p| bar.contains(p));
 
     // [ / ] bracket keys adjust brush radius while hovering the Program Monitor
     if resp.hovered() {
@@ -390,7 +389,7 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
     ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft));
 
     // Live brush cursor ring
-    if let Some(pos) = resp.hover_pos().or_else(|| if resp.dragged() { resp.interact_pointer_pos() } else { None }) {
+    if let Some(pos) = resp.hover_pos().filter(|_| !over_bar).or_else(|| if resp.dragged() { resp.interact_pointer_pos() } else { None }) {
         let col = brush_color(active_kind);
         painter.circle_stroke(pos, screen_radius, Stroke::new(1.5, col));
         painter.circle_stroke(pos, (screen_radius - 1.5).max(1.0), Stroke::new(1.0, Color32::BLACK));
@@ -401,4 +400,184 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
         };
         painter.text(pos, Align2::CENTER_CENTER, glyph, Tokens::ui(11.0), col);
     }
+}
+
+/// The Roto bar's brushes: the `brush_mode` choice, its colour, the tip and the glyph.
+const BRUSHES: [(u32, RotoBrushKind, &str, Glyph); 3] = [
+    (0, RotoBrushKind::Fg, "Keep: paint what stays (Alt paints Remove)", Glyph::Keep),
+    (1, RotoBrushKind::Bg, "Remove: paint what goes (Alt paints Keep)", Glyph::Remove),
+    (2, RotoBrushKind::Refine, "Edge: paint over hair and soft edges", Glyph::Edge),
+];
+
+/// Filled glyphs drawn after Google Material Symbols' shapes (`add_circle`, `do_not_disturb_on`, `blur_on`,
+/// `delete`, `pentagon`).
+#[derive(Clone, Copy)]
+enum Glyph {
+    Keep,
+    Remove,
+    Edge,
+    Clear,
+    Mask,
+}
+
+fn paint_glyph(painter: &egui::Painter, rect: Rect, glyph: Glyph, color: Color32, cut: Color32) {
+    let c = rect.center();
+    let r = rect.width().min(rect.height()) * 0.5;
+    match glyph {
+        Glyph::Keep | Glyph::Remove => {
+            painter.circle_filled(c, r, color);
+            let bar = Stroke::new(r * 0.26, cut);
+            painter.line_segment([pos2(c.x - r * 0.5, c.y), pos2(c.x + r * 0.5, c.y)], bar);
+            if matches!(glyph, Glyph::Keep) {
+                painter.line_segment([pos2(c.x, c.y - r * 0.5), pos2(c.x, c.y + r * 0.5)], bar);
+            }
+        }
+        Glyph::Edge => {
+            painter.circle_filled(c, r * 0.42, color);
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::TAU / 8.0;
+                painter.circle_filled(pos2(c.x + a.cos() * r * 0.86, c.y + a.sin() * r * 0.86), r * 0.13, color);
+            }
+        }
+        Glyph::Clear => {
+            let body = Rect::from_min_max(pos2(c.x - r * 0.58, c.y - r * 0.42), pos2(c.x + r * 0.58, c.y + r * 0.95));
+            painter.rect_filled(body, egui::CornerRadius { nw: 0, ne: 0, sw: 2, se: 2 }, color);
+            painter.rect_filled(Rect::from_min_max(pos2(c.x - r * 0.85, c.y - r * 0.72), pos2(c.x + r * 0.85, c.y - r * 0.54)), 1.0, color);
+            painter.rect_filled(Rect::from_min_max(pos2(c.x - r * 0.3, c.y - r * 0.95), pos2(c.x + r * 0.3, c.y - r * 0.72)), 1.0, color);
+        }
+        Glyph::Mask => {
+            let pts: Vec<Pos2> = (0..5)
+                .map(|k| {
+                    let a = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::TAU / 5.0;
+                    pos2(c.x + a.cos() * r * 0.92, c.y + a.sin() * r * 0.92 + r * 0.06)
+                })
+                .collect();
+            painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+        }
+    }
+}
+
+/// The floating Roto bar at the foot of the picture: the brushes (a sliding pick), the brush size (drag or scroll it,
+/// or press [ and ]), Clear frame and To mask. Fades in when Roto Matte is picked. Returns its rect.
+fn roto_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, clip: ClipId, ei: usize, mode: u32, radius: f64) -> Rect {
+    let t = app.tokens;
+    let ctx = ui.ctx().clone();
+    let anim_on = app.session.prefs.appearance.animations;
+    let id = egui::Id::unique(("roto-bar", clip.0, ei));
+    // Fade in when the bar appears: a gap in the passes it was drawn in means it was away.
+    let (now, frame) = (ctx.input(|i| i.time), ctx.cumulative_frame_nr());
+    let (shown_at, last) = ctx.data(|d| d.get_temp::<(f64, u64)>(id)).unwrap_or((now, 0));
+    let shown_at = if last + 1 < frame { now } else { shown_at };
+    ctx.data_mut(|d| d.insert_temp(id, (shown_at, frame)));
+    let fade = if anim_on { ((now - shown_at) / 0.16).clamp(0.0, 1.0) as f32 } else { 1.0 };
+    if fade < 1.0 {
+        ctx.request_repaint();
+    }
+
+    let (btn, gap, pad) = (28.0, 4.0, 4.0);
+    let size_w = 58.0;
+    let width = pad * 2.0 + btn * 3.0 + gap * 2.0 + 9.0 + size_w + gap + btn * 2.0 + gap;
+    let height = btn + pad * 2.0;
+    let center_x = pic.center().x;
+    let bottom = (pic.bottom() - 12.0).min(ui.clip_rect().bottom() - 8.0);
+    let rise = (1.0 - fade) * 6.0;
+    let bar = Rect::from_center_size(pos2(center_x, bottom - height * 0.5 + rise), vec2(width, height));
+    let painter = ui.painter().clone().with_clip_rect(ui.clip_rect());
+    let alpha = |c: Color32| c.gamma_multiply(fade);
+
+    // The bar takes the presses on its own face, so a stroke never starts under it.
+    ui.interact(bar, id.with("face"), Sense::click_and_drag());
+    painter.add(egui::epaint::RectShape::filled(bar, 8.0, alpha(t.control_surface.gamma_multiply(0.96))).with_blur_width(0.0));
+    painter.add(egui::Shape::Rect(egui::epaint::RectShape::stroke(bar, 8.0, Stroke::new(1.0, alpha(t.field_border)), egui::StrokeKind::Inside)));
+
+    // ---- brushes: a pick that slides to the one in use
+    let first = pos2(bar.left() + pad, bar.top() + pad);
+    let cell = |k: usize| Rect::from_min_size(pos2(first.x + k as f32 * (btn + gap), first.y), vec2(btn, btn));
+    let picked = BRUSHES.iter().position(|b| b.0 == mode).unwrap_or(0);
+    let slide = if anim_on { ctx.animate_value_with_time(id.with("slide"), picked as f32, 0.14) } else { picked as f32 };
+    let pick_rect = Rect::from_min_size(pos2(first.x + slide * (btn + gap), first.y), vec2(btn, btn));
+    let pick_color = brush_color(BRUSHES[picked].1);
+    painter.rect_filled(pick_rect, 6.0, alpha(pick_color.gamma_multiply(0.22)));
+    for (k, (value, kind, tip, glyph)) in BRUSHES.into_iter().enumerate() {
+        let r = cell(k);
+        let resp = ui.interact(r, id.with(("brush", k)), Sense::click()).on_hover_text(crate::i18n::t(tip));
+        let on = k == picked;
+        if resp.hovered() && !on {
+            painter.rect_filled(r, 6.0, alpha(t.hover));
+        }
+        let ink = if on {
+            brush_color(kind)
+        } else if resp.hovered() {
+            t.text
+        } else {
+            t.icon
+        };
+        paint_glyph(&painter, r.shrink(7.0), glyph, alpha(ink), alpha(t.control_surface));
+        if resp.clicked() && !on {
+            let _ = app.session.execute("effects.setParam", json!({"clip": clip.0, "effect": ei, "param": "brush_mode", "value": value}));
+        }
+        app.auto.add(&format!("monitor.roto.brush.{k}"), r, crate::i18n::t(tip));
+    }
+    let sep_x = cell(2).right() + gap + 0.5;
+    painter.line_segment([pos2(sep_x, bar.top() + 8.0), pos2(sep_x, bar.bottom() - 8.0)], Stroke::new(1.0, alpha(t.separator)));
+
+    // ---- brush size: drag sideways or scroll; the param changes once, on release
+    let size_r = Rect::from_min_size(pos2(sep_x + 4.5, first.y), vec2(size_w, btn));
+    let tip = tl!("Brush size: drag sideways or scroll ([ and ] also work)");
+    let resp = ui.interact(size_r, id.with("size"), Sense::click_and_drag()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    let live_id = id.with("size-live");
+    let mut live: Option<f64> = ctx.data(|d| d.get_temp(live_id));
+    if resp.dragged() {
+        let dx = f64::from(resp.drag_delta().x);
+        live = Some((live.unwrap_or(radius) + dx * 0.5).clamp(2.0, 200.0));
+    }
+    let scroll = if resp.hovered() { ctx.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
+    let mut commit = None;
+    if scroll != 0.0 {
+        commit = Some((radius * if scroll > 0.0 { 1.1 } else { 1.0 / 1.1 }).clamp(2.0, 200.0).round());
+    }
+    if resp.drag_stopped() {
+        commit = live.take().map(f64::round);
+    }
+    ctx.data_mut(|d| {
+        if let Some(v) = live {
+            d.insert_temp(live_id, v);
+        } else {
+            d.remove::<f64>(live_id);
+        }
+    });
+    if resp.hovered() || resp.dragged() {
+        painter.rect_filled(size_r, 6.0, alpha(t.hover));
+    }
+    let shown = live.unwrap_or(radius).round();
+    let dot_r = (shown as f32 / 200.0 * 7.0 + 2.5).min(8.0);
+    painter.circle_filled(pos2(size_r.left() + 11.0, size_r.center().y), dot_r, alpha(t.icon));
+    painter.text(pos2(size_r.left() + 22.0, size_r.center().y), Align2::LEFT_CENTER, format!("{shown:.0} px"), Tokens::ui(11.5), alpha(t.text));
+    app.auto.add("monitor.roto.size", size_r, tip);
+    if let Some(v) = commit.filter(|v| (*v - radius).abs() >= 0.5) {
+        let _ = app.session.execute("effects.setParam", json!({"clip": clip.0, "effect": ei, "param": "brush_radius", "value": v}));
+    }
+
+    // ---- Clear frame and To mask
+    let acts = [(Glyph::Clear, tl!("Clear the strokes on this frame"), "clear"), (Glyph::Mask, tl!("Turn the matte into an editable mask"), "mask")];
+    for (k, (glyph, tip, tag)) in acts.into_iter().enumerate() {
+        let r = Rect::from_min_size(pos2(size_r.right() + gap + k as f32 * (btn + gap), first.y), vec2(btn, btn));
+        let resp = ui.interact(r, id.with(("act", k)), Sense::click()).on_hover_text(tip);
+        if resp.hovered() {
+            painter.rect_filled(r, 6.0, alpha(t.hover));
+        }
+        let ink = if resp.hovered() { t.text } else { t.icon };
+        paint_glyph(&painter, r.shrink(7.5), glyph, alpha(ink), alpha(t.control_surface));
+        if resp.clicked() {
+            let (cmd, args) = match tag {
+                "clear" => ("roto.clearStrokes", json!({"clip": clip.0, "effect": ei, "all": false})),
+                _ => ("roto.toMask", json!({"clip": clip.0, "effect": ei})),
+            };
+            if let Err(e) = app.session.execute(cmd, args) {
+                app.ui.status = e.to_string();
+            }
+        }
+        app.auto.add(&format!("monitor.roto.{tag}"), r, tip);
+    }
+    bar
 }

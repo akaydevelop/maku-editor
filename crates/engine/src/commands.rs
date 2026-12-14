@@ -7,6 +7,7 @@ use filmcraft_edit as edit;
 use filmcraft_edit::{Edge, TrimMode};
 use filmcraft_media::Generator;
 use filmcraft_media::generators::GeneratorSource;
+use filmcraft_media::sequence::ImageSequenceRate;
 use filmcraft_project::{
     ClipId, ItemId, ItemKind, Label, Marker, MarkerId, MarkerKind, MediaClip, MediaRef, ParamValue, Project, SequenceSettings, Track, TrackId, TrackKind,
     Transition, TransitionAlign, TransitionId, resolve_auto_points,
@@ -37,7 +38,7 @@ pub struct CommandSpec {
     /// (see [`Session::execute`]). Set once for the whole registry by [`command_specs`] from the
     /// parameter doc, and checked against what each command really reads by the
     /// `named_targets_are_read_by_the_commands_that_declare_them` test; a command that documents
-    /// a key but reads only the selection is listed in [`SELECTION_ONLY`].
+    /// a key but reads only the selection is listed in `SELECTION_ONLY`.
     pub named: NamedKeys,
 }
 
@@ -78,7 +79,7 @@ impl NamedKeys {
 const SELECTION_ONLY: &[&str] = &[];
 
 macro_rules! cmd {
-    ($id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
+    ($id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:expr, $en:expr, $run:expr) => {
         CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, named: NamedKeys::NONE }
     };
 }
@@ -274,6 +275,10 @@ fn refuse_agent_settings(cmd: &str, key: &str) -> Result<()> {
     if key == "integrations" || key.starts_with("integrations.") {
         return Err(bad(cmd, "the agent settings (`integrations`) are changed only in Settings ▸ AI Integrations, by the person using FilmCraft"));
     }
+    // The saved suite theme selection is the theme store's own copy, which only the interface writes.
+    if crate::settings::is_last_suite_key(key) {
+        return Err(bad(cmd, "the saved theme selection (`appearance.lastSuite`) is written only by the interface; choose a theme with View ▸ Appearance"));
+    }
     Ok(())
 }
 /// A call that only reports, so it is not journaled although its command edits: `sequence.settings`
@@ -326,6 +331,15 @@ fn fps_p(p: &Value, cmd: &str) -> Result<Option<FrameRate>> {
 }
 pub(crate) fn bool_p(p: &Value, k: &str) -> Option<bool> {
     p.get(k).and_then(Value::as_bool)
+}
+/// The undo merge key of a command's edits: `derived` (what the command edits) when `merge` is
+/// `true`, and `derived` with the gesture's own key when `merge` is a non-empty key, so the updates
+/// of one gesture share an undo step and the next gesture starts its own; `None` without `merge`.
+pub(crate) fn merge_key_p(p: &Value, derived: impl FnOnce() -> String) -> Option<String> {
+    match p.get("merge") {
+        Some(Value::String(key)) if !key.is_empty() => Some(format!("{}#{key}", derived())),
+        other => other.and_then(Value::as_bool).unwrap_or(false).then(derived),
+    }
 }
 pub(crate) fn u64_p(p: &Value, k: &str) -> Option<u64> {
     p.get(k).and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f as u64)))
@@ -1075,14 +1089,26 @@ pub fn import_streamed(s: &mut Session, path: &str, bin: Option<filmcraft_projec
 }
 
 /// Import the image sequence that the numbered still `path` starts (File ▸ Import with Image
-/// Sequence): one movie item at Settings ▸ Media ▸ Indeterminate Media Timebase. Returns the item,
-/// the frame count and the missing frame numbers (relative to the first).
+/// Sequence): one movie item at the embedded CinemaDNG rate or Settings ▸ Media ▸ Indeterminate
+/// Media Timebase. Returns the item, frame count and missing frames (relative to the first).
 pub fn import_image_sequence(s: &mut Session, path: &str, bin: Option<filmcraft_project::BinId>) -> Result<(ItemId, usize, Vec<usize>)> {
+    import_image_sequence_at_rate(s, path, bin, None)
+}
+
+fn import_image_sequence_at_rate(
+    s: &mut Session,
+    path: &str,
+    bin: Option<filmcraft_project::BinId>,
+    rate_override: Option<FrameRate>,
+) -> Result<(ItemId, usize, Vec<usize>)> {
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
-    let rate = crate::settings::timebase_rate(&s.prefs.media.indeterminate_timebase);
     let frames = crate::media_pool::image_sequence_frames(path, &*s.services)?;
     let missing: Vec<usize> = frames.iter().enumerate().filter(|(_, f)| f.is_none()).map(|(i, _)| i).collect();
-    let src = crate::media_pool::open_image_sequence(path, &*s.services, rate, &name)?;
+    let rate = match rate_override {
+        Some(rate) => ImageSequenceRate::Override(rate),
+        None => ImageSequenceRate::MetadataOr(crate::settings::timebase_rate(&s.prefs.media.indeterminate_timebase)),
+    };
+    let src = crate::media_pool::open_image_sequence_with_rate(path, &*s.services, rate, &name)?;
     let identity = crate::relink::identity_of(&*s.services, path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let id = import_source(s, path, name, src, identity, bin)?;
     Ok((id, frames.len(), missing))
@@ -1420,7 +1446,7 @@ fn place_items(s: &mut Session, p: &Value, items: &Value) -> Result<Value> {
 impl Session {
     /// How many video and audio tracks placing `item` (its `range`) fills, counted from the
     /// destination tracks: video lanes go up from the video destination, audio lanes down from the
-    /// audio destination. It follows [`place_item`]: one lane per stream the item carries, one
+    /// audio destination. It follows `place_item`: one lane per stream the item carries, one
     /// audio lane per Modify ▸ Audio Channels clip and further container stream, and with the nest
     /// toggle off one lane per source-sequence track that has clips in `range`. `video` / `audio`
     /// off leave that kind out. Used by the Timeline's drop preview (#1887).
@@ -1628,6 +1654,7 @@ fn marker_list_mut(s: &mut Session) -> Result<(ItemId, Tick)> {
 
 /// Builds the command registry shared by the UI, CLI and control interfaces.
 fn build() -> Vec<CommandSpec> {
+    const FILE_IMPORT_ARGS: &str = r#"{"paths":[str],"bin":binId?,"imageSequence":bool?,"fps":f64? (image sequence only),"replace":bool?}"#;
     let mut v = vec![
         // ================= File =================
         cmd!("file.newProject", "Project…", ["File", "New"], Some("Cmd+Alt+N"), r#"{"name":str}"#, always, |s, p| {
@@ -1852,7 +1879,7 @@ fn build() -> Vec<CommandSpec> {
                 Ok(json!({"items": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
             }
         ),
-        cmd!("file.import", "Import…", ["File"], Some("Cmd+I"), r#"{"paths":[str],"bin":binId?,"imageSequence":bool?,"replace":bool?}"#, always, |s, p| {
+        cmd!("file.import", "Import…", ["File"], Some("Cmd+I"), FILE_IMPORT_ARGS, always, |s, p| {
             let bin = u64_p(p, "bin").map(filmcraft_project::BinId);
             let paths: Vec<String> = match p.get("paths").and_then(Value::as_array) {
                 Some(a) => a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
@@ -1861,6 +1888,10 @@ fn build() -> Vec<CommandSpec> {
             if paths.is_empty() {
                 return Err(bad("file.import", "need `paths`"));
             }
+            if p.get("fps").is_some_and(|fps| !fps.is_null() && !fps.is_number()) {
+                return Err(bad("file.import", "fps must be a positive frame rate"));
+            }
+            let image_sequence_rate = fps_p(p, "file.import")?;
             if bool_p(p, "replace").unwrap_or(false) {
                 let name = s.project.name.clone();
                 s.execute("file.newProject", json!({ "name": name }))?;
@@ -1903,7 +1934,8 @@ fn build() -> Vec<CommandSpec> {
                     continue;
                 }
                 if as_sequence || (detect && detect_image_sequence(s, &path)) {
-                    match import_image_sequence(s, &path, bin) {
+                    let imported = import_image_sequence_at_rate(s, &path, bin, image_sequence_rate);
+                    match imported {
                         Ok((id, frames, missing)) => {
                             ids.push(id.0);
                             image_sequences.push(json!({"item": id.0, "frames": frames, "missing": missing}));
@@ -3355,7 +3387,7 @@ fn build() -> Vec<CommandSpec> {
             Ok(Value::Null)
         }),
         // ================= Source monitor =================
-        cmd!("source.open", "Open in Source Monitor", [], None, r#"{"item":id?,"clip":id?,"focus":bool?}"#, always, |s, p| {
+        cmd!("source.open", "Open in Source Monitor", [], None, r#"{"item":id?,"clip":id?,"focus":bool?,"ifDifferent":bool?}"#, always, |s, p| {
             if let Some(clip) = clip_p(p, "clip") {
                 return crate::source_monitor::open_clip(s, clip);
             }
@@ -3365,6 +3397,9 @@ fn build() -> Vec<CommandSpec> {
             let source = s.project.item(id).ok_or_else(|| bad("source.open", "no such item"))?;
             if matches!(source.kind, ItemKind::Script(_)) {
                 return Err(bad("source.open", "Scripts open in the Lined Script panel"));
+            }
+            if p.get("ifDifferent").and_then(Value::as_bool) == Some(true) && s.state.source_item == Some(id) {
+                return Ok(Value::Null);
             }
             s.state.source_item = Some(id);
             // a subclip opens at its In point
@@ -3840,6 +3875,18 @@ fn build() -> Vec<CommandSpec> {
                 }
                 Ok(applied)
             })?;
+            // Mod: the effect just applied is selected (its overlays and tools show at once), on the
+            // first clip it landed on.
+            if let Some(first) = applied.first()
+                && let (Some(clip), Some(index)) = (first["clip"].as_u64(), first["index"].as_u64())
+            {
+                let clip = ClipId(clip);
+                let effects = s.active_sequence().and_then(|q| q.find_item(clip)).map(|(_, it)| it.effects.clone()).unwrap_or_default();
+                if let Some(sel) = crate::EffectSel::of(clip, &effects, index as usize) {
+                    s.state.selected_effect = Some(sel);
+                    s.state.selected_mask = None;
+                }
+            }
             Ok(json!({"applied": applied}))
         }),
         cmd!("effects.remove", "Remove Effect", [], None, r#"{"clip":id,"index":n}"#, has_seq, |s, p| {
@@ -4096,6 +4143,15 @@ fn build() -> Vec<CommandSpec> {
             keyframe_op(s, p, "delete")
         }),
         cmd!(
+            "effects.deleteKeyframes",
+            "Delete Keyframes",
+            [],
+            None,
+            r#"{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"time":mediaTicks}]}"#,
+            has_seq,
+            crate::keyframe_move::delete_many
+        ),
+        cmd!(
             "effects.moveKeyframe",
             "Move Keyframe",
             [],
@@ -4335,7 +4391,8 @@ fn build() -> Vec<CommandSpec> {
                 command_specs()
                     .iter()
                     .map(|c| {
-                        let all: Vec<&str> = s.shortcuts.for_command(c.id).iter().map(|b| b.keys.as_str()).collect();
+                        let bound = s.shortcuts.for_command(c.id);
+                        let all: Vec<&str> = bound.iter().map(|b| b.0.as_str()).collect();
                         json!({"id": c.id, "label": c.label, "menu": c.menu, "shortcut": s.shortcuts.primary(c.id), "shortcuts": all, "defaultShortcut": c.shortcut, "params": c.params, "enabled": (c.enabled)(s).is_ok(), "whyDisabled": (c.enabled)(s).err(), "example": examples.example(c.id)})
                     })
                     .collect(),
@@ -4534,7 +4591,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         _ => "Keyframe Interpolation",
     };
     // a keyframe dragged on the timeline is one undo step, like a dragged value
-    let merge = bool_p(p, "merge").unwrap_or(false).then(|| format!("keyframe:{op}:{}:{eff}:{pid}:{}", c.0, p.get("mask").unwrap_or(&Value::Null)));
+    let merge = merge_key_p(p, || format!("keyframe:{op}:{}:{eff}:{pid}:{}", c.0, p.get("mask").unwrap_or(&Value::Null)));
     if bool_p(p, "begin").unwrap_or(false) {
         s.history.merge_key = None;
     }
@@ -5360,7 +5417,7 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     if bool_p(p, "begin").unwrap_or(false) {
         s.history.merge_key = None;
     }
-    let merge = bool_p(p, "merge").unwrap_or(false).then(|| format!("setTransition:{id}"));
+    let merge = merge_key_p(p, || format!("setTransition:{id}"));
     let after = s.edit_sequence_as(&format!("Edit {name}"), merge.as_deref(), |q, _, _| {
         if let Some((st, d)) = span {
             edit::transitions::set_span(q, tid, st, d, frame, frame)?;
@@ -5572,7 +5629,7 @@ pub fn inspect_sequence(s: &Session, id: ItemId, q: &filmcraft_project::Sequence
         })
     };
     // the frames export renders, a partial last frame included
-    let (f0, f1) = filmcraft_export::frame_span(rate, TimeRange::new(Tick::ZERO, q.duration()));
+    let (f0, f1) = filmcraft_export::frame_span(rate, TimeRange::new(Tick::ZERO, q.export_end(Tick::ZERO)));
     json!({
         "id": id.0,
         "name": s.project.item(id).map(|i| i.name.clone()),

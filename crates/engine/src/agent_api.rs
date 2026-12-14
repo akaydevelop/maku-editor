@@ -72,14 +72,7 @@ impl Session {
     }
 
     fn new_group(&self, label: Option<String>, limit: usize) -> OpenGroup {
-        OpenGroup {
-            mark: self.undo_mark(),
-            label,
-            limit,
-            document_epoch: self.document_epoch,
-            state: self.state.clone(),
-            redo: self.history.redo.clone(),
-        }
+        OpenGroup { mark: self.undo_mark(), label, limit, document_epoch: self.document_epoch, state: self.state.clone(), redo: self.history.redo.clone() }
     }
 
     /// Discard any open undo groups (e.g. when the project is replaced or closed).

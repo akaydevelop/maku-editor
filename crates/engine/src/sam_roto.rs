@@ -217,7 +217,13 @@ fn download(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, "the model is already downloading"));
     }
     let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
-    let job = crate::Job { id, label: format!("Downloading {}", catalog::PACKAGE_NAME), progress: Default::default(), result: Default::default() };
+    let job = crate::Job {
+        id,
+        label: format!("Downloading {}", catalog::PACKAGE_NAME),
+        kind: Default::default(),
+        progress: Default::default(),
+        result: Default::default(),
+    };
     job.progress.total.store(catalog::missing_bytes(&dir), Ordering::Relaxed);
     let (prog, res) = (job.progress.clone(), job.result.clone());
     let run = move || {

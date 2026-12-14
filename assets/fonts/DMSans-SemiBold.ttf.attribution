@@ -5,4 +5,4 @@ source:       https://github.com/googlefonts/dm-fonts
 license:      OFL-1.1
 license-file: assets/fonts/OFL-DMSans.txt
 added:        2026-12-01 by Claude (agent), personal fork
-notes:        Static instance (opsz=14) of the Google Fonts variable DMSans[opsz,wght].ttf, made with fontTools varLib.instancer; embedded via include_bytes! in the text engine (crates/text/src/fonts.rs), which also supplies it to the UI (crates/ui-egui/src/theme.rs).
+notes:        Static instance (opsz=14) of the Google Fonts variable DMSans[opsz,wght].ttf, made with fontTools varLib.instancer; embedded via include_bytes! in the text engine (crates/text/src/fonts.rs), which also supplies it to the UI (crates/ui-egui/src/theme.rs). Modified 2026-12-10 (OFL 1.1 allows modified versions; no Reserved Font Name is declared): tabular figures added, glyphs zero.tnum..nine.tnum at 90% of the zero's advance (wider digits condensed about their centre) and a GSUB `tnum` feature, so timecodes keep one width; made with `python assets/fonts/tools/add_tnum.py <original> <out> 0.9`. Default (proportional) digits are unchanged.

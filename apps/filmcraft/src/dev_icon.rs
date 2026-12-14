@@ -25,11 +25,9 @@
 /// Reverse-DNS app id of the entry installed here: the `.desktop` file name and the hicolor icon
 /// name. A window takes its own id from the channel before it exists
 /// (`filmcraft_ui_egui::os_window`), so this dev entry is always the stable one's.
-#[cfg(target_os = "linux")]
 const APP_ID: &str = filmcraft_ui_egui::os_window::APP_ID;
 
 /// Install the user-level desktop entry and icons for a source-tree run (Linux).
-#[cfg(target_os = "linux")]
 pub fn ensure_dev_desktop_entry() {
     // Packaged and sandboxed runs never write into the user's profile: an AppImage mounts at a
     // fresh /tmp/.mount_* every launch (the Exec path changes each time) and a Flatpak installs
@@ -49,7 +47,6 @@ pub fn ensure_dev_desktop_entry() {
 }
 
 /// Install missing files; `Ok` whether anything was written or an entry already existed.
-#[cfg(target_os = "linux")]
 fn ensure() -> Result<(), DevIconError> {
     let file_name = format!("{}.desktop", APP_ID);
     let user_dir = user_data_dir()?;
@@ -58,12 +55,7 @@ fn ensure() -> Result<(), DevIconError> {
     // the app, and the same lossy string would match on every later run, so the broken entry
     // would never be rewritten or warned about.
     let exe = exe.to_str().ok_or(DevIconError::BadExecPath)?;
-    if exe.contains('=') || exe.contains('%') || exe.chars().any(|c| c.is_control()) {
-        // A desktop entry cannot carry these (install.sh rejects them for the same reason):
-        // '=' separates key and value, '%' introduces a field code, control characters are
-        // not valid in the string layer.
-        return Err(DevIconError::BadExecPath);
-    }
+    let quoted = craft::update::desktop_entry::exec_quote(std::path::Path::new(exe)).ok_or(DevIconError::BadExecPath)?;
     for dir in search_dirs(&user_dir) {
         let candidate = dir.join("applications").join(&file_name);
         if !candidate.is_file() {
@@ -98,24 +90,23 @@ fn ensure() -> Result<(), DevIconError> {
     }
     let applications = user_dir.join("applications");
     std::fs::create_dir_all(&applications).map_err(DevIconError::Io)?;
-    let body = desktop_file_content(APP_ID, "Maku Editor", exe);
+    let body = desktop_file_content(APP_ID, "FilmCraft", &quoted);
     std::fs::write(applications.join(&file_name), body).map_err(DevIconError::Io)?;
     Ok(())
 }
 
 /// The hicolor icon sizes installed for the taskbar (a subset large enough for panel and topbar;
 /// the shell picks the nearest size, so 256 and 512 cover both).
-pub(crate) const ICON_SIZES: [u16; 2] = [256, 512];
+const ICON_SIZES: [u16; 2] = [256, 512];
 
 /// The app icons in the source tree this binary was built from (a path, not embedded bytes:
 /// the entry is a dev-checkout convenience and release binaries must not carry the PNGs).
-pub(crate) const ICON_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/app-icon");
+const ICON_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/app-icon");
 
 /// The user data dir we install into: `$XDG_DATA_HOME`, else `$HOME/.local/share` (XDG base
 /// directory spec). Untrusted environment: an empty or relative `XDG_DATA_HOME` means the
 /// default, and a missing or relative `HOME` is an error — never a guess that would write
 /// into the working directory.
-#[cfg(target_os = "linux")]
 pub(crate) fn user_data_dir() -> Result<std::path::PathBuf, DevIconError> {
     if let Some(v) = std::env::var_os("XDG_DATA_HOME")
         && !v.is_empty()
@@ -132,7 +123,6 @@ pub(crate) fn user_data_dir() -> Result<std::path::PathBuf, DevIconError> {
 /// The XDG data dirs to search for an existing entry, user dir first, then `$XDG_DATA_DIRS` (or
 /// the spec default `/usr/local/share:/usr/share`). Only absolute paths are taken; the spec
 /// requires them and a relative one would read the working directory.
-#[cfg(target_os = "linux")]
 pub(crate) fn search_dirs(user: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut dirs = vec![user.to_path_buf()];
     let system = std::env::var_os("XDG_DATA_DIRS")
@@ -161,7 +151,7 @@ pub(crate) fn desktop_file_exec_is_ours(body: &str, exe: &str) -> bool {
 /// `Exec=` line or its first argument cannot be parsed.
 fn exec_line(body: &str) -> Option<String> {
     let value = body.lines().find(|l| l.starts_with("Exec=")).and_then(|l| l.strip_prefix("Exec="))?;
-    let value = unescape_string_value(value);
+    let value = unescape_string_value(value).replace("%%", "%");
     if let Some(rest) = value.strip_prefix('"') {
         let mut out = String::new();
         let mut chars = rest.chars();
@@ -212,14 +202,14 @@ fn unescape_string_value(value: &str) -> String {
 /// The `.desktop` body: same fields as `packaging/linux/ai.storyteller.filmcraft.desktop`, with
 /// `Exec` pointing at this exact binary (a dev build isn't on `$PATH`, so `TryExec` is left out)
 /// and the icon by theme name.
-pub(crate) fn desktop_file_content(app_id: &str, name: &str, exe: &str) -> String {
+fn desktop_file_content(app_id: &str, name: &str, quoted_exe: &str) -> String {
     let mut out = String::new();
     out.push_str("[Desktop Entry]\n");
     out.push_str("Type=Application\n");
     out.push_str(&format!("Name={name}\n"));
     out.push_str("GenericName=Video Editor\n");
     out.push_str("Comment=Edit video, color and sound\n");
-    out.push_str(&format!("Exec=\"{}\" %F\n", escape_exec_argument(exe)));
+    out.push_str(&format!("Exec={quoted_exe} %F\n"));
     out.push_str(&format!("Icon={app_id}\n"));
     out.push_str("Terminal=false\n");
     out.push_str("StartupNotify=true\n");
@@ -231,37 +221,21 @@ pub(crate) fn desktop_file_content(app_id: &str, name: &str, exe: &str) -> Strin
     out
 }
 
-/// Escape `s` for the `Exec=` value's two layers, like `packaging/linux/install.sh`: first the
-/// shell layer (`` ` `` `"` `$` `\` get a backslash, and the argument is double-quoted), then
-/// the string layer of the file value (every backslash doubled).
-fn escape_exec_argument(s: &str) -> String {
-    let mut shell = String::with_capacity(s.len() + 2);
-    for c in s.chars() {
-        if matches!(c, '`' | '"' | '$' | '\\') {
-            shell.push('\\');
-        }
-        shell.push(c);
-    }
-    shell.replace('\\', "\\\\")
-}
-
 /// Everything that can keep the dev icon out of the taskbar; logged, never fatal.
-#[cfg(target_os = "linux")]
 #[derive(Debug)]
-pub(crate) enum DevIconError {
+enum DevIconError {
     Io(std::io::Error),
     NoHome,
     BadExecPath,
 }
 
-#[cfg(target_os = "linux")]
 impl std::fmt::Display for DevIconError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             DevIconError::Io(e) => write!(f, "{e}"),
             DevIconError::NoHome => write!(f, "no home directory for the user data dir"),
             DevIconError::BadExecPath => {
-                write!(f, "the binary path has a character a desktop entry cannot carry (=, % or a control character), or is not valid UTF-8")
+                write!(f, "the binary path has a character a desktop entry cannot carry (= or a control character), or is not valid UTF-8")
             }
         }
     }
@@ -292,27 +266,17 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n")
             + "\n";
-        let body = desktop_file_content("ai.storyteller.filmcraft", "FilmCraft", "/target/debug/filmcraft");
+        let quoted = craft::update::desktop_entry::exec_quote(std::path::Path::new("/target/debug/filmcraft")).unwrap();
+        let body = desktop_file_content("ai.storyteller.filmcraft", "FilmCraft", &quoted);
         assert_eq!(body, expected);
-    }
-
-    /// Both layers are escaped, like install.sh: shell first (`` ` `` `"` `$` `\` get a
-    /// backslash), then *every* backslash doubled for the file value — including the escape
-    /// backslashes just added.
-    #[test]
-    fn exec_escapes_both_desktop_entry_layers() {
-        assert_eq!(escape_exec_argument("/opt/film craft/filmcraft"), "/opt/film craft/filmcraft");
-        // a\b → shell a\\b → string a\\\\b
-        assert_eq!(escape_exec_argument("a\\b"), "a\\\\\\\\b");
-        // a$b → shell a\$b → string a\\$b
-        assert_eq!(escape_exec_argument("a$b"), "a\\\\$b");
     }
 
     /// A written entry reads back as the exact binary it was written for, through both layers.
     #[test]
     fn exec_round_trips_through_both_layers() {
-        for exe in ["/home/dev/Projects/filmcraft/target/debug/filmcraft", "/opt/film craft/filmcraft", "/a$b\"c`d\\e"] {
-            let body = desktop_file_content("ai.storyteller.filmcraft", "FilmCraft", exe);
+        for exe in ["/home/dev/Projects/filmcraft/target/debug/filmcraft", "/opt/film craft/filmcraft", "/a$b\"c`d\\e%"] {
+            let quoted = craft::update::desktop_entry::exec_quote(std::path::Path::new(exe)).unwrap();
+            let body = desktop_file_content("ai.storyteller.filmcraft", "FilmCraft", &quoted);
             assert_eq!(exec_line(&body).as_deref(), Some(exe));
             assert!(desktop_file_exec_is_ours(&body, exe));
         }
@@ -322,7 +286,8 @@ mod tests {
     /// prefix, and a packaged `Exec=filmcraft` are all someone else's entry.
     #[test]
     fn desktop_file_exec_is_ours_matches_only_our_binary() {
-        let body = desktop_file_content("ai.storyteller.filmcraft", "FilmCraft", "/a/filmcraft");
+        let quoted = craft::update::desktop_entry::exec_quote(std::path::Path::new("/a/filmcraft")).unwrap();
+        let body = desktop_file_content("ai.storyteller.filmcraft", "FilmCraft", &quoted);
         assert!(!desktop_file_exec_is_ours(&body, "/a/filmcraft-old"));
         assert!(!desktop_file_exec_is_ours(&body, "/b/filmcraft"));
         assert!(!desktop_file_exec_is_ours("Exec=filmcraft %F\n", "/a/filmcraft"));

@@ -1226,9 +1226,8 @@ mod tests {
     #[test]
     fn rendered_widgets_stay_inside_panel_rect_across_sizes() {
         for (w, h) in [(320.0_f32, 240.0_f32), (385.0, 290.0), (490.0, 380.0), (540.0, 430.0), (660.0, 400.0)] {
-            let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
             let ctx = egui::Context::default();
-            crate::theme::install(&ctx, &app.tokens);
+            let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
             let panel = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, h));
             let raw = egui::RawInput { screen_rect: Some(panel), ..Default::default() };
             let mut out = ctx.run_ui(raw, |ui| {

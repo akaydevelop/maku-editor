@@ -188,11 +188,7 @@ impl Homography {
     /// Normalize so `h[8] == 1.0` when non-zero.
     pub fn normalized(self) -> Self {
         let s = self.0[8];
-        if s.abs() < 1e-18 || (s - 1.0).abs() < 1e-15 {
-            self
-        } else {
-            Homography(self.0.map(|v| v / s))
-        }
+        if s.abs() < 1e-18 || (s - 1.0).abs() < 1e-15 { self } else { Homography(self.0.map(|v| v / s)) }
     }
 
     /// Matrix product `self * o`: apply `o` first, then `self`.
@@ -210,17 +206,8 @@ impl Homography {
 
     pub fn inverse(&self) -> Option<Homography> {
         let [a, b, c, d, e, f, g, h, i] = self.0;
-        let co = [
-            e * i - f * h,
-            -(d * i - f * g),
-            d * h - e * g,
-            -(b * i - c * h),
-            a * i - c * g,
-            -(a * h - b * g),
-            b * f - c * e,
-            -(a * f - c * d),
-            a * e - b * d,
-        ];
+        let co =
+            [e * i - f * h, -(d * i - f * g), d * h - e * g, -(b * i - c * h), a * i - c * g, -(a * h - b * g), b * f - c * e, -(a * f - c * d), a * e - b * d];
         let det = a * co[0] + b * co[1] + c * co[2];
         if det.abs() < 1e-18 || !det.is_finite() {
             return None;
@@ -249,10 +236,7 @@ impl Homography {
             return None;
         }
         let w2 = w * w;
-        Some([
-            [(m[0] * w - nx * m[6]) / w2, (m[1] * w - nx * m[7]) / w2],
-            [(m[3] * w - ny * m[6]) / w2, (m[4] * w - ny * m[7]) / w2],
-        ])
+        Some([[(m[0] * w - nx * m[6]) / w2, (m[1] * w - nx * m[7]) / w2], [(m[3] * w - ny * m[6]) / w2, (m[4] * w - ny * m[7]) / w2]])
     }
 
     /// Heckbert's unit-square `(0,0),(1,0),(1,1),(0,1)` → quad `q` mapping.
@@ -270,17 +254,7 @@ impl Homography {
         }
         let g = (sx * dy2 - dx2 * sy) / det;
         let h = (dx1 * sy - sx * dy1) / det;
-        Some(Homography([
-            p1.x - p0.x + g * p1.x,
-            p3.x - p0.x + h * p3.x,
-            p0.x,
-            p1.y - p0.y + g * p1.y,
-            p3.y - p0.y + h * p3.y,
-            p0.y,
-            g,
-            h,
-            1.0,
-        ]))
+        Some(Homography([p1.x - p0.x + g * p1.x, p3.x - p0.x + h * p3.x, p0.x, p1.y - p0.y + g * p1.y, p3.y - p0.y + h * p3.y, p0.y, g, h, 1.0]))
     }
 
     /// Projective mapping taking `src` quad corners (TL, TR, BR, BL) to `dst` quad corners.

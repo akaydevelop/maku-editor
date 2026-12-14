@@ -312,9 +312,7 @@ pub fn gpu_transition(id: &str) -> bool {
 fn gpu_chain<'a>(project: &Project, item: &'a TrackItem, opts: RenderOptions) -> Option<Vec<&'a filmcraft_project::EffectInstance>> {
     let is_media = project.item(item.item).is_some_and(|p| matches!(p.kind, ItemKind::Media(_) | ItemKind::Subclip { .. }));
     // Motion's motion blur is drawn on the CPU (`item_layer_ex`); the GPU places one picture
-    if !is_media
-        || item.effect("motion").is_some_and(|m| m.enabled && m.param("motion_blur").is_some_and(|p| p.value.as_bool() == Some(true)))
-    {
+    if !is_media || item.effect("motion").is_some_and(|m| m.enabled && m.param("motion_blur").is_some_and(|p| p.value.as_bool() == Some(true))) {
         return None;
     }
     if !opts.effects {

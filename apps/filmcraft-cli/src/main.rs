@@ -123,9 +123,9 @@ SUBCOMMANDS
                                 --image-sequence <media> is the first numbered still of a sequence
   bench-decode <media> [--frames N]
   mcp [--headless] [--when-closed launch|headless|error]
-                                MCP server on stdio. While ArtCraft Launcher › Settings › AI agents
-                                lets agents use FilmCraft, each tool call goes to the open window
-                                (found by itself: no port or token to configure); otherwise, and
+                                MCP server on stdio. While agents may use FilmCraft (Settings ›
+                                AI Integrations), each tool call goes to the open window (found by
+                                itself: no port or token to configure); otherwise, and
                                 with --headless, --project or --demo, to a session without a window.
                                 While FilmCraft is closed, Settings › AI Integrations › When FilmCraft
                                 Is Closed decides (--when-closed overrides it): open it, work without
@@ -742,13 +742,11 @@ async fn cli_mcp(a: &Args) {
             Err(e) => usage(e),
         }
         .unwrap_or_else(|e| usage(e))
-    } else if !headless && live::mcp_flag() {
+    } else if !headless {
         filmcraft_automation::FilmcraftMcp::live(live_config(a, when_closed))
     } else {
         if when_closed.is_some() {
-            usage(
-                "mcp: --when-closed decides what happens while Maku Editor is closed; this session works without a window (--headless, --project, --demo, or no AI-MCP flag)",
-            );
+            usage("mcp: --when-closed decides what happens while Maku Editor is closed; this session works without a window (--headless, --project or --demo)");
         }
         match Backend::open(a) {
             Backend::Local(s) => filmcraft_automation::FilmcraftMcp::headless(*s),
@@ -803,11 +801,7 @@ fn written_paths(result: &Value, requested: &str) -> Vec<String> {
             Some(last) => format!("{p} to {last}"),
             None => p.to_string(),
         }],
-        None => relevant_queue_items(result)
-            .into_iter()
-            .filter_map(|i| i.get("path").and_then(Value::as_str))
-            .map(str::to_string)
-            .collect(),
+        None => relevant_queue_items(result).into_iter().filter_map(|i| i.get("path").and_then(Value::as_str)).map(str::to_string).collect(),
     };
     if paths.is_empty() { vec![requested.to_string()] } else { paths }
 }

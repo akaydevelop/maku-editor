@@ -280,7 +280,11 @@ fn spawn_summary_worker(entries: Arc<Mutex<HashMap<String, SummaryState>>>, path
     let spawned = std::thread::Builder::new().name("filmcraft-home-summary".into()).spawn(move || {
         let len = std::fs::metadata(&path).map_or(0, |m| m.len());
         let summary = if len > 0 && len <= MAX_SUMMARY_BYTES {
-            std::fs::read(&path).ok().and_then(|b| filmcraft_format::decode(&b).ok()).map(|loaded| summarize_project(&loaded.project, &path)).unwrap_or_default()
+            std::fs::read(&path)
+                .ok()
+                .and_then(|b| filmcraft_format::decode(&b).ok())
+                .map(|loaded| summarize_project(&loaded.project, &path))
+                .unwrap_or_default()
         } else {
             ProjectSummary::default()
         };
@@ -499,10 +503,8 @@ fn invalidate_cache_stats(ctx: &egui::Context) {
 }
 
 fn open_recent(app: &mut FilmcraftApp, ctx: &egui::Context, path: &str) {
-    if crate::panels::clip_dialogs::ask_before_open(app, path).is_some() {
-        if let Some(info) = app.ui.clip_dialog.as_mut().and_then(|d| d.info.as_object_mut()) {
-            info.insert("editAfterOpen".into(), json!(true));
-        }
+    if crate::panels::save_prompts::ask_before_open(app, ctx, path, true).is_some() {
+        // the save question opens the project (and shows the editor) once answered
     } else if crate::menus::invoke(app, ctx, "file.open", json!({"path": path})).is_ok() {
         app.ui.mode = crate::state::Mode::Edit;
     }
@@ -677,12 +679,9 @@ fn show_continue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::C
     if let Some(path) = open_target {
         open_recent(app, ctx, &path);
     } else if let Some(path) = proxy_target {
-        if crate::panels::clip_dialogs::ask_before_open(app, &path).is_some() {
-            if let Some(info) = app.ui.clip_dialog.as_mut().and_then(|d| d.info.as_object_mut()) {
-                info.insert("editAfterOpen".into(), json!(true));
-                info.insert("proxyAfterOpen".into(), json!(true));
-            }
-        } else {
+        // With unsaved changes the save question comes first; the project then opens as Open Recent does, and its
+        // proxies can be made from the Project panel.
+        if crate::panels::save_prompts::ask_before_open(app, ctx, &path, true).is_none() {
             app.open_project_in_background_and_proxy(&path);
         }
     }

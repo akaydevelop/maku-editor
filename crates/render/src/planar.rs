@@ -160,12 +160,9 @@ pub fn fit_homography_robust(method: TrackMethod, src: &[Vec2], dst: &[Vec2]) ->
     if n < k {
         return None;
     }
-    let fit_fn = |s: &[Vec2], d: &[Vec2]| -> Option<Homography> {
-        if method == TrackMethod::Perspective { fit_homography_dlt(s, d) } else { fit_affine_ls(s, d) }
-    };
-    let inliers_of = |h: &Homography| -> Vec<usize> {
-        (0..n).filter(|&i| h.apply(src[i]).is_some_and(|p| (p - dst[i]).length() < RANSAC_THRESH)).collect()
-    };
+    let fit_fn =
+        |s: &[Vec2], d: &[Vec2]| -> Option<Homography> { if method == TrackMethod::Perspective { fit_homography_dlt(s, d) } else { fit_affine_ls(s, d) } };
+    let inliers_of = |h: &Homography| -> Vec<usize> { (0..n).filter(|&i| h.apply(src[i]).is_some_and(|p| (p - dst[i]).length() < RANSAC_THRESH)).collect() };
 
     let mut rng = Rng(0xA076_1D64_78BD_642F ^ (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
     let mut best: Vec<usize> = Vec::new();
@@ -399,16 +396,7 @@ fn refine_ic_lk(a: &Prepared, b: &Prepared, cov_base: &[f32], init: Homography, 
                 // dp = [p0, p1, p2, p3, p4, p5, p6, p7]:
                 // dx = p0*nx + p1*ny + p2 - p6*nx^2 - p7*nx*ny
                 // dy = p3*nx + p4*ny + p5 - p6*nx*ny - p7*ny^2
-                let sd = [
-                    jx * nx,
-                    jx * ny,
-                    jx,
-                    jy * nx,
-                    jy * ny,
-                    jy,
-                    -(jx * nx * nx + jy * nx * ny),
-                    -(jx * nx * ny + jy * ny * ny),
-                ];
+                let sd = [jx * nx, jx * ny, jx, jy * nx, jy * ny, jy, -(jx * nx * nx + jy * nx * ny), -(jx * nx * ny + jy * ny * ny)];
                 for i in 0..dof {
                     rhs[i] += w * sd[i] * err;
                     for j in 0..dof {
@@ -433,17 +421,8 @@ fn refine_ic_lk(a: &Prepared, b: &Prepared, cov_base: &[f32], init: Homography, 
                 continue;
             };
             // Inverse compositional update: H_norm <- H_norm * (I + dW)^-1
-            let dw = Homography([
-                1.0 + dp[0],
-                dp[1],
-                dp[2],
-                dp[3],
-                1.0 + dp[4],
-                dp[5],
-                if dof == 8 { dp[6] } else { 0.0 },
-                if dof == 8 { dp[7] } else { 0.0 },
-                1.0,
-            ]);
+            let dw =
+                Homography([1.0 + dp[0], dp[1], dp[2], dp[3], 1.0 + dp[4], dp[5], if dof == 8 { dp[6] } else { 0.0 }, if dof == 8 { dp[7] } else { 0.0 }, 1.0]);
             let Some(dw_inv) = dw.inverse() else { break };
             h_norm = h_norm.then_apply(&dw_inv);
             let step_norm: f64 = dp[..dof].iter().map(|v| v * v).sum::<f64>().sqrt();
@@ -509,13 +488,7 @@ fn homography_is_sane(h: &Homography, w: f64, h_px: f64) -> bool {
 
 /// Track a plane from frame `a` to frame `b` using either flattened `masks` (supporting `Add`
 /// search splines and `Subtract` occluder splines) or a fallback polygon `fallback_region`.
-pub fn track_planar_step(
-    a: &Prepared,
-    b: &Prepared,
-    masks: &[FlatMask],
-    fallback_region: Option<&[Vec2]>,
-    method: TrackMethod,
-) -> Option<PlanarStep> {
+pub fn track_planar_step(a: &Prepared, b: &Prepared, masks: &[FlatMask], fallback_region: Option<&[Vec2]>, method: TrackMethod) -> Option<PlanarStep> {
     let base = a.base();
     let (w, h) = (base.w, base.h);
     let cov = if !masks.is_empty() {
@@ -607,12 +580,7 @@ pub fn eval_planar_gpu(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Op
     let mode = crate::vfx::chv(e, "output_mode");
     match mode {
         // Track Only: identity pass-through (no-op homography).
-        0 => Some(crate::gpufx::FxOp::HomographyWarp {
-            inv_h: Homography::IDENTITY.to_f32(),
-            src_size: [w as f32, h as f32],
-            clip_unit: false,
-            edges: 0,
-        }),
+        0 => Some(crate::gpufx::FxOp::HomographyWarp { inv_h: Homography::IDENTITY.to_f32(), src_size: [w as f32, h as f32], clip_unit: false, edges: 0 }),
         // Stabilize: warp current surface quad back to its reference (first keyframe or default).
         2 => {
             let cur_q = surface_quad(e, cx, w, h);
@@ -642,11 +610,8 @@ pub fn surface_quad(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> [Vec2
 }
 
 fn reference_quad(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> [Vec2; 4] {
-    let ref_t = ["surface_tl", "surface_tr", "surface_br", "surface_bl"]
-        .iter()
-        .filter_map(|id| e.param(id)?.keyframes.first().map(|k| k.time))
-        .min()
-        .unwrap_or(cx.t);
+    let ref_t =
+        ["surface_tl", "surface_tr", "surface_br", "surface_bl"].iter().filter_map(|id| e.param(id)?.keyframes.first().map(|k| k.time)).min().unwrap_or(cx.t);
     let mut ref_cx = FxCtx { ..*cx };
     ref_cx.t = ref_t;
     surface_quad(e, &ref_cx, w, h)
@@ -717,10 +682,8 @@ mod tests {
             for x in 0..w {
                 let xf = x as f32;
                 let yf = y as f32;
-                let v = 0.5
-                    + 0.25 * (xf * 0.17).sin() * (yf * 0.19).cos()
-                    + 0.15 * ((xf * 0.31 + yf * 0.23).sin())
-                    + 0.10 * (((x / 9) ^ (y / 9)) % 3) as f32 * 0.3;
+                let v =
+                    0.5 + 0.25 * (xf * 0.17).sin() * (yf * 0.19).cos() + 0.15 * ((xf * 0.31 + yf * 0.23).sin()) + 0.10 * (((x / 9) ^ (y / 9)) % 3) as f32 * 0.3;
                 px[y * w + x] = v.clamp(0.0, 1.0);
             }
         }

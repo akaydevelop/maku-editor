@@ -109,12 +109,7 @@ impl Sam2 {
                 return Ok(gpu);
             }
         }
-        Ok(Self {
-            encoder: session(&enc, Backend::Cpu)?,
-            decoder: session(&dec, Backend::Cpu)?,
-            device: Device::Cpu,
-            backend: Backend::Cpu.label(),
-        })
+        Ok(Self { encoder: session(&enc, Backend::Cpu)?, decoder: session(&dec, Backend::Cpu)?, device: Device::Cpu, backend: Backend::Cpu.label() })
     }
 
     /// Segment a drawn disc from one click; true when the mask matches it and warmed-up GPU

@@ -63,11 +63,7 @@ fn paint_glyph(painter: &egui::Painter, rect: Rect, glyph: PlanarGlyph, color: C
         }
         PlanarGlyph::CornerPin => {
             // Filled tilted perspective quad + 4 bold solid corner pin dots
-            painter.add(egui::Shape::convex_polygon(
-                vec![p(4.8, 4.0), p(10.8, 4.9), p(12.4, 11.2), p(3.6, 12.2)],
-                color.gamma_multiply(0.75),
-                Stroke::NONE,
-            ));
+            painter.add(egui::Shape::convex_polygon(vec![p(4.8, 4.0), p(10.8, 4.9), p(12.4, 11.2), p(3.6, 12.2)], color.gamma_multiply(0.75), Stroke::NONE));
             painter.rect_filled(r(2.8, 1.8, 5.8, 4.8), 0.8, color);
             painter.rect_filled(r(9.6, 2.8, 12.6, 5.8), 0.8, color);
             painter.rect_filled(r(1.6, 10.6, 4.6, 13.6), 0.8, color);
@@ -113,6 +109,15 @@ fn draw_icon_button(ui: &mut egui::Ui, id: egui::Id, rect: Rect, glyph: PlanarGl
     resp
 }
 
+/// The Planar Tracker's transport button, shared with Roto Matte so both trackers look and act alike.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn transport_button(ui: &mut egui::Ui, id: egui::Id, rect: Rect, icon: Icon, tip: &str, primary: bool, anim_on: bool, t: &Tokens) -> egui::Response {
+    draw_icon_button(ui, id, rect, PlanarGlyph::Std(icon), tip, primary, anim_on, t)
+}
+
+/// The transport's button size and gap.
+pub(crate) const TRANSPORT_BTN: (f32, f32, f32) = (BTN_W, BTN_H, BTN_GAP);
+
 fn bake_target_popup(
     app: &FilmcraftApp,
     resp: &egui::Response,
@@ -145,20 +150,14 @@ fn bake_target_popup(
         } else {
             for (dest_id, label) in &others {
                 if ui.button(label).clicked() {
-                    actions.push((
-                        "planar.bake".into(),
-                        json!({"clip": clip.0, "effect": idx, "target": target_kind, "destClip": dest_id.0}),
-                    ));
+                    actions.push(("planar.bake".into(), json!({"clip": clip.0, "effect": idx, "target": target_kind, "destClip": dest_id.0})));
                     ui.close();
                 }
             }
         }
         ui.separator();
         if ui.button(&self_label).clicked() {
-            actions.push((
-                "planar.bake".into(),
-                json!({"clip": clip.0, "effect": idx, "target": target_kind, "destClip": clip.0}),
-            ));
+            actions.push(("planar.bake".into(), json!({"clip": clip.0, "effect": idx, "target": target_kind, "destClip": clip.0})));
             ui.close();
         }
     });

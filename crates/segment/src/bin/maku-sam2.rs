@@ -70,9 +70,7 @@ fn main() {
                 return;
             }
         };
-        let same_frame = cached
-            .as_ref()
-            .is_some_and(|c| c.w == req.w && c.h == req.h && c.rgba8 == req.rgba8);
+        let same_frame = cached.as_ref().is_some_and(|c| c.w == req.w && c.h == req.h && c.rgba8 == req.rgba8);
         if !same_frame {
             match sam.encode(req.w as usize, req.h as usize, &req.rgba8) {
                 Ok(emb) => {

@@ -14,25 +14,29 @@ use serde_json::json;
 use crate::FilmcraftApp;
 use crate::icons::Icon;
 
-/// Copy Frame: render, then hand the pixels to the host's clipboard.
-pub fn copy(app: &mut FilmcraftApp) -> Result<String, String> {
+/// Copy Frame: render, then put the pixels on the system clipboard.
+pub fn copy(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<String, String> {
     let r = app.session.execute("frames.copyFrame", json!({})).map_err(|e| e.to_string())?;
     let path = r["path"].as_str().unwrap_or_default().to_string();
     let img = image::open(&path).map_err(|e| format!("{path}: {e}"))?.to_rgba8();
-    let (w, h) = (img.width() as usize, img.height() as usize);
-    let set = app.hooks.clipboard_set_image.as_mut().ok_or_else(|| tl!("This build can't put images on the clipboard.").to_string())?;
-    set(w, h, img.into_raw())?;
+    let size = [img.width() as usize, img.height() as usize];
+    let image = std::sync::Arc::new(egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()));
+    let _written = craft::ui::runtime::commands::ClipboardHandle::of(ctx)
+        .offer(&[craft::ui::runtime::commands::ClipItem::Image(image)])
+        .map_err(|e| tlf!("Could not copy the frame: {e}", e = e.to_string()).to_string())?;
     let tc = r["timecode"].as_str().unwrap_or_default();
     Ok(if r["kept"].as_bool() == Some(true) { tlf!("Frame {tc} copied and saved to {path}", tc, path) } else { tlf!("Frame {tc} copied", tc) })
 }
 
-/// Paste Frame: the clipboard's image (saved as a PNG first) or image files, placed at the playhead.
-pub fn paste(app: &mut FilmcraftApp, mode: &str) -> Result<String, String> {
-    let media = app.hooks.clipboard_media.as_mut().and_then(|f| f()).ok_or_else(|| tl!("The clipboard has no image.").to_string())?;
-    let paths = match media {
-        crate::ClipboardMedia::Files(p) => p,
-        crate::ClipboardMedia::Image { width, height, rgba } => {
-            let img = image::RgbaImage::from_raw(width as u32, height as u32, rgba).ok_or("the image on the clipboard is malformed")?;
+/// Paste Frame: image files copied in the file manager, or the clipboard's image (saved as a PNG
+/// first), placed at the playhead.
+pub fn paste(app: &mut FilmcraftApp, ctx: &egui::Context, mode: &str) -> Result<String, String> {
+    let clipboard = craft::ui::runtime::commands::ClipboardHandle::of(ctx);
+    let paths = match clipboard.read_files() {
+        Ok(Some(files)) if !files.is_empty() => files.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
+        _ => {
+            let image = clipboard.read_image().ok().flatten().ok_or_else(|| tl!("The clipboard has no image.").to_string())?;
+            let img = image::RgbaImage::from_raw(image.width, image.height, image.rgba).ok_or("the image on the clipboard is malformed")?;
             let mut png = Vec::new();
             img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
             vec![filmcraft_engine::paste_media::save_pasted_image(&mut app.session, &png).map_err(|e| e.to_string())?]
@@ -94,7 +98,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         ui.label(egui::RichText::new(tl!("Open a sequence first.")).color(t.text_dim).size(11.0));
     }
     let Some(copying) = act else { return };
-    let r = if copying { copy(app) } else { paste(app, &mode) };
+    let r = if copying { copy(app, ui.ctx()) } else { paste(app, ui.ctx(), &mode) };
     app.ui.status = match r {
         Ok(s) | Err(s) => s,
     };

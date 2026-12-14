@@ -19,9 +19,50 @@ impl FilmcraftApp {
             log::error!("GPU error, switching to the CPU compositor: {e}");
             flag.store(true, std::sync::atomic::Ordering::Relaxed);
         }));
-        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| filmcraft_gpu::GpuCompositor::new(&rs.device, &rs.queue)));
+        // Mod: building the compositor compiles its shaders, about four seconds at every start on Windows: on the desktop a thread
+        // of its own builds it while the window opens, and `install_ready_gpu` takes it over once it is done.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (device, queue) = (rs.device.clone(), rs.queue.clone());
+            let (tx, rx) = std::sync::mpsc::channel();
+            let spawned = std::thread::Builder::new().name("gpu-compositor-init".into()).spawn(move || {
+                let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| filmcraft_gpu::GpuCompositor::new(&device, &queue)));
+                // The app may have closed meanwhile: nobody is left to take it.
+                let _ = tx.send(made.ok());
+            });
+            match spawned {
+                Ok(_) => self.gpu_pending = Some(PendingGpu { render_state: rs, broken, made: rx }),
+                Err(error) => log::error!("GPU compositor could not start ({error}); compositing on the CPU"),
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| filmcraft_gpu::GpuCompositor::new(&rs.device, &rs.queue)));
+            self.install_gpu(rs, broken, made.ok());
+        }
+    }
+
+    /// Mod: take over the GPU compositor once its thread has built it; until then the monitors composite on the CPU.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn install_ready_gpu(&mut self) {
+        let Some(pending) = &self.gpu_pending else { return };
+        let made = match pending.made.try_recv() {
+            Ok(made) => made,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+        };
+        let Some(PendingGpu { render_state, broken, .. }) = self.gpu_pending.take() else { return };
+        self.install_gpu(render_state, broken, made);
+    }
+
+    fn install_gpu(
+        &mut self,
+        rs: eframe::egui_wgpu::RenderState,
+        broken: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        made: Option<filmcraft_gpu::GpuCompositor>,
+    ) {
         match made {
-            Ok(compositor) if !broken.load(std::sync::atomic::Ordering::Relaxed) => {
+            Some(compositor) if !broken.load(std::sync::atomic::Ordering::Relaxed) => {
                 let max_texture = rs.device.limits().max_texture_dimension_2d;
                 self.frames.set_raw_16bit(compositor.uploads_raw_16bit());
                 self.gpu = Some(GpuState { render_state: rs, compositor, texture: None, last_key: None, size: (0, 0), last_ms: 0.0, broken, max_texture });
@@ -82,4 +123,13 @@ impl FilmcraftApp {
         g.size = size;
         Some((id, size))
     }
+}
+
+/// Mod: a GPU compositor whose shaders are still compiling on their own thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct PendingGpu {
+    render_state: eframe::egui_wgpu::RenderState,
+    broken: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The built compositor, or `None` when building it panicked.
+    made: std::sync::mpsc::Receiver<Option<filmcraft_gpu::GpuCompositor>>,
 }

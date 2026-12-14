@@ -230,6 +230,25 @@ pub(crate) fn report(app: &mut FilmcraftApp, id: &str, r: &Result<Value, String>
 }
 
 impl FilmcraftApp {
+    /// Mod: opens the files another start handed over ([`HostHooks::open_requests`]): the first
+    /// project in the background, then the rest imported into it, and brings the window forward.
+    pub(crate) fn take_open_requests(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.hooks.open_requests.as_ref() else { return };
+        let lists: Vec<Vec<String>> = rx.try_iter().collect();
+        for files in lists {
+            let is_project = |f: &str| std::path::Path::new(f).extension().is_some_and(|e| e.eq_ignore_ascii_case("fcproj"));
+            let project = files.iter().find(|f| is_project(f)).cloned();
+            let media: Vec<String> = files.iter().filter(|f| !is_project(f)).cloned().collect();
+            match project {
+                Some(p) => self.open_project_in_background_then_import(&p, media),
+                None if !media.is_empty() => self.import_in_background(media),
+                None => {}
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+
     /// Runs the command `id` on the worker with the session; `then` runs on the UI thread with its
     /// result once the session is back. Refused while another one runs.
     pub(crate) fn run_heavy(
@@ -256,9 +275,9 @@ impl FilmcraftApp {
         let progress = Arc::new(HeavyProgress::new(initial_stage_of(id)));
         let worker_progress = progress.clone();
         let can_skip_media = id == "file.open";
-        let lang = crate::i18n::current();
+        let lang = crate::i18n::lang();
         let spawned = std::thread::Builder::new().name("filmcraft-open".into()).spawn(move || {
-            crate::i18n::set_current(lang);
+            crate::i18n::set_thread_lang(lang);
             let Some(mut session) = worker_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() else {
                 return;
             };
@@ -272,7 +291,7 @@ impl FilmcraftApp {
             }));
             let r = match r {
                 Ok(r) => r.map_err(|e| e.to_string()),
-                Err(_) => Err(crate::crash::take_last().unwrap_or_else(|| "the command stopped with an internal error".into())),
+                Err(_) => Err(craft::platform::logs::crash::take_last().unwrap_or_else(|| "the command stopped with an internal error".into())),
             };
             let _ = tx.send((session, r));
             worker_progress.wake();

@@ -7,54 +7,108 @@ FilmCraft from an agent. Part 2 covers developing FilmCraft as an agent.
 
 ## 1. MCP server
 
-`maku-editor-cli mcp` serves MCP on stdio. It has two modes:
+`filmcraft-cli mcp` serves MCP on stdio. You don't run it yourself: your MCP client starts it as a
+command, so you register the command and its arguments with the client once. It has these modes:
 
 | Mode | Command | What it drives |
 |---|---|---|
-| Headless | `maku-editor-cli mcp --demo` or `--project p.fcproj` (neither = empty project) | an in-process engine session, no window |
-| Bridge (recommended) | `maku-editor-cli mcp --bridge auto` | the desktop app you already have open, once you turn on **Let agents control this window** |
-| Bridge, fixed port | `maku-editor-cli mcp --bridge 127.0.0.1:9886` | an app started with `filmcraft --control 9886` and `FILMCRAFT_CONTROL_TOKEN` |
+| Live | `filmcraft-cli mcp` | the open FilmCraft window while agents are on in FilmCraft; while they are on and FilmCraft is closed, `--when-closed` opens it, works without a window or answers an error; while they are off, a session without a window |
+| Headless | `filmcraft-cli mcp --headless`, `--demo` or `--project p.fcproj` | an in-process engine session, no window |
+| Bridge (deprecated) | `filmcraft-cli mcp --bridge 127.0.0.1:9886` | the running desktop app started with `filmcraft --control 9886`; still works for now, prints a deprecation line |
 
-### The recommended way: the window you have open
+`--data-dir DIR` names the data folder (user presets; in live mode also where the app publishes its
+connection and keeps Settings). Any other option is rejected (exit 2): there are no folder-confinement
+flags such as `--automation-read-root` yet, so the server can read and write wherever the user can.
 
-Agents should edit through the open window, not by saving new copies of the project file: every
-edit then goes through the normal commands, shows up at once, and can be undone with Edit ▸ Undo.
+### Setting up an MCP client
 
-1. Open Maku Editor and your project.
-2. Settings ▸ General ▸ turn on **Let agents control this window** and press OK. The status bar
-   says "Agent control on, port N". The setting is off by default and is remembered; turn it off
-   to close the door again.
-3. Run `maku-editor-cli mcp --bridge auto` (every `maku-editor-cli` command takes `--bridge auto`).
+**Get the CLI.** From the root of a FilmCraft checkout:
 
-While the setting is on, the app listens on a free port on 127.0.0.1 with a fresh random token and
-writes `{port, token, pid}` to `agent-control.json` in its data folder (`--data-dir`, or the
-default one; the folder `maku-editor-cli` also uses unless you pass `--data-dir`). The file is
-readable only by your user (mode 0600 on Linux and macOS; in your private profile folder on
-Windows) and is deleted when the setting is turned off or the app closes. The token is never put
-in a log, a command line or the window. `--bridge auto` reads that file, checks that the port
-answers, and says what to do when it does not ("open the app and turn on ..."). An app started with
-`--control` is already listening, so the setting does nothing there.
+```sh
+cargo install --path apps/filmcraft-cli --locked    # installs filmcraft-cli into ~/.cargo/bin
+```
 
-If a program changes the project file under an open window anyway (for example a headless
-`maku-editor-cli --project` save), the window shows "<name> was changed by another program." with
-**Reload** and **Keep my version** (it says when reloading discards unsaved changes). Agents can run
-`file.reloadFromDisk` for the same thing; it replaces the open project and clears its undo history,
-like Revert.
+or use a release build's `filmcraft-cli` (`cargo build --release -p filmcraft-cli` puts it in
+`target/release/`). Without a checkout, use the CLI an installed release ships: see
+[From an installed release](#from-an-installed-release) for where it is (on macOS it is the separate
+`filmcraft-cli-<version>-macos-<arch>.zip` release asset, not part of the `.app`). Register it by its
+**absolute path**: an MCP client does not always start commands with your shell's `PATH`.
 
-### Letting tools allow the app by name
+**The open window.** The client starts plain `filmcraft-cli mcp`; its configuration holds no port
+and no token.
 
-A portable copy is not an installed app, so remote-access tools that allow programs by name find
-nothing to allow. `app.addToStartMenu` (also Settings ▸ General ▸ Add to Start menu, and a one-time
-offer on first start) creates a shortcut named "Maku Editor" in the Start menu (Windows:
-`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Maku Editor.lnk`; Linux:
-`~/.local/share/applications/maku-editor.desktop`). Run it again after moving the folder to repoint the
-shortcut; `app.removeFromStartMenu` removes it.
+1. Turn on agents in FilmCraft: Settings › AI Integrations › *Let AI agents use this window* (off by
+   default; Allow Agent Control stays on), then select **OK** to save it. The open app then serves
+   its agent link (below) at once, without a restart, and the page says the port agents can connect
+   on. With the suite's `AI-MCP` flag the ArtCraft Launcher's switch lets agents in instead
+   (below). A Nightly FilmCraft can't take agents in its window; use `mcp --headless` with it. A
+   FilmCraft started with `--control` (or with `FILMCRAFT_CONTROL_PORT` set) serves only that channel
+   and publishes no connection file, so plain `mcp` can't find it: start FilmCraft without
+   `--control` and with `FILMCRAFT_CONTROL_PORT` unset, or use the bridge (below). Control Port picks the port;
+   0 is any free one, published for `mcp` to find.
+2. Register the command with your MCP client, for example:
 
-Headless mode also takes `--data-dir DIR` (user presets). Any other option is rejected (exit 2):
-there are no folder-confinement flags such as `--automation-read-root`, so the server can read
-and write wherever the user can.
+   ```json
+   { "mcpServers": { "filmcraft": { "command": "/abs/path/to/filmcraft-cli", "args": ["mcp"] } } }
+   ```
 
-**Claude Code.** The repository's `.mcp.json` registers both servers (`filmcraft` = bridge,
+3. Use FilmCraft as usual. Each tool call finds the window by itself through
+   `agent-connection.json`, so FilmCraft may start, quit or move to another port while the client
+   stays connected. What happens while FilmCraft is closed: `--when-closed` (below). A session that
+   went headless (FilmCraft closed and the closed-app choice set to work without a window, or agents
+   off) stays headless after the window opens: restart the MCP server in your client to reach the
+   window.
+
+`filmcraft --control 9886` with `mcp --bridge 127.0.0.1:9886` and the same `FILMCRAFT_CONTROL_TOKEN`
+on both sides ([control-protocol.md](control-protocol.md#desktop-control-channel)) still works for
+now; it is deprecated.
+
+**Without a window.** The client starts `filmcraft-cli mcp --headless` (or `--demo`, or
+`--project /abs/path/p.fcproj`): an engine session of its own, no FilmCraft window needed.
+
+```json
+{ "mcpServers": { "filmcraft-headless": { "command": "/abs/path/to/filmcraft-cli", "args": ["mcp", "--headless"] } } }
+```
+
+Headless `mcp` is **not confined to folders yet**: it reads and writes wherever your user account
+can, and `--automation-read-root` / `--automation-write-root` don't exist yet
+([#4289](https://github.com/storytold/filmcraft/pull/4289)). Run it only for agents you trust with
+those files.
+
+### Agents in the open window
+
+- Who lets agents in: FilmCraft's own Settings › AI Integrations › *Let AI agents use this window*
+  (`integrations.connectAgents`, off by default, also in a preferences file saved before it existed;
+  a saved Control Port alone doesn't turn it on). Allow Agent Control off keeps agents out either way. With the
+  suite's `AI-MCP` flag, the ArtCraft Launcher's switch decides instead (its Settings › AI agents ›
+  *Let AI agents use Craft apps*, which also writes the MCP client entries); the page then also
+  shows the agent folders and the closed-app choice.
+  On macOS, leave the `AI-MCP` flag off and use FilmCraft's own setting for now: the launcher lists
+  no apps there today ([craft-launcher#1653](https://github.com/storytold/craft-launcher/issues/1653)),
+  so with the flag on the open window never takes agents. Turn the flag on once a launcher with the
+  fix ([craft-launcher#1697](https://github.com/storytold/craft-launcher/pull/1697)) is released.
+- While agents may use FilmCraft, the open app serves its control channel on `127.0.0.1` for agents
+  (Settings › AI Integrations › Control Port; 0 picks a free port) with a token kept in its data folder (`agent-token`,
+  owner-only), and publishes the port, its process id and the token file in `agent-connection.json`
+  beside it. When agents are turned off, the server stops and the file goes, without a restart.
+  `filmcraft --control` manages its own server for the whole run instead.
+- `filmcraft-cli mcp` reads that file on every tool call, so the app may start, quit or change port
+  while the MCP client stays connected. It signs in with the challenge handshake: the app first
+  proves it holds the token, and the token never crosses the wire.
+- While agents may use FilmCraft but it is closed, Settings › AI Integrations › When FilmCraft Is
+  Closed decides (`--when-closed launch|headless|error` overrides it): open FilmCraft and wait for it,
+  work without a window, or answer with an error that says to open it. A session that went headless
+  stays headless, so the project doesn't move under the agent.
+- `agent_folders` tells the agent where to put files for FilmCraft and where it saves:
+  Settings › AI Integrations' folders, else `Documents/ArtCraft/Agents/FilmCraft`. FilmCraft does not
+  hold agents to them yet (`"confined": false`); the folder lock is
+  [#4289](https://github.com/storytold/filmcraft/pull/4289).
+- Only the person changes Settings › AI Integrations: `prefs.set` and `prefs.reset` refuse the
+  `integrations` keys, `ui.set` refuses them in the Settings dialog's draft, and the dialog's OK
+  puts back values that control input (`ui.click`, `ui.type`, `ui.key`) changed, so an agent can't
+  turn itself on or widen its own folders.
+
+**Developing FilmCraft.** The repository's `.mcp.json` registers both servers (`filmcraft` = bridge,
 `filmcraft-headless` = demo). Both point at `target/release/filmcraft-cli`, so build it first:
 
 ```sh
@@ -68,10 +122,6 @@ To register the server by hand, or for another MCP client, use the absolute bina
 
 ```sh
 claude mcp add filmcraft-headless -- /abs/path/filmcraft/target/release/filmcraft-cli mcp --demo
-```
-
-```json
-{ "mcpServers": { "filmcraft": { "command": "/abs/path/filmcraft-cli", "args": ["mcp", "--bridge", "127.0.0.1:9886"] } } }
 ```
 
 ### Effect parameter replies
@@ -90,36 +140,45 @@ is, to find it again. An explicit `time` keeps its place, outside the clip too, 
 only the playhead (when no `time` is given) is held to the clip's last tick. `effects.deleteKeyframe`
 returns `{"removed": true}` or `{"removed": false}` (no keyframe sat exactly at `mediaTime`).
 
+Use the optional `interp` argument to set interpolation when `effects.addKeyframe` adds a key,
+`effects.setParam` writes a new key, or `effects.toggleAnimation` seeds the first key. It accepts
+`linear`, `bezier`, `autoBezier`, `continuousBezier`, `hold`, `easeIn`, and `easeOut`, ignoring case.
+An unrecognized name uses linear. When `interp` is omitted, `effects.setParam` inherits the preceding
+key's interpolation if there is one, provided the new key was inserted without `keyframe: true`. Other
+new keys start as linear. Use `effects.setInterpolation` with `interpolation` to change an existing key.
+
 ### From an installed release
 
-The release packages ship `maku-editor-cli` alongside the desktop app, so no build is needed:
+The release packages ship `filmcraft-cli` alongside the desktop app, so no build is needed:
 
 | Install | CLI |
 |---|---|
-| Windows (MSI) | `%LOCALAPPDATA%\Programs\ArtCraft\FilmCraft\maku-editor-cli.exe` by default (`C:\Program Files\ArtCraft\FilmCraft\maku-editor-cli.exe` for an all-users install, under `Program Files (x86)` instead for the 32-bit build, or wherever you installed it otherwise), not on `PATH` |
+| Windows (MSI) | `%LOCALAPPDATA%\Programs\ArtCraft\FilmCraft\filmcraft-cli.exe` by default (`C:\Program Files\ArtCraft\FilmCraft\filmcraft-cli.exe` for an all-users install, under `Program Files (x86)` instead for the 32-bit build, or wherever you installed it otherwise), not on `PATH` |
 | Linux (deb, rpm) | `/usr/bin/filmcraft-cli` |
-| macOS | the separate `filmcraft-cli-<version>-macos-<arch>.zip` release asset (the `.app` holds only the desktop app) |
+| macOS | `/Applications/FilmCraft.app/Contents/MacOS/filmcraft-cli` (inside the app, wherever you put it), or the separate `filmcraft-cli-<version>-macos-<arch>.zip` release asset for use without the app |
 
 ```sh
 # Windows (PowerShell), default install folder
-claude mcp add filmcraft -- "$env:LOCALAPPDATA\Programs\ArtCraft\FilmCraft\maku-editor-cli.exe" mcp
+claude mcp add filmcraft -- "$env:LOCALAPPDATA\Programs\ArtCraft\FilmCraft\filmcraft-cli.exe" mcp
 # Linux, or macOS with the CLI unzipped onto PATH
-claude mcp add filmcraft -- maku-editor-cli mcp
+claude mcp add filmcraft -- filmcraft-cli mcp
+# macOS, the CLI inside the app
+claude mcp add filmcraft -- /Applications/FilmCraft.app/Contents/MacOS/filmcraft-cli mcp
 ```
 
 ### Tools
 
 | Tool | Modes | Purpose |
 |---|---|---|
-| `command_list` | both | every command: id, label, menu, shortcut, params, `enabled`, `whyDisabled`, `example` (`filter`, `enabled_only`). `enabled` means "can run right now in this state" (a sequence open, a selection ...), not "exists" or "works headless"; when it is false `whyDisabled` says what is missing. `example` is a ready `{id, params, note?}` for the commands agents use most (it names real ids of the open project) |
+| `command_list` | both | every command: id, label, menu, shortcut, params, enabled now (`filter`, `enabled_only`) |
 | `command_run` | both | run a command `{id, params}`; edits are undoable |
-| `command_batch` | both | run several commands in order `{steps: [{id, params}], stop_on_error, atomic, undoLabel}` → `{completed, failed, results, failedStep?, rolledBack?, undoSteps?}`. No step-count limit (see below) |
+| `command_batch` | both | run several commands in order `{steps: [{id, params}], stop_on_error}` → `{completed, failed, results}` |
 | `doc_inspect` | both | the project tree and the active sequence in one call (`project_inspect` + `sequence_inspect`) |
 | `render_preview` | both | same as `render_frame` |
 | `project_inspect` | both | bins and items with ids, types, durations; active sequence |
-| `sequence_inspect` | both | the active sequence: tracks, clips (`start` / `end` and `sourceIn` / `sourceOut` in ticks, frames, `speed`, `reverse`: the clip plays its `sourceIn` to `sourceOut` stretch backward, `gainDb`), effects, transitions, markers (name and `comment`), playhead, selection. Optional `tracks`, `range`, `effects: false` filters (see below) |
+| `sequence_inspect` | both | the active sequence: tracks, clips (`start` / `end` and `sourceIn` / `sourceOut` in ticks, frames, `speed`, `reverse`: the clip plays its `sourceIn` to `sourceOut` stretch backward, `gainDb`), effects, transitions, markers (name and `comment`), playhead, selection |
 | `media_import` | both | import files by absolute path (`paths`, an array; optional `bin`, `image_sequence`) |
-| `render_frame` | both | PNG of the program frame at `seconds` (headless renders; bridge screenshots the Program monitor). Read-only: the playhead and selection are left as they were. Parallel bridge calls take turns, so each returns its own frame. `sequence` (an id or a name) renders that sequence instead of the active one without opening it; a name that several sequences carry, or none, is an error that lists them (in bridge mode the app exports the one frame as a still) |
+| `render_frame` | both | PNG of the program frame at `seconds` (headless renders; bridge screenshots the Program monitor). Read-only: the playhead and selection are left as they were. Parallel bridge calls take turns, so each returns its own frame |
 | `ui_inspect` | bridge | UI state: tool, workspace, panels, zoom, playback, fps |
 | `ui_elements` | bridge | on-screen interactive elements with id, label and rect (`prefix` filter) |
 | `ui_click` | bridge | click by `id` or `x`,`y`; `button`, `count`, `modifiers` |
@@ -155,134 +214,6 @@ driven one app can drive the others.
   2026-07-28 clients such as current Claude Code, list and read results carry the `ttlMs` and
   `cacheScope` hints that revision requires.
 
-### Big sequences: inspect filters
-
-`sequence_inspect` (also `sequence.inspect`, and `maku-editor-cli inspect sequence`) takes optional filters; with none, the
-reply is exactly the full inspection.
-
-| Param | Meaning | CLI |
-|---|---|---|
-| `tracks` | only these tracks: ids or names `"V1"`, `"A2"` (the 1-based position in `video` / `audio`) or a track's own name; an array or a single one | `--tracks V1,A2` |
-| `range` | `{start, end}`: only clips, transitions and markers overlapping it (`start` inclusive, `end` exclusive). Each bound is ticks, a timecode string, `{"seconds": s}`, `{"frame": n}`, `{"timecode": t}`, or flat `startSeconds`, `endFrame` ...; either may be left out | `--range 10..20` (seconds; `12f` frames; `00:00:10:00` timecode) |
-| `effects` | `false` drops each clip's effect stacks and gives `effectCount` instead | `--no-effects` |
-
-A filtered reply adds `clipCount` (all clips of the sequence), `returned` (clips in this reply),
-`markerCount`, `filter` (what was applied) and, on each returned track, `clipCount`. Example:
-`{"tracks": ["V1"], "range": {"start": {"seconds": 60}, "end": {"seconds": 90}}, "effects": false}`.
-
-### Undo groups and batches
-
-Each edit is its own undo step. To make an agent pass one step, give the batch an `undoLabel`:
-`command_batch {steps, undoLabel: "Claude zoom pass"}`: every edit of the batch collapses into ONE undo
-step with that name (the History panel and `history.list` show it); one Undo takes the whole pass back and
-one Redo brings it back. `atomic: true` makes the batch all or nothing: at the first failing step
-everything the batch did is taken back (project, selection, playhead; the redo steps from before return)
-and the reply has `rolledBack: true` and `failedStep: {index, id, error}`. `atomic` implies stopping at the
-failure. Files already written (`file.save`, exports, imports into the disk) are not taken back.
-
-The same works across calls, and in `maku-editor-cli run` scripts: `history.beginGroup {label?}` starts a
-group, `history.endGroup {revert?}` ends it: the edits since become one undo step called `label` (without a
-label they stay separate steps, which is how `atomic` alone works), or with `revert: true` are all taken
-back. Groups nest: an inner group with a label is one step, and the outer label wins for the whole; an
-`endGroup` with no open group is an error. While a group is open the undo history keeps every step, so a
-group should be closed; a group whose start has left the history (an Undo past it, `history.clear`, another
-project opened) cannot be reverted and collapses nothing.
-
-There is no limit on the number of steps in a `command_batch` call: this server does not cut
-batches at 100 (a limit of that size comes from the client or its tool-call size, not from Maku). A
-batch of thousands of steps works, one engine call per step; use `undoLabel` so it stays one undo step.
-
-### Time bases of keyframes
-
-`effects.setKeys` (and `effects.setKeyframe` / `effects.setInterpolation`, which name a key by `mediaTime`) read the
-keyframe time as **source-media time** in `mediaTime` (the same time `sequence_inspect` shows as
-`keys[].time`), not as a time from the start of the clip: for a clip whose `sourceIn` is not 0, a key at
-the clip's first frame has `mediaTime == sourceIn`. In `effects.setKeys` every key may use `clipTime`
-instead (also `clipSeconds`, `clipFrame`): ticks from the clip's start on the timeline, converted to
-media time by the command (speed, reverse and frame holds included). A key takes one of the two. The
-two give the same key:
-`{"clip": 7, "param": "scale", "keys": [{"clipTime": 254016000000, "value": 120}]}` and
-`{"clip": 7, "param": "scale", "keys": [{"mediaTime": <sourceIn + 254016000000>, "value": 120}]}` (speed 1).
-
-### Names
-
-Agent JSON uses camelCase (`sourceIn`, `clip`, `keys`, `interpolation`); the `.fcproj` file uses snake_case
-(`source_in`, `id`, `keyframes`, `interp`) and does not change. [agent-schema.md](agent-schema.md) maps
-each name between the two, with units. `effects.setKeys` accepts `keyframes`, `interp`, `id` and a key's
-`time` as aliases, `timeline.place` accepts `source_in`.
-
-### Editing primitives: punch-in, fonts, chapter list
-
-Three commands replace long hand-written sequences. Run them with `command_run`.
-
-**`motion.punchIn`** pushes in on clips with a handful of eased keys instead of a key every few
-frames. It writes Motion Scale keys at the start and end of the move (and of the move back out),
-plus Position keys that make `point` stay at the same place in the frame while the picture grows;
-a centred point needs no Position keys. At most 4 keys per property per clip, one undo step for all
-clips. Times are seconds from each clip's start; `scale` is a factor on the clip's current Scale.
-`easeIn` is the curve of the zoom in, `easeOut` of the zoom back out; each is `"linear"`,
-`"easeIn"`, `"easeOut"`, `"easeInOut"` (default) or a cubic-bezier `[x1, y1, x2, y2]` (CSS order).
-Keys already inside the move are replaced. Reversed clips and audio clips are skipped and listed
-under `skipped`.
-
-```json
-{"command":"motion.punchIn","params":{"clips":[41,42,43],"point":{"x":0.62,"y":0.4},"scale":1.3,
- "at":0,"duration":0.4,"out":true,"hold":1.5,"easeIn":"easeOut","easeOut":[0.4,0,0.2,1]}}
-```
-
-A single segment between existing keys can also be reshaped with `keyframes.setEasing`.
-
-**`fonts.list`** lists the font families the text and caption renderers can use. Each entry has
-`family`, `styles`, `weights`, `source` (`bundled`, `craftFonts` from `CRAFT_FONTS_DIR`, `system` or
-`user`), `path` for font files on disk, and per-style `faces`. `query` filters by part of the name;
-`system:false` skips scanning the system folders.
-
-```json
-{"command":"fonts.list","params":{"query":"dm sans","system":false}}
-```
-
-**`markers.exportChapters`** returns (and with `path`, writes) the chapter list as `0:00 Title` lines
-(`M:SS`, and `H:MM:SS` from one hour on). It uses the markers of kind Chapter; with none, every
-marker that has a name (`markerKind` picks another kind, or `any`). Lines are sorted by time. If the
-first chapter is not at 0:00 the result carries a warning rather than inventing one; `startTitle`
-adds a 0:00 line. The Markers menu has Export Chapter List….
-
-```json
-{"command":"markers.exportChapters","params":{"path":"C:/out/chapters.txt","startTitle":"Intro"}}
-```
-
-### Render and export for review copies
-
-- **Which sequence.** `file.exportMedia`, `export.queue.add` (`sequence`, and `sequences` for several),
-  `export.resolve`, `export.quick`, the MCP `render_frame` / `render_preview` and `maku-editor-cli export` /
-  `render` (`--sequence`) take an id or a name. The sequence is rendered where it is: the project, its
-  dirty flag and the active sequence stay as they were. A name matches exactly, else ignoring case; a
-  name several sequences carry, or none, is an error that lists the candidates.
-- **Encoder options** (JSON params and CLI): `height` / `--height n` (picture height; the width follows
-  the sequence's aspect, both even; not with `scale`), `fps` / `--fps n` (frame-rate conversion),
-  `bitrate` / `--bitrate 2M|2500k|bits per second`, `crf` / `--crf 0-51`, and `quality` /
-  `--quality 0-100`: give one of those three. For H.264 `quality` selects constant quality
-  (CRF = 51 - 0.36 x quality, so 90 is CRF 18.6, 100 is CRF 15). Before this, `quality` only reached
-  JPEG and Motion-JPEG: an H.264 export always used the 20 Mbps default (59 minutes at 540p: 8.9 GB).
-  H.265 and AV1 have no constant-quality mode: `quality` / `crf` are an error there, use `bitrate`.
-  `faststart` / `--faststart` / `--no-faststart` puts the index (`moov`) before the media; MP4 does by
-  default, QuickTime does only when asked.
-- **Settings the export cannot use** (`bitrate` on ProRes, `quality` on a format without one, `height`
-  on an audio export, `faststart` outside MP4/QuickTime, ...) come back in `warnings`, and the CLI
-  prints them on stderr. Which encoder ran, and why a hardware encoder declined, is in the result's
-  `encoder` and `warnings`. Software H.264 and NVENC honour bitrate and constant quality; AMD AMF and
-  VideoToolbox honour bitrate and decline constant quality, so the software encoder runs and says so.
-- **Review proxy.** The built-in preset `Review proxy (540p)` (short name `review`): H.264, 540 lines,
-  30 fps, VBR about 2 Mbps (max 2.5), AAC 128 kbps stereo, faststart. It is in `export --list-presets`
-  and the Export screen.
-- **CLI progress.** `maku-editor-cli export` follows the export job and prints, to stderr and at most once
-  a second, `export 42%  frame 1234/2950  0:12 elapsed  ~0:17 left` (from the job's own counters).
-  `--progress json` prints JSON lines on stdout instead: `{"event":"progress","percent":42.0,"done":1234,
-  "total":2950,"unit":"frames","elapsedSeconds":12.3,"etaSeconds":17.0,"status":"..."}` (and `item` /
-  `items` for `--queue`), a last one at 100 %, then the export's result object as the **last line**, with
-  `"event":"result"` added (or `{"event":"error","message":...}` and exit status 1). `--quiet` (or
-  `--progress off`) prints no progress; the result is then the usual pretty JSON.
-
 ### Long exports: progress and cancellation
 
 `command_run {"id": "file.exportMedia", "params": {…, "wait": true}}` in headless mode blocks until
@@ -294,7 +225,7 @@ progress and stop it:
 - `file.exportMedia` with `wait: true`, an export job in `jobs.list` and each `export.queue.list`
   item carry `offlineMedia`: the offline items the export drew the placeholder for (see §2b), `[]`
   when none. The export itself still succeeds; deciding what to do about it is up to the caller.
-- Every job in `jobs.list`, and every encoding item of `export.queue.list`, carries `etaSeconds`: the
+- Every job in `jobs.list` carries `kind` (`export`, `quickExport`, `queue`, `preview`, `audioPreview`, or `other`). Every job and every encoding item of `export.queue.list` carries `etaSeconds`: the
   time left at the job's speed over the last 15 seconds, measured between the batches of frames it
   finishes and counting down in between, `null` until a second of progress has been measured (a
   loudness pass, a seek) and once it is done. The app shows it as `37% · 2:05 left` in the status
@@ -306,7 +237,7 @@ progress and stop it:
   deletes the partial output (the movie, or the frames and caption sidecar written so far, and no
   other export's files beside them) and sends no response, as the MCP cancellation utility asks.
 - Without `wait` the command returns `{job, path, poll: "jobs.list", cancel: "jobs.cancel"}` at
-  once: poll `jobs.list` for the job's `progress`, `etaSeconds`, `finished` and `result`, and stop it
+  once: poll `jobs.list` for the job's `kind`, `progress`, `etaSeconds`, `finished` and `result`, and stop it
   with `jobs.cancel` (`export.queue.list` lists the Export Queue only, not direct exports, #1544). Other exports (`file.exportFrame`, interchange formats, …) finish quickly and
   ignore the token.
 - An image sequence (PNG, TIFF, DPX, ... stills) never writes the path it is given: `a.png` becomes
@@ -314,13 +245,13 @@ progress and stop it:
   name the first still as `path`, the name `file.import` takes for the sequence, and the two commands
   add `lastPath`, the last still, and `basePath`, the name the stills are numbered from (a cancelled
   long export's clean-up removes only the stills numbered from `basePath` with the digits of
-  `lastPath`, up to it). `maku-editor-cli export` prints the first and the last.
+  `lastPath`, up to it). `filmcraft-cli export` prints the first and the last.
 - `file.exportMedia`, `export.quick`, `export.resolve` and `export.queue.add` also return `warnings` (an array of
   strings, empty when none). If the default or explicitly selected In/Out range covers one
   sequence frame and at least one mark is set, the warning suggests `range: "entire"` (#3364).
   The export still succeeds, including with `wait: true` over MCP or the bridge. Explicit custom,
   work-area and entire-sequence ranges are unchanged and do not warn. Queue additions collect
-  warnings from the newly added ranges. `maku-editor-cli export` (including `--queue`)
+  warnings from the newly added ranges. `filmcraft-cli export` (including `--queue`)
   also prints the warning on stderr and suggests `--range entire`; the warning does not change
   the exit status. Frame counts here use the sequence rate, even when the export rate differs.
 - A finished export's `result` (`file.exportMedia` with `wait: true`, its job in `jobs.list`, each
@@ -330,31 +261,32 @@ progress and stop it:
   no driver…) the software encoder runs, and `result.warnings` says so with the reason when there is
   one, e.g. `hardware encoding declined (NVENC: two-pass VBR); the software H.264 encoder ran`. The
   app logs the same line as a warning and shows it in Events after the job's "Finished" line, and
-  `maku-editor-cli export` (with or without `--queue`) prints it on stderr.
+  `filmcraft-cli export` (with or without `--queue`) prints it on stderr.
 - Bridge mode works the same way: the export runs as an app job (the app stays responsive and shows
   "Exporting… NN%" in its status bar) and the call returns when it is written, however long it
-  takes. `maku-editor-cli --bridge … exec file.exportMedia … wait=true` blocks the same way.
+  takes. `filmcraft-cli --bridge … exec file.exportMedia … wait=true` blocks the same way.
 
 ## 2. Control channel
 
 `filmcraft --control 9886` (or `FILMCRAFT_CONTROL_PORT=9886`) listens on `127.0.0.1` only. Send one
 JSON request per line and get one JSON reply per line. Set a fresh `FILMCRAFT_CONTROL_TOKEN` for the
 desktop session as above; the CLI / MCP bridge must inherit the same variable. Raw requests must
-include it as `token` on every line (replace the placeholders below). If the listener could not
+send it in an `auth` request once per connection (replace the placeholder below). If the listener could not
 start (port already bound, missing token), `ui.inspect` reports it under `control`; a bridge that
 reaches another program's server names that instead of a parse error. Full setup and method table:
 [control-protocol.md](control-protocol.md).
 
 ```jsonc
-{"id":1,"token":"<FILMCRAFT_CONTROL_TOKEN>","method":"engine.commands"}
-{"id":2,"token":"<FILMCRAFT_CONTROL_TOKEN>","method":"engine.execute","params":{"command":"file.openDemoProject"}}
-{"id":3,"token":"<FILMCRAFT_CONTROL_TOKEN>","method":"engine.execute","params":{"command":"playhead.set","params":{"seconds":2}}}
-{"id":4,"token":"<FILMCRAFT_CONTROL_TOKEN>","method":"engine.execute","params":{"command":"sequence.addEdit"}}
-{"id":5,"token":"<FILMCRAFT_CONTROL_TOKEN>","method":"engine.execute","params":{"command":"effects.apply","params":{"effect":"Gaussian Blur"}}}
-{"id":6,"token":"<FILMCRAFT_CONTROL_TOKEN>","method":"ui.elements","params":{"prefix":"tools."}}
-{"id":7,"token":"<FILMCRAFT_CONTROL_TOKEN>","method":"ui.click","params":{"id":"tools.Razor"}}
-{"id":8,"token":"<FILMCRAFT_CONTROL_TOKEN>","method":"ui.key","params":{"key":"Cmd+Z"}}
-{"id":9,"token":"<FILMCRAFT_CONTROL_TOKEN>","method":"ui.screenshot","params":{"path":"/tmp/timeline.png","panel":"Timeline"}}
+{"id":0,"method":"auth","params":{"token":"<FILMCRAFT_CONTROL_TOKEN>"}}
+{"id":1,"method":"engine.commands"}
+{"id":2,"method":"engine.execute","params":{"command":"file.openDemoProject"}}
+{"id":3,"method":"engine.execute","params":{"command":"playhead.set","params":{"seconds":2}}}
+{"id":4,"method":"engine.execute","params":{"command":"sequence.addEdit"}}
+{"id":5,"method":"engine.execute","params":{"command":"effects.apply","params":{"effect":"Gaussian Blur"}}}
+{"id":6,"method":"ui.elements","params":{"prefix":"tools."}}
+{"id":7,"method":"ui.click","params":{"id":"tools.Razor"}}
+{"id":8,"method":"ui.key","params":{"key":"Cmd+Z"}}
+{"id":9,"method":"ui.screenshot","params":{"path":"/tmp/timeline.png","panel":"Timeline"}}
 ```
 
 Replies look like `{"id":4,"ok":true,"result":{"cuts":2}}` or `{"id":7,"ok":false,"error":"…"}`.
@@ -364,8 +296,9 @@ Minimal client:
 import json, os, socket
 s = socket.create_connection(("127.0.0.1", 9886)); f = s.makefile("rw")
 def call(method, **params):
-    f.write(json.dumps({"id": 1, "token": os.environ["FILMCRAFT_CONTROL_TOKEN"], "method": method, "params": params}) + "\n"); f.flush()
+    f.write(json.dumps({"id": 1, "method": method, "params": params}) + "\n"); f.flush()
     return json.loads(f.readline())
+call("auth", token=os.environ["FILMCRAFT_CONTROL_TOKEN"])
 print(call("engine.execute", command="sequence.inspect"))
 ```
 
@@ -381,7 +314,8 @@ Notes:
   The clip lands on the frame grid: its start and its end (`time + duration`) each snap to the
   nearest frame.
 - `sequence.inspect` reports `durationFrames` as the number of frames export renders: a sequence
-  that ends partway through a frame counts that frame.
+  that ends partway through a frame counts that frame. Captions that run past the last clip are
+  not exported, so they count in `duration` (the timeline's length) but not in `durationFrames`.
 - `engine.execute` also runs UI-only commands (`tool.razor`, `playback.toggle`,
   `window.workspace.color`, `window.panel.<name>`).
 - A command that works on the selection is disabled ("no clips selected", "select a clip in the
@@ -396,34 +330,32 @@ Notes:
 - `timeline.move` takes linked partners along while Linked Selection is on: moving a picture
   clip moves its sound by the same offset (pass `"linked": false` to move only the listed clips).
   It returns `{"moved": [ids]}`, every clip that moved.
-- Without a window, `maku-editor-cli run script.jsonl` (lines of `{"id":"…","params":{…}}`) runs the
+- Without a window, `filmcraft-cli run script.jsonl` (lines of `{"id":"…","params":{…}}`) runs the
   same commands headlessly. See §2b for the rest of the CLI.
 
 ## 2b. Command-line interface
 
 Every command is also one shell call away. Options go anywhere; output is JSON; exit status is 0 on
-success, 1 when a command fails and 2 on a usage error. `maku-editor-cli help`, `maku-editor-cli --help`
-and `maku-editor-cli -h` print the reference and exit successfully.
-If the reader of stdout closes the pipe early (`maku-editor-cli commands | head`), the CLI drops the rest
+success, 1 when a command fails and 2 on a usage error. `filmcraft-cli help`, `filmcraft-cli --help`
+and `filmcraft-cli -h` print the reference and exit successfully.
+If the reader of stdout closes the pipe early (`filmcraft-cli commands | head`), the CLI drops the rest
 of its output but still finishes the work, saves included, and the exit status still reports
 failures; any other stdout write error is reported and makes the status 1.
 
 ```sh
-maku-editor-cli commands razor                     # find ids (add --json for machine output)
-maku-editor-cli describe timeline.razor            # one command: menu, shortcut, params, enabled now
-maku-editor-cli --demo inspect sequence            # project / sequence as JSON
-maku-editor-cli --project p.fcproj --save exec timeline.razor seconds=3.5
-maku-editor-cli --project p.fcproj exec effects.apply '{"effect":"Gaussian Blur"}'
-maku-editor-cli --project p.fcproj exec markers.exportCsv path=review.csv
-maku-editor-cli --project p.fcproj --save import a.mov b.wav
-maku-editor-cli --project p.fcproj export out.mp4  # format from the extension; waits for the job
-maku-editor-cli --project p.fcproj export out --preset "YouTube 1080p Full HD" --start 0 --end 10
-maku-editor-cli export --list-presets prores       # built-in + user presets (--data-dir for another library)
-maku-editor-cli --project p.fcproj export short.mp4 --sequence "Short 1" --preset review   # one sequence, small review copy
-maku-editor-cli --project p.fcproj export out.mp4 --height 540 --fps 30 --bitrate 2M --progress json
-maku-editor-cli --project p.fcproj exec export.queue.add preset="Apple ProRes 422 HQ" path=renders/ start=true wait=true
-echo '{"id":"file.newBin","params":{"name":"Selects"}}' | maku-editor-cli --project p.fcproj --save run -
-maku-editor-cli --bridge 127.0.0.1:9886 exec window.workspace.color   # the running app
+filmcraft-cli commands razor                     # find ids (add --json for machine output)
+filmcraft-cli describe timeline.razor            # one command: menu, shortcut, params, enabled now
+filmcraft-cli --demo inspect sequence            # project / sequence as JSON
+filmcraft-cli --project p.fcproj --save exec timeline.razor seconds=3.5
+filmcraft-cli --project p.fcproj exec effects.apply '{"effect":"Gaussian Blur"}'
+filmcraft-cli --project p.fcproj exec markers.exportCsv path=review.csv
+filmcraft-cli --project p.fcproj --save import a.mov b.wav
+filmcraft-cli --project p.fcproj export out.mp4  # format from the extension; waits for the job
+filmcraft-cli --project p.fcproj export out --preset "YouTube 1080p Full HD" --start 0 --end 10
+filmcraft-cli export --list-presets prores       # built-in + user presets (--data-dir for another library)
+filmcraft-cli --project p.fcproj exec export.queue.add preset="Apple ProRes 422 HQ" path=renders/ start=true wait=true
+echo '{"id":"file.newBin","params":{"name":"Selects"}}' | filmcraft-cli --project p.fcproj --save run -
+filmcraft-cli --bridge 127.0.0.1:9886 exec window.workspace.color   # the running app
 ```
 
 `key=value` values are parsed as JSON when they can be (`3.5`, `true`, `[1,2]`), otherwise taken as
@@ -476,79 +408,6 @@ For any UI change, look at the result:
 
 Screenshots you commit must follow [standards/clean-room.md](https://github.com/storytold/craft-contrib/blob/main/standards/clean-room.md): FilmCraft only, openly licensed
 media, sidecar and `ATTRIBUTION.md` entry.
-
-## 2c. Captions: per-cue style, speakers, shadow, word highlight
-
-A caption track has one style (`captions.setStyle`). Maku layers more on top of it, all through
-commands, so one track is enough for a whole interview.
-
-**Speakers and per-speaker colour.** A cue carries an optional `speaker`. The track keeps a
-speaker-to-colour map; a cue whose speaker is in the map is drawn in that colour.
-
-```json
-{"command": "captions.setSpeakerColors", "params": {"track": "C1", "colors": {"Ann": "#ff8fa3", "Bob": "#7fd1ff"}}}
-{"command": "captions.setCueStyle", "params": {"captions": [12, 13, 15], "speaker": "Ann"}}
-```
-
-`colors` merges into the map (`null` removes a speaker, `"replace": true` starts over). The
-`speaker` of many cues is set in one call, and one call is one undo step. Per-cue values in one call
-use `items`:
-
-```json
-{"command": "captions.setCueStyle", "params": {"items": [
-  {"caption": 12, "speaker": "Ann"},
-  {"caption": 14, "speaker": "Bob", "style": {"color": "#ffffff", "backgroundColor": "#00000099"}}
-]}}
-```
-
-**Per-cue style override.** `style` holds any of `color`, `backgroundColor`, `background`, `font`,
-`fontStyle` (alias `weight`: `Bold`, `Regular`…), `sizeScale` (multiplies the track size),
-`anchor`, `align` and `margin` (position). It merges into the cue's existing override; `null` for a
-field clears it, `"style": null` removes the whole override, and `"replace": true` inside `style`
-replaces it. Order of precedence: cue override, then speaker colour, then track style. Text,
-speaker, override and word times show in `captions.list` (`styleOverride`, `speaker`, `wordTimes`).
-
-**Drop shadow.** Off by default. `captions.setShadow` (or `shadow` inside `captions.setStyle`):
-
-```json
-{"command": "captions.setShadow", "params": {"track": "C1", "enabled": true, "color": "#000000", "opacity": 0.7, "offsetX": 3, "offsetY": 3, "blur": 4}}
-```
-
-Offsets and blur are pixels in a 1080-line frame and scale with the frame; `blur` is the softness
-radius. The shadow is rendered by the same code for the Program monitor, frame export and movie
-export. Only a text-sized region is blurred.
-
-**Word highlight.** Off by default. The word being spoken is drawn in the highlight colour, and
-optionally on a box:
-
-```json
-{"command": "captions.setWordHighlight", "params": {"track": "C1", "enabled": true, "color": "#ffd60a", "box": false}}
-```
-
-Word times come from the transcript when the cues were made with `transcript.createCaptions`.
-For any other cue, give them with `captions.setWordTimes` (sequence ticks, or `startSeconds` /
-`endSeconds`; one entry per word of the caption text, in order; `"words": null` clears them):
-
-```json
-{"command": "captions.setWordTimes", "params": {"items": [
-  {"caption": 12, "words": [{"start": 254016000000, "end": 381024000000}, {"start": 381024000000, "end": 508032000000}]}
-]}}
-```
-
-A cue without word times, or with a different number of entries than words, spreads its words over
-the cue by character count (the Captions panel says so on the "Word highlight" control, and the
-command reply names mismatched cues). Word times are stored relative to the cue, so moving the cue
-keeps them; editing the text, splitting or merging clears them.
-
-**Where it shows.** Per-cue style, speaker colour, shadow and word highlight are render-only: the
-Program monitor and every export that burns captions in show them. Caption files (SRT, WebVTT, SCC,
-MCC, EBU STL, TTML) carry no per-cue style from Maku: the speaker is written where the format has a
-voice field (WebVTT `<v>`), the colours, shadow and highlight are not. Projects saved before these
-fields load unchanged and render as before.
-
-In the Captions panel the style strip has "Shadow" and "Word highlight" controls, and the
-Properties panel of a selected caption has a "This caption's style" section (speaker, colour, size
-scale, "Use track style").
 
 # Part 2: developing FilmCraft
 
@@ -637,13 +496,13 @@ include `author` and the effective `color`.
 `markers.edit` also accepts `kind:"comment|chapter|segmentation|webLink|flashCue"`.
 The editor's visible Type radio group (`markerProperties.kind`, with choices
 `markerProperties.kind.<kind>`) applies type changes with the other fields in one Undo
-step. The compact form follows Name, Author, Time/Duration, Notes, then grouped Color
+step. The form dialog follows Name, Author, Time/Duration, Notes, then grouped Color
 and vertical Type choices. The editor offers Comment, Chapter, Segmentation and Web Link;
-existing legacy marker types are retained unless explicitly changed. A narrow action
-column uses centered buttons; small windows move actions below the scrolling form.
+existing legacy marker types are retained unless explicitly changed. Footer buttons follow the
+platform order and size to their content; the form's OK button saves the draft.
 It retains the same sequence/source owner.
 Notes scroll within a bounded field. Time and Duration accept only digits and colons
-in `HH:MM:SS:FF` form (three frame digits at 100 fps or higher); Done remains disabled for incomplete or invalid timecodes.
+in `HH:MM:SS:FF` form (three frame digits at 100 fps or higher); OK is disabled for incomplete or invalid timecodes.
 Unchecked Duration ignores its draft value and saves a point marker with zero duration.
 Text fields use normal text editing shortcuts and their own Undo/Redo history.
 
@@ -685,20 +544,8 @@ half at the end in the Timeline, Source, and Program rulers. Both ends retain th
 identity for editing; `timeline.markerEnd.<id>`, `source.markerEnd.<id>`, and
 `program.markerEnd.<id>` expose the end flags to automation. Point markers keep their whole flag.
 
-On macOS, custom marker/clip colors and project-palette edits open the system Color panel.
-Its live selection updates only the draft; FilmCraft's Add/Save/Apply and Cancel actions keep
-ownership of project changes and Undo. Closing the Color panel retains the draft without applying
-it. Colors are converted to opaque sRGB `#RRGGBB`; typed hex values update the open panel.
-Preset swatches and named project colors remain in FilmCraft. Other hosts, headless automation,
-and native-picker failures reuse egui's established opaque color picker with FilmCraft's hex field.
-The `*.native` automation control reopens the system panel; `*.hex` remains available on either path. Switching projects or leaving
-the draft closes its native panel, and an older draft cannot redirect or close a newer picker.
-While the native Color panel has keyboard focus, its Edit menu uses AppKit's normal text actions
-for Copy/Paste, Select All, and Undo/Redo. FilmCraft's Edit menu returns when its main window
-regains focus. Temporary panel hiding during app deactivation does not discard the color draft.
-
-This host picker is scoped to marker colors, clip labels, and project palette editing. Existing
-text, graphics, effect, transition, and settings color controls retain their established behavior.
-The label editor stores opaque sRGB bytes; it does not reinterpret floating-point effect colors,
-HDR values, or alpha. The fallback shares egui's picker implementation with those controls,
-without replacing their command or color-format semantics.
+Color dialogs and form color rows host the framework `ColorPicker`, whose value-based `show`
+includes a SystemPanel row where available. The `<prefix>.native` button opens the system panel;
+`<prefix>.hex` edits the opaque color. Live changes affect the draft until its owning dialog
+applies them. Inline value wells use `ColorPopover`, with alpha only for values that carry it,
+such as gradient stops.

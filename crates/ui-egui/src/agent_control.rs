@@ -29,9 +29,9 @@ pub struct Host {
 #[derive(Default)]
 pub(crate) struct State {
     pub(crate) port: Option<u16>,
-    /// Requests from the agent-control listener (kept separate from `app.control_rx`, which may
+    /// Requests from the agent-control listener (kept separate from `app.control`, which may
     /// serve `--control` or the private extension host).
-    pub(crate) rx: Option<Receiver<ControlRequest>>,
+    pub(crate) channel: Option<craft::automation::ControlChannel>,
     /// Why the last start failed; cleared when the setting is turned off.
     pub(crate) error: Option<String>,
 }
@@ -49,7 +49,7 @@ pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
         };
         match result {
             Ok(started) => {
-                app.agent_control.rx = Some(started.rx);
+                app.agent_control.channel = Some(craft::automation::ControlChannel::new(started.rx));
                 app.agent_control.port = Some(started.port);
             }
             Err(e) => {
@@ -66,8 +66,8 @@ pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
 /// Stop listening and unpublish (setting turned off, or the app is quitting).
 pub(crate) fn stop(app: &mut FilmcraftApp) {
     if app.agent_control.port.take().is_some() {
-        // dropping the receiver ends the connections that are still open
-        app.agent_control.rx = None;
+        // dropping the channel ends the connections that are still open
+        app.agent_control.channel = None;
         if let Some(host) = app.hooks.agent_control.as_mut() {
             (host.stop)();
         }

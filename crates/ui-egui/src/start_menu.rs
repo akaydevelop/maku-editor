@@ -81,11 +81,8 @@ pub(crate) fn run(app: &mut FilmcraftApp, id: &str) -> Result<Value, String> {
             let f = host.fcproj_unregister.as_mut().ok_or_else(|| tl!("This build cannot register .fcproj files.").to_string())?;
             f()?
         };
-        app.ui.status = if reg {
-            tl!(".fcproj files are now associated with Maku Editor.").into()
-        } else {
-            tl!(".fcproj file association was removed.").into()
-        };
+        app.ui.status =
+            if reg { tl!(".fcproj files are now associated with Maku Editor.").into() } else { tl!(".fcproj file association was removed.").into() };
         return Ok(json!({"status": status.as_str()}));
     }
     let adding = id == "app.addToStartMenu";

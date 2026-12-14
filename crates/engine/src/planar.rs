@@ -32,18 +32,8 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             r#"{"clip":id?,"effect":index|id?="planar_tracker","direction":"forward"|"backward"?,"frames":n?,"wait":bool?}"#,
             track,
         ),
-        spec(
-            "planar.setSurface",
-            "Set Planar Surface",
-            r#"{"clip":id?,"effect":index|id?="planar_tracker","corners":[[x,y];4],"merge":string?}"#,
-            set_surface,
-        ),
-        spec(
-            "planar.expandSurface",
-            "Expand Planar Surface to Frame",
-            r#"{"clip":id?,"effect":index|id?="planar_tracker"}"#,
-            expand_surface,
-        ),
+        spec("planar.setSurface", "Set Planar Surface", r#"{"clip":id?,"effect":index|id?="planar_tracker","corners":[[x,y];4],"merge":string?}"#, set_surface),
+        spec("planar.expandSurface", "Expand Planar Surface to Frame", r#"{"clip":id?,"effect":index|id?="planar_tracker"}"#, expand_surface),
         spec(
             "planar.bake",
             "Bake Planar Track",
@@ -70,7 +60,16 @@ pub struct PendingPlanarTrack {
     keys: Arc<Mutex<Vec<PlanarKey>>>,
     applied: usize,
     epoch: u64,
+    /// Mod: when tracked keys were last written into the project; see [`APPLY_EVERY`].
+    applied_at: Option<web_time::Instant>,
 }
+
+/// Mod: while a track runs its keys go into the project in batches (each write is an undoable
+/// edit over every keyframe so far and repaints the monitors), so tracking does not slow down as
+/// the keys pile up. Everything left is written when the track ends.
+const APPLY_EVERY: std::time::Duration = std::time::Duration::from_millis(400);
+/// Mod: a batch this large is written without waiting for [`APPLY_EVERY`].
+const APPLY_BATCH: usize = 48;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -121,12 +120,7 @@ fn motion_model_from_effect(e: &EffectInstance) -> TrackMethod {
 pub fn surface_quad_at(e: &EffectInstance, t: Tick, size: (u32, u32)) -> [Vec2; 4] {
     let (w, h) = (size.0.max(1) as f64, size.1.max(1) as f64);
     // Mod: auto-fit the default planar surface to the clip's full frame.
-    let defaults = [
-        Vec2::new(0.0, 0.0),
-        Vec2::new(w, 0.0),
-        Vec2::new(w, h),
-        Vec2::new(0.0, h),
-    ];
+    let defaults = [Vec2::new(0.0, 0.0), Vec2::new(w, 0.0), Vec2::new(w, h), Vec2::new(0.0, h)];
     let mut out = defaults;
     for (i, id) in SURFACE_IDS.iter().enumerate() {
         if let Some(p) = e.param(id)
@@ -181,23 +175,26 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
     if steps == 0 {
         return Err(bad("planar.track", if backward { "already at the clip's first frame" } else { "already at the clip's last frame" }));
     }
-    let src = s.source(it.item).ok_or_else(|| EngineError::Other("the clip has no media to track".into()))?;
+    // Mod: a decoder of its own (as exports and proxies take): the monitors' shared source seeks back to the
+    // playhead on every repaint, and each step after it decoded forward again from the last keyframe, so the job
+    // slowed down the further it got.
+    let src = s
+        .media
+        .own_source(&s.project, it.item, &*s.services)
+        .or_else(|| s.source(it.item))
+        .ok_or_else(|| EngineError::Other("the clip has no media to track".into()))?;
     let size = filmcraft_render::source_size(&s.project, it.item).ok_or_else(|| bad("planar.track", "the clip has no picture"))?;
     let scale = (TRACK_MAX_WIDTH / size.0.max(1) as f64).min(1.0) as f32;
 
     let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
     let label = format!("Planar Track ({})", if backward { "backward" } else { "forward" });
-    let job = crate::Job { id, label, progress: Default::default(), result: Default::default() };
+    let job = crate::Job { id, label, kind: Default::default(), progress: Default::default(), result: Default::default() };
     job.progress.total.store(steps as u64, std::sync::atomic::Ordering::Relaxed);
     let keys: Arc<Mutex<Vec<PlanarKey>>> = Arc::default();
     let (prog, res, out) = (job.progress.clone(), job.result.clone(), keys.clone());
 
     let start_quad = surface_quad_at(&eff, mt0, size);
-    let start_masks: Vec<(MaskPath, filmcraft_project::MaskMode, bool)> = eff
-        .masks
-        .iter()
-        .map(|m| (m.path_at(mt0), m.mode, m.inverted))
-        .collect();
+    let start_masks: Vec<(MaskPath, filmcraft_project::MaskMode, bool)> = eff.masks.iter().map(|m| (m.path_at(mt0), m.mode, m.inverted)).collect();
 
     let run = move || {
         use std::sync::atomic::Ordering;
@@ -326,7 +323,7 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
 
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     s.jobs.push(job);
-    s.planar_jobs.push(PendingPlanarTrack { job: id, clip, effect: ei, seq: seq_id, keys, applied: 0, epoch: s.document_epoch });
+    s.planar_jobs.push(PendingPlanarTrack { job: id, clip, effect: ei, seq: seq_id, keys, applied: 0, epoch: s.document_epoch, applied_at: None });
     let wait = bool_p(p, "wait").unwrap_or(false);
     if wait || cfg!(target_arch = "wasm32") {
         run();
@@ -340,7 +337,8 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn set_surface(s: &mut Session, p: &Value) -> Result<Value> {
     let (seq_id, clip, ei) = resolve_target(s, p)?;
-    let arr = p.get("corners").and_then(Value::as_array).filter(|a| a.len() == 4).ok_or_else(|| bad("planar.setSurface", "`corners` must be 4 [x, y] pairs"))?;
+    let arr =
+        p.get("corners").and_then(Value::as_array).filter(|a| a.len() == 4).ok_or_else(|| bad("planar.setSurface", "`corners` must be 4 [x, y] pairs"))?;
     let mut quad = [Vec2::ZERO; 4];
     for (i, item) in arr.iter().enumerate() {
         let pair = item.as_array().filter(|a| a.len() == 2).ok_or_else(|| bad("planar.setSurface", "each corner must be [x, y]"))?;
@@ -556,9 +554,16 @@ pub fn poll(s: &mut Session) {
             continue;
         }
         let finished = s.jobs.iter().find(|j| j.id == s.planar_jobs[i].job).is_none_or(|j| j.progress.finished.load(Ordering::Relaxed));
-        let new: Vec<PlanarKey> = {
+        let due = {
+            let pj = &s.planar_jobs[i];
+            let waiting = lock(&pj.keys).len().saturating_sub(pj.applied);
+            finished || waiting >= APPLY_BATCH || pj.applied_at.is_none_or(|at| at.elapsed() >= APPLY_EVERY)
+        };
+        let new: Vec<PlanarKey> = if due {
             let pj = &s.planar_jobs[i];
             lock(&pj.keys)[pj.applied..].to_vec()
+        } else {
+            Vec::new()
         };
         if !new.is_empty() {
             let n_new = new.len();
@@ -581,7 +586,10 @@ pub fn poll(s: &mut Session) {
                 Ok(())
             });
             match r {
-                Ok(()) => s.planar_jobs[i].applied += n_new,
+                Ok(()) => {
+                    s.planar_jobs[i].applied += n_new;
+                    s.planar_jobs[i].applied_at = Some(web_time::Instant::now());
+                }
                 Err(e) => {
                     s.error_toast("planar.track", e.to_string());
                     if let Some(j) = s.jobs.iter().find(|j| j.id == s.planar_jobs[i].job) {
@@ -608,12 +616,7 @@ mod tests {
     fn session_with_clip() -> (Session, ClipId) {
         let mut s = Session::default();
         s.execute("file.openDemoProject", json!({})).unwrap();
-        let cid = s
-            .active_sequence()
-            .unwrap()
-            .video_tracks[0]
-            .items[0]
-            .id;
+        let cid = s.active_sequence().unwrap().video_tracks[0].items[0].id;
         s.state.selection = vec![cid];
         (s, cid)
     }
@@ -622,11 +625,7 @@ mod tests {
     fn planar_set_expand_and_bake_corner_pin_and_motion() {
         let (mut s, cid) = session_with_clip();
         s.execute("effects.apply", json!({"clip": cid.0, "effect": "planar_tracker"})).unwrap();
-        s.execute(
-            "planar.setSurface",
-            json!({"clip": cid.0, "corners": [[100.0, 100.0], [500.0, 120.0], [480.0, 420.0], [110.0, 400.0]]}),
-        )
-        .unwrap();
+        s.execute("planar.setSurface", json!({"clip": cid.0, "corners": [[100.0, 100.0], [500.0, 120.0], [480.0, 420.0], [110.0, 400.0]]})).unwrap();
         s.execute("planar.bake", json!({"clip": cid.0, "target": "cornerPin"})).unwrap();
         s.execute("planar.bake", json!({"clip": cid.0, "target": "transform"})).unwrap();
 
