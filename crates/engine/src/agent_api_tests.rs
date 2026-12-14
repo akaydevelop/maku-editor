@@ -145,7 +145,7 @@ fn clip_with_source_in(s: &mut Session) -> (u64, i64, i64) {
 }
 
 fn scale_keys(s: &Session, clip: u64) -> Vec<(i64, Value)> {
-    let v = crate::commands::inspect_sequence(s, s.state.active_sequence.unwrap(), s.active_sequence().unwrap());
+    let v = crate::commands::inspect_sequence(s, s.state.active_sequence.unwrap(), s.active_sequence().unwrap(), None);
     let c = clips(&v).into_iter().find(|c| c["clip"] == clip).unwrap().clone();
     let m = c["effects"].as_array().unwrap().iter().find(|e| e["effect"] == "motion").unwrap().clone();
     m["params"]["scale"]["keys"].as_array().unwrap().iter().map(|k| (k["time"].as_i64().unwrap(), k["json"].clone())).collect()
@@ -180,7 +180,7 @@ fn file_spellings_are_accepted_as_aliases() {
     let k = scale_keys(&a, clip);
     assert_eq!(k.len(), 1);
     assert_eq!(k[0].0, media);
-    let v = crate::commands::inspect_sequence(&a, a.state.active_sequence.unwrap(), a.active_sequence().unwrap());
+    let v = crate::commands::inspect_sequence(&a, a.state.active_sequence.unwrap(), a.active_sequence().unwrap(), None);
     let c = clips(&v).into_iter().find(|c| c["clip"] == clip).unwrap().clone();
     let m = c["effects"].as_array().unwrap().iter().find(|e| e["effect"] == "motion").unwrap().clone();
     assert_eq!(m["params"]["scale"]["keys"][0]["interp"], "Hold");

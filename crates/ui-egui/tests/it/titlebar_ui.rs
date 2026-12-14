@@ -2,7 +2,6 @@
 //! (the inset frame) Home and the mode tabs start after the traffic lights' room, as production's header reserved it.
 //! In a frame FilmCraft draws itself, the bar's Close button closes the window the way File ▸ Exit does.
 
-use egui_kittest::kittest::Queryable;
 use std::sync::{Arc, mpsc::channel};
 
 use crate::support::{Drive, builder, demo_session, driver, painted_rects, start};
