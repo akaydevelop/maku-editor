@@ -71,6 +71,7 @@ impl FilmcraftApp {
             intake: None,
             os_requests: None,
             os_files: Default::default(),
+            quit_frame: None,
             color_panel: Default::default(),
             color_panel_slot: None,
             hosted_color_panel: Default::default(),
@@ -142,6 +143,7 @@ impl FilmcraftApp {
             external_change: Default::default(),
             start_menu: Default::default(),
             notice: None,
+            shortcuts_notice: None,
             panic_next_frame: false,
             quit_confirmed: false,
             fonts_ready: false,
@@ -153,6 +155,7 @@ impl FilmcraftApp {
             last_time: 0.0,
             tl: Default::default(),
             meters: Default::default(),
+            media_search: Default::default(),
             transcript_cache: Default::default(),
             gpu: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -489,6 +492,7 @@ impl FilmcraftApp {
             start_menu::check_offer(self);
             self.sync_timeline_view();
             self.ui.script.sync_project(&self.session.project_instance, &self.session.state.script_tabs);
+            self.ui.project_panel.sync_project(&self.session.project_instance);
             panels::metadata::follow_selection(self, &ctx);
             self.handle_drops(&ctx);
             menu_model::sync(self, &ctx);

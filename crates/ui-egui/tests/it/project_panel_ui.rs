@@ -1853,3 +1853,24 @@ fn icon_view_marquee_selects_the_folders_it_sweeps() {
     let selected = bins.iter().filter(|id| d.find_element(id).is_some_and(|e| e["selected"] == json!(true))).count();
     assert_eq!(selected, bins.len(), "the marquee selected {selected} of {} folders", bins.len());
 }
+
+/// Another project's panel starts at its top with nothing selected, whatever bin of the one before it was shown,
+/// selected or open in a tab: its own bins may have the same numbers.
+#[test]
+fn a_project_opened_over_another_shows_from_its_top() {
+    for how in ["inPlace", "newTab"] {
+        let mut d = Driver::demo();
+        d.ok("ui.panel.show", json!({"panel": "Project"}));
+        let (bin, _) = d.footage();
+        d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": how}}));
+        d.app().ui.project_panel.selected_bin = Some(bin);
+        d.frames(2);
+        assert_eq!(d.app().import_bin().0, bin, "{how}: the panel shows the bin");
+        d.exec("file.openDemoProject", json!({"force": true}));
+        d.frames(2);
+        let root = d.app().session.project.root.id;
+        assert!(d.app().session.project.root.find_bin(filmcraft_engine::project::BinId(bin)).is_some(), "the project has a bin with that number");
+        assert_eq!(d.app().import_bin(), root, "{how}");
+        assert_eq!(d.app().ui.project_panel.selected_bin, None, "{how}: Delete has no bin to delete");
+    }
+}

@@ -37,6 +37,12 @@ pub struct GeneralPrefs {
     pub start_menu_offer_answered: bool,
     /// Most recently opened / saved projects (newest first; not shown in the dialog).
     pub recent_projects: Vec<String>,
+    /// Home's Demo project card is hidden (`home.hideDemoProject`). Kept for good: nothing in the app's UI shows the
+    /// card again, and it survives a General reset. It is an ordinary preference key, so `prefs.set` can write it
+    /// back to `false`, and a reset of all settings (`prefs.reset` with no category) restores the default.
+    pub hide_demo_project: bool,
+    /// The folder the New Project dialog last created a project in; empty before the first (not shown in the dialog).
+    pub new_project_folder: String,
 }
 
 impl Default for GeneralPrefs {
@@ -61,6 +67,8 @@ impl Default for GeneralPrefs {
             agent_control: false,
             start_menu_offer_answered: false,
             recent_projects: Vec::new(),
+            hide_demo_project: false,
+            new_project_folder: String::new(),
         }
     }
 }
