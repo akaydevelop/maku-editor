@@ -4,9 +4,40 @@ use filmcraft_media::{FrameRequest, MediaSource, SharedSource};
 use serde_json::json;
 
 use crate::Session;
+use craft_asr::transcribe::FixedTranscriber;
 use filmcraft_project::{ItemId, MediaRef, Transcript, Word};
-use filmcraft_speech::FixedTranscriber;
 use filmcraft_time::Tick;
+
+struct CountingTranscriber {
+    calls: std::sync::atomic::AtomicUsize,
+    fail_at: Option<usize>,
+}
+
+impl craft_asr::transcribe::Transcriber for CountingTranscriber {
+    fn id(&self) -> String {
+        "counting".into()
+    }
+
+    fn transcribe(
+        &self,
+        audio: &[f32],
+        _: &craft_asr::transcribe::Options,
+        progress: craft_asr::transcribe::ProgressFn<'_>,
+    ) -> Result<craft_asr::transcribe::Transcript, craft_asr::transcribe::SpeechError> {
+        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        if self.fail_at == Some(call) {
+            return Err(craft_asr::transcribe::SpeechError::Io("intentional second-part failure".into()));
+        }
+        progress(0.5, "test");
+        let end = craft_asr::transcribe::sample_tick(audio.len().min(8_000) as i64);
+        Ok(craft_asr::transcribe::Transcript {
+            language: "en".into(),
+            words: vec![craft_asr::transcribe::Word::new("part", Tick::ZERO, end)],
+            speakers: Vec::new(),
+            source: self.id(),
+        })
+    }
+}
 
 /// The demo project with a fake transcriber whose transcript fits the first A1 clip's media:
 /// "Hello um world." (Speaker 1), a 1.2 s pause, "Second speaker here." (Speaker 2).
@@ -26,7 +57,7 @@ fn session() -> (Session, ItemId, Tick) {
         t.words.push(w);
     }
     t.normalize();
-    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: t, id: "fixed".into() }));
+    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: crate::transcript::to_asr(t), id: "fixed".into() }));
     let start = a_start(&s);
     (s, item, start)
 }
@@ -155,7 +186,7 @@ fn set_delete_and_models() {
     assert!(s.execute("transcript.delete", json!({})).is_err());
 
     let m = s.execute("transcript.models", json!({})).unwrap();
-    assert_eq!(m["available"], filmcraft_speech::available());
+    assert_eq!(m["available"], craft_asr::transcribe::available());
     assert!(m["models"].as_array().unwrap().iter().any(|x| x["id"] == "whisper-base"));
 }
 
@@ -165,9 +196,9 @@ fn generate_without_a_transcriber() {
     s.transcriber = None;
     let e = s.execute("transcript.generate", json!({"items": [item.0], "model": "nope"})).unwrap_err().to_string();
     // a build without speech-to-text says that first: the command is disabled (#97)
-    let why = if filmcraft_speech::available() { "unknown speech model" } else { "not available in this build" };
+    let why = if craft_asr::transcribe::available() { "unknown speech model" } else { "not available in this build" };
     assert!(e.contains(why), "{e}");
-    if !filmcraft_speech::available() {
+    if !craft_asr::transcribe::available() {
         assert!(!s.is_enabled("sequence.transcribe"), "Transcribe Sequence follows transcript.generate");
         let e = s.execute("transcript.generate", json!({"items": [item.0]})).unwrap_err().to_string();
         assert!(e.contains("whisper") && e.contains("not available"), "{e}");
@@ -175,7 +206,7 @@ fn generate_without_a_transcriber() {
         assert!(s.execute("transcript.downloadModel", json!({})).unwrap_err().to_string().contains("not available"));
     }
     // defaults to the media of the open sequence's audio clips
-    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: Transcript::default(), id: "empty".into() }));
+    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: crate::transcript::to_asr(Transcript::default()), id: "empty".into() }));
     assert!(s.is_enabled("sequence.transcribe"), "an installed recogniser enables Transcribe Sequence");
     let r = s.execute("transcript.generate", json!({})).unwrap();
     assert!(r["items"].as_array().unwrap().len() >= 2, "{r}");
@@ -232,9 +263,49 @@ fn generate_uses_an_online_proxy_after_the_original_was_missing() {
     assert!(!proxy.is_offline_slate());
     assert!(s.media.offline_status(item).is_some(), "the original's previous missing status remains cached");
 
+    let proxy_identity = crate::transcript::test_audio_source_identity(&s, item).unwrap().unwrap();
+    assert!(proxy_identity.starts_with("online-proxy.testproxy|"), "resume identity must use the audio actually read: {proxy_identity}");
+    Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().proxy = Some(MediaRef::File { path: "replacement-proxy.testproxy".into() });
+    let replacement_identity = crate::transcript::test_audio_source_identity(&s, item).unwrap().unwrap();
+    assert!(replacement_identity.starts_with("replacement-proxy.testproxy|"), "a changed proxy must not reuse old parts: {replacement_identity}");
+    assert_ne!(proxy_identity, replacement_identity);
+
     let result = s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
     assert_eq!(result["items"][0]["item"], item.0, "{result}");
     assert_eq!(s.project.transcripts[&item].words[0].text, "Hello");
+}
+
+#[test]
+fn segmented_generate_resumes_saved_boundaries_and_commits_once() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::transcript_long::TEST_ROOT.with(|root| *root.borrow_mut() = Some(dir.path().to_path_buf()));
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let item = s.execute("file.newBarsAndTone", json!({"seconds": 25.0 * 60.0})).unwrap()["item"].as_u64().unwrap();
+    let store = std::sync::Arc::new(CountingTranscriber { calls: std::sync::atomic::AtomicUsize::new(0), fail_at: Some(2) });
+    s.transcriber = Some(store.clone());
+
+    let failed = s.execute("transcript.generate", json!({"items": [item], "mode": "segmented", "partSeconds": 600}));
+    assert!(failed.is_err(), "the second part deliberately fails");
+    assert!(!s.project.transcripts.contains_key(&ItemId(item)), "a partial transcript must not replace project data");
+    assert_eq!(store.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+    let plan = s.execute("transcript.plan", json!({"items": [item], "partSeconds": 600})).unwrap();
+    assert_eq!(plan["reasonCode"], "resume", "{plan}");
+    assert!(plan["resume"]["doneSeconds"].as_f64().unwrap_or(0.0) > 0.0, "{plan}");
+
+    let retry = std::sync::Arc::new(CountingTranscriber { calls: std::sync::atomic::AtomicUsize::new(0), fail_at: None });
+    s.transcriber = Some(retry.clone());
+    let result = s.execute("transcript.generate", json!({"items": [item], "mode": "segmented", "partSeconds": 600})).unwrap();
+    assert_eq!(result["skipped"], json!([]), "{result}");
+    assert_eq!(retry.calls.load(std::sync::atomic::Ordering::SeqCst), 2, "retry starts at the saved boundary");
+    let transcript = &s.project.transcripts[&ItemId(item)];
+    assert_eq!(transcript.words.len(), 3, "one result per part: {transcript:?}");
+    assert!(transcript.words[1].start > Tick::from_seconds_f64(500.0));
+    assert!(transcript.words[2].start > Tick::from_seconds_f64(1_000.0));
+    let plan_after = s.execute("transcript.plan", json!({"items": [item], "partSeconds": 600})).unwrap();
+    assert!(plan_after["resume"].is_null(), "completed store is removed after commit: {plan_after}");
+    crate::transcript_long::TEST_ROOT.with(|root| *root.borrow_mut() = None);
 }
 
 struct MissingOriginalWithProxy;
@@ -267,7 +338,11 @@ fn online_proxy_opener(name: &str, _: Arc<[u8]>) -> Option<filmcraft_media::Resu
 fn generate_keeps_audio_when_only_video_decode_is_unreadable() {
     let (mut s, _, _) = session();
     s.transcriber = Some(Arc::new(FixedTranscriber {
-        transcript: Transcript { language: "en".into(), words: vec![Word::new("speech", Tick::ZERO, Tick::from_seconds_f64(0.5))], ..Default::default() },
+        transcript: crate::transcript::to_asr(Transcript {
+            language: "en".into(),
+            words: vec![Word::new("speech", Tick::ZERO, Tick::from_seconds_f64(0.5))],
+            ..Default::default()
+        }),
         id: "fixed".into(),
     }));
     let item = ItemId(

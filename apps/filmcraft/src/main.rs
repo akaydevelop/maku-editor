@@ -4,8 +4,9 @@
 //! [project.fcproj | media files…]`; `--help` prints the options, `--version` the version. An
 //! unknown option is an error (exit code 2), not a file to open.
 //!
-//! Without a project, `--demo` or `--empty`, Settings ▸ General ▸ At Startup decides: Show Home
-//! (the demo project), Open Most Recent, or an empty project.
+//! Without a project, media, `--demo` or `--empty`, Settings ▸ General ▸ At Startup decides: Show Home
+//! (the Home page with no project open: New Project, Demo project and the recent projects),
+//! Open Most Recent (Home when none is there), or an empty project. `--demo` opens the demo project.
 //!
 //! `--control <port>` (or `FILMCRAFT_CONTROL_PORT`) starts a localhost JSON-lines control server;
 //! `FILMCRAFT_CONTROL_TOKEN` is required (see `docs/control-protocol.md`).
@@ -636,20 +637,28 @@ fn app_creator(
                 .flatten()
                 .filter(|_| !recovering)
         });
-        let show_home = open_later.is_none() && media.is_empty() && !(startup_flag && demo);
+        let mut show_home = open_later.is_none() && media.is_empty() && !(startup_flag && demo);
         if open_later.is_none() && startup_flag && demo {
             let _ = session.execute("file.openDemoProject", json!({}));
         }
         if recover == Some(true) && !session.recovery_candidates().is_empty() {
             let id = session.recovery_candidates()[0].id.clone();
+            let before = session.document_epoch;
             match session.execute("file.recover", json!({"id": id})) {
                 Ok(r) => log::info!("recovered {r}"),
                 Err(e) => log::error!("recovery failed: {e}"),
             }
+            // The recovered project shows, even when recovery installed it and then failed to confirm its new copy.
+            if session.document_epoch != before {
+                show_home = false;
+            }
         }
+        session.memory_probe = Some(filmcraft_platform::memory::available_physical_memory);
         let mut app = FilmcraftApp::new(session, &cc.egui_ctx).with_file_panels(panels);
         if show_home {
-            app.ui.mode = filmcraft_ui_egui::state::Mode::Import;
+            app.show_home_without_project();
+        } else if app.ui.mode == filmcraft_ui_egui::state::Mode::Home {
+            app.ui.mode = filmcraft_ui_egui::state::Mode::Edit;
         }
         if let Some(p) = open_later {
             app.open_project_in_background_then_import(&p, media);

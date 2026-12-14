@@ -12,13 +12,13 @@ workspace = true
 [features]
 default = []
 # Speech-to-text with Whisper (candle, CPU). Off by default and in wasm builds.
-whisper = ["filmcraft-speech/whisper"]
+whisper = ["craft-asr/candle"]
 # Speech-model downloads over HTTPS.
-speech-download = ["filmcraft-speech/download"]
+speech-download = ["craft-asr/download"]
 # Natural voices for Text to Speech: Kokoro-82M on candle (CPU) and their download.
-neural-voices = ["filmcraft-tts/kokoro", "speech-download"]
+neural-voices = ["filmcraft-tts/kokoro", "filmcraft-tts/download", "speech-download"]
 # SAM 2.1 for Roto Matte through the `maku-sam2` helper process, and the model download.
-sam2 = ["speech-download"]
+sam2 = ["filmcraft-tts/download", "speech-download"]
 
 [dependencies]
 # `control`: the agent settings saved in the preferences (`integrations`); no UI and no network, every target.
@@ -40,7 +40,7 @@ filmcraft-export = { workspace = true }
 filmcraft-format = { workspace = true }
 filmcraft-interchange = { workspace = true }
 filmcraft-captions = { workspace = true }
-filmcraft-speech = { workspace = true }
+craft-asr = { workspace = true }
 filmcraft-segment = { workspace = true }
 filmcraft-tts = { workspace = true }
 serde = { workspace = true }

@@ -59,7 +59,7 @@ struct CachedSource {
 
 pub struct MediaPool {
     sources: RwLock<HashMap<ItemId, CachedSource>>,
-    proxies: RwLock<HashMap<ItemId, (String, SharedSource)>>,
+    proxies: RwLock<HashMap<ItemId, (String, SharedSource, String)>>,
     /// Per-(item, cache key) locks so concurrent threads asking for the same uncached file (such
     /// as a multi-GB MKV requested by frame workers and waveform threads at once) open and index
     /// it once instead of duplicating disk I/O and memory.
@@ -338,6 +338,26 @@ impl MediaPool {
         self.resolve(p, item, services, self.use_proxies())
     }
 
+    /// The path whose bytes supply audio for the resolved source, including proxy audio or the
+    /// original audio used when a proxy has fewer streams. This is for stable resume identities.
+    pub fn audio_source_path(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<String> {
+        let (root, media, _) = p.resolve_media(item)?;
+        if self.use_proxies()
+            && !media.offline
+            && !filmcraft_media::still::dng::is_camera_raw(&media.info)
+            && let Some(MediaRef::File { path }) = &media.proxy
+            && self.proxy_source(root, path, media, services).is_some()
+            && let Some((_, _, audio_path)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&root)
+        {
+            return self.follow(audio_path).ok();
+        }
+        match &media.media {
+            MediaRef::File { path } if !media.offline => self.follow(path).ok(),
+            MediaRef::Generator(generator) => Some(format!("generator:{generator:?}")),
+            _ => None,
+        }
+    }
+
     /// Resolve the full-resolution source for an item (never a proxy).
     pub fn full_res_source(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<SharedSource> {
         self.resolve(p, item, services, false)
@@ -528,13 +548,13 @@ impl MediaPool {
 
     fn proxy_source(&self, item: ItemId, path: &str, m: &MediaClip, services: &dyn Services) -> Option<SharedSource> {
         let key = format!("proxy:{path}");
-        if let Some((k, s)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&item)
+        if let Some((k, s, _)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&item)
             && *k == key
         {
             return Some(s.clone());
         }
         self.with_in_flight(item, &key, || {
-            if let Some((k, s)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&item)
+            if let Some((k, s, _)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&item)
                 && *k == key
             {
                 return Some(s.clone());
@@ -555,8 +575,16 @@ impl MediaPool {
                     } else {
                         None
                     };
+                    let audio_path = if audio_from.is_some() {
+                        match &m.media {
+                            MediaRef::File { path } => path.clone(),
+                            _ => path.to_string(),
+                        }
+                    } else {
+                        path.to_string()
+                    };
                     let src: SharedSource = Arc::new(ProxySource { proxy: s, info: m.info.clone(), audio_from });
-                    self.proxies.write().unwrap_or_else(PoisonError::into_inner).insert(item, (key.clone(), src.clone()));
+                    self.proxies.write().unwrap_or_else(PoisonError::into_inner).insert(item, (key.clone(), src.clone(), audio_path));
                     Some(src)
                 }
                 Err(MediaError::Cancelled) => None,
@@ -721,7 +749,7 @@ impl MediaSource for SlateSource {
 }
 
 /// A file's source whose picture shows the unreadable slate for each frame its decoder reports as
-/// unsupported (H.264 High 4:2:2, a codec without a decoder...), instead of no picture at all,
+/// unsupported (H.264 4:4:4, a codec without a decoder...), instead of no picture at all,
 /// and marks the item unreadable with the reason, so the monitors and the Project panel say why
 /// (#626). Its sound plays as before.
 struct UnsupportedAsSlate {

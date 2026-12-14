@@ -257,15 +257,15 @@ fn download(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(all(feature = "sam2", not(target_arch = "wasm32")))]
 fn fetch(dir: &std::path::Path, prog: &filmcraft_export::Progress) -> std::result::Result<(), String> {
-    let files: Vec<filmcraft_speech::models::ModelFile> =
-        catalog::FILES.iter().map(|f| filmcraft_speech::models::ModelFile { name: f.name, url: f.url, sha256: f.sha256, size: f.size }).collect();
+    let files: Vec<filmcraft_tts::catalog::ModelFile> =
+        catalog::FILES.iter().map(|f| filmcraft_tts::catalog::ModelFile { name: f.name, url: f.url, sha256: f.sha256, size: f.size }).collect();
     let mut progress = |done: u64, total: u64, file: &str| {
         prog.done.store(done, Ordering::Relaxed);
         prog.total.store(total, Ordering::Relaxed);
         *prog.status.lock().unwrap_or_else(PoisonError::into_inner) = format!("Downloading {file}");
         !prog.cancel.load(Ordering::Relaxed)
     };
-    filmcraft_speech::models::download_files(&catalog::package_dir(dir), &files, &mut progress).map_err(|e| e.to_string())
+    filmcraft_tts::download::download_files(&catalog::package_dir(dir), &files, &mut progress).map_err(|e| e.to_string())
 }
 
 #[cfg(not(all(feature = "sam2", not(target_arch = "wasm32"))))]

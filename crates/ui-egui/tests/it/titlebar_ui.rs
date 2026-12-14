@@ -1,17 +1,22 @@
 //! The header in the title bar under each frame the main window can open with: over a macOS full-size content view
 //! (the inset frame) Home and the mode tabs start after the traffic lights' room, as production's header reserved it.
+//! In a frame FilmCraft draws itself, the bar's Close button closes the window the way File ▸ Exit does.
 
 use egui_kittest::kittest::Queryable;
 use std::sync::{Arc, mpsc::channel};
 
 use crate::support::{Drive, builder, demo_session, driver, start};
+use craft::window::Layout;
 use craft::window::desktop::{Desktop, DesktopKind};
-use craft::window::policy::{Decision, Frame, MacInset};
+use craft::window::policy::{CaptionFamily, Captions, Decision, Frame, MacInset};
 use craft::window::system::NoWindows;
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable;
 use filmcraft_ui_egui::{
     FilmcraftApp,
     framework::{HostServices, install_headless_framed},
 };
+use serde_json::json;
 
 driver!(Driver);
 
@@ -36,6 +41,20 @@ impl Driver {
     fn starts(&mut self) -> (f64, f64) {
         (self.expect_rect("header.home")[0], self.expect_rect("header.mode.import")[0])
     }
+
+    /// Clicks the title bar's Close button; whether the window was asked to close within a few frames.
+    fn click_close(&mut self) -> bool {
+        self.harness.get_by_role_and_label(Role::Button, "Close").click();
+        (0..4).any(|_| {
+            self.frames(1);
+            self.sent(&egui::ViewportCommand::Close)
+        })
+    }
+
+    /// The app sent `cmd` to the main window in the last frame.
+    fn sent(&self, cmd: &egui::ViewportCommand) -> bool {
+        self.harness.output().viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(cmd))
+    }
 }
 
 /// The traffic lights take the start of an inset frame's bar: Home and the Import tab begin after their room, not
@@ -59,34 +78,22 @@ fn the_header_starts_at_the_edge_without_the_inset_frame() {
     }
 }
 
-impl Driver {
-    /// The app sent `cmd` to the root window in the last frame.
-    fn sent(&self, cmd: &egui::ViewportCommand) -> bool {
-        self.harness.output().viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(cmd))
-    }
-}
-
-/// The Close caption button of the integrated title bar asks the window to close, which is where the unsaved-changes
-/// prompt of a close is decided: the bar only reports the click.
+/// #5683: where FilmCraft draws the window's caption buttons (Windows, and Linux desktops that leave the frame to the
+/// app), Close asks the window to close, and the close it asks for keeps the window open while unsaved changes ask.
 #[test]
-fn the_close_caption_button_asks_the_window_to_close() {
-    use craft::window::Layout;
-    use craft::window::policy::{CaptionFamily, Captions};
+fn the_close_button_of_an_integrated_frame_closes_the_window_through_the_save_prompt() {
     let captions = Captions { family: CaptionFamily::Windows, layout: Layout::default() };
     let mut d = Driver::framed(Some(Frame::Integrated(captions)));
-    d.frames(3);
-    let at = d.harness.get_by_label("Close").rect().center();
-    assert!(!d.sent(&egui::ViewportCommand::Close));
-    let click = d.call("ui.click", serde_json::json!({"x": at.x, "y": at.y}));
-    assert_eq!(click["ok"], serde_json::json!(true), "{click}");
-    // the close goes out in the frame the click is released in
-    let mut sent = d.sent(&egui::ViewportCommand::Close);
-    for _ in 0..6 {
-        if sent {
-            break;
-        }
-        d.frames(1);
-        sent = d.sent(&egui::ViewportCommand::Close);
-    }
-    assert!(sent, "the Close button sent no close to the window");
+    assert!(d.click_close(), "Close asks the window to close");
+
+    d.exec("markers.markIn", json!({"seconds": 1.0}));
+    assert!(d.app().session.is_dirty());
+    assert!(d.click_close(), "with unsaved changes too: the close is what asks about them");
+    // the window system answers the command with its close request
+    d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    d.frames(1);
+    assert!(d.sent(&egui::ViewportCommand::CancelClose), "the window stays open");
+    d.frames(2);
+    let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
+    assert!(dialogs.as_array().unwrap().iter().any(|dialog| dialog["key"] == "quit"), "the save prompt asks: {dialogs}");
 }
