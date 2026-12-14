@@ -503,7 +503,7 @@ fn invalidate_cache_stats(ctx: &egui::Context) {
 }
 
 fn open_recent(app: &mut FilmcraftApp, ctx: &egui::Context, path: &str) {
-    if crate::panels::save_prompts::ask_before_open(app, ctx, path, true).is_some() {
+    if crate::panels::save_prompts::ask_before_open(app, ctx, path, true, Vec::new()).is_some() {
         // the save question opens the project (and shows the editor) once answered
     } else if crate::menus::invoke(app, ctx, "file.open", json!({"path": path})).is_ok() {
         app.ui.mode = crate::state::Mode::Edit;
@@ -681,7 +681,7 @@ fn show_continue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::C
     } else if let Some(path) = proxy_target {
         // With unsaved changes the save question comes first; the project then opens as Open Recent does, and its
         // proxies can be made from the Project panel.
-        if crate::panels::save_prompts::ask_before_open(app, ctx, &path, true).is_none() {
+        if crate::panels::save_prompts::ask_before_open(app, ctx, &path, true, Vec::new()).is_none() {
             app.open_project_in_background_and_proxy(&path);
         }
     }

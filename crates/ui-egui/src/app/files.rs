@@ -171,7 +171,7 @@ impl FilmcraftApp {
                     request,
                     move |app, picked| {
                         let Some(path) = picked_paths(&picked).into_iter().next() else { return };
-                        let r = match panels::save_prompts::ask_before_open(app, &ctx, &path, false) {
+                        let r = match panels::save_prompts::ask_before_open(app, &ctx, &path, false, Vec::new()) {
                             Some(asked) => asked,
                             None => app.run_heavy("file.open", json!({"path": path}), |app, r| super::heavy::report(app, "file.open", r)),
                         };

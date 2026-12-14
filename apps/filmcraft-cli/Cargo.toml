@@ -13,7 +13,8 @@ name = "maku-editor-cli"  # Mod: Maku Editor's CLI (package stays filmcraft-cli)
 path = "src/main.rs"
 
 [features]
-default = []
+# Speech-to-text is on in release builds, as in the desktop app (G19).
+default = ["whisper"]
 # Speech-to-text (Text panel ▸ Transcribe) with Whisper on the CPU, and model downloads.
 whisper = ["filmcraft-engine/whisper", "filmcraft-engine/speech-download"]
 # SAM 2.1 for Roto Matte, run by the maku-sam2 helper (build it with `-p filmcraft-segment --features filmcraft-segment/sam2`); model downloaded on request.
