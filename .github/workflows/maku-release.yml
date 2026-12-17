@@ -51,6 +51,13 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
+      - name: craft-libs (the gekijo fork, at the commit in craft-libs.rev)
+        shell: bash
+        run: |
+          rev=$(tr -d '[:space:]' < craft-libs.rev)
+          git init -q ../craft-libs
+          git -C ../craft-libs fetch -q --depth 1 https://github.com/akaydevelop/gekijo-craft-libs.git "$rev"
+          git -C ../craft-libs checkout -q --detach FETCH_HEAD
       - uses: dtolnay/rust-toolchain@stable
       - name: Build
         run: cargo build --release --locked --features whisper -p filmcraft -p filmcraft-cli
@@ -61,6 +68,15 @@ jobs:
           $out = "dist\maku-editor"
           New-Item -ItemType Directory -Force $out | Out-Null
           Copy-Item target\release\maku-editor.exe, target\release\maku-editor-cli.exe -Destination $out
+          # Mod: Microsoft's DXC beside the exe; without it DirectX 12 falls back to FXC and the window takes
+          # minutes to open. Pinned release, checked against its SHA-256.
+          $dxc = "dxc.zip"
+          Invoke-WebRequest "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2609/dxc_2026_09_29.zip" -OutFile $dxc
+          $sum = (Get-FileHash $dxc -Algorithm SHA256).Hash.ToLower()
+          if ($sum -ne "ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1") { throw "dxc.zip checksum mismatch: $sum" }
+          Expand-Archive $dxc -DestinationPath dxc
+          Copy-Item dxc\bin\x64\dxcompiler.dll, dxc\bin\x64\dxil.dll -Destination $out
+          foreach ($l in "LICENSE-MS.txt", "LICENSE-LLVM.txt", "LICENCE-MIT.txt") { Copy-Item "dxc\$l" -Destination "$out\DXC-$l" }
           Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE -Destination $out
           Compress-Archive -Path "$out\*" -DestinationPath "dist\maku-editor-$v-windows-x64-portable.zip"
       - uses: actions/upload-artifact@v4
@@ -75,6 +91,13 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
+      - name: craft-libs (the gekijo fork, at the commit in craft-libs.rev)
+        shell: bash
+        run: |
+          rev=$(tr -d '[:space:]' < craft-libs.rev)
+          git init -q ../craft-libs
+          git -C ../craft-libs fetch -q --depth 1 https://github.com/akaydevelop/gekijo-craft-libs.git "$rev"
+          git -C ../craft-libs checkout -q --detach FETCH_HEAD
       - name: System libraries
         run: |
           sudo apt-get update

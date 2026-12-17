@@ -611,7 +611,8 @@ fn track_separators(ui: &egui::Ui, rect: Rect, rows: &[craft::timeline::ui::Time
             if y >= row.visible.top() - 0.5 && y <= row.visible.bottom() + 0.5 {
                 // Snapped to a physical pixel so the line stays one crisp pixel at any scale.
                 let y = (y / px).round() * px - px * 0.5;
-                painter.hline(row.rect.left()..=row.rect.right(), y, stroke);
+                // Mod: the rule stops at the lane's end, so it never crosses the docked scroll bar.
+                painter.hline(row.rect.left()..=row.lane_right.min(row.rect.right()), y, stroke);
             }
         }
     }
