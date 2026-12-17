@@ -446,10 +446,13 @@ fn decode_cost_ms(project: &Project, id: ItemId, depth: u32) -> f64 {
         ItemKind::Media(m) => {
             let Some(v) = &m.info.video else { return 0.0 };
             let px = (v.width as f64 * v.height as f64) / HD_PIXELS;
+            // A decoded still reuses its cached preview. Charge for a bounded working
+            // image, not a fresh full-resolution file decode on each timeline frame.
+            if m.info.kind == filmcraft_media::MediaKind::Still {
+                return px.min(1.0);
+            }
             let c = v.codec.to_ascii_lowercase();
-            let base = if matches!(m.info.kind, filmcraft_media::MediaKind::Still | filmcraft_media::MediaKind::Synthetic)
-                || matches!(m.media, filmcraft_project::MediaRef::Generator(_))
-            {
+            let base = if matches!(m.info.kind, filmcraft_media::MediaKind::Synthetic) || matches!(m.media, filmcraft_project::MediaRef::Generator(_)) {
                 1.0
             } else if c.contains("264") || c.contains("avc") {
                 3.0
@@ -503,6 +506,9 @@ fn cpu_layer(project: &Project, it: &TrackItem) -> bool {
     cpu_fx || blend || nested
 }
 
+/// Typical samples a CPU motion blur resamples the layer for (it takes 3 to 64 by how far the layer moves).
+const MOTION_BLUR_CPU_PASSES: f64 = 6.0;
+
 fn layer_cost(project: &Project, it: &TrackItem, px: f64, force_cpu: bool) -> f64 {
     if project.item(it.item).is_some_and(|p| matches!(p.kind, ItemKind::AdjustmentLayer { .. })) {
         let (op, bl) = crate::opacity_blend(it, it.source_in);
@@ -511,7 +517,16 @@ fn layer_cost(project: &Project, it: &TrackItem, px: f64, force_cpu: bool) -> f6
     }
     let decode = decode_cost_ms(project, it.item, 0);
     let is_cpu = force_cpu || cpu_layer(project, it);
-    let path = if is_cpu { 10.0 * px } else { 0.5 };
+    // Motion's motion blur places the picture once per shutter sample: the GPU draws them in one
+    // pass over the layer's quad, the CPU resamples the whole layer for each.
+    let blur = if it.motion_blur_angle(it.source_in).is_none() {
+        0.0
+    } else if is_cpu {
+        8.0 * px * MOTION_BLUR_CPU_PASSES
+    } else {
+        1.5 * px
+    };
+    let path = (if is_cpu { 10.0 * px } else { 0.5 }) + blur;
     let fx = if is_cpu { item_fx_cost(it, px) } else { item_fx_cost(it, px) * 0.25 };
     decode + path + fx
 }

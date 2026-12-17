@@ -102,20 +102,58 @@ fn wheel(d: &mut Driver, target: &str, delta: egui::Vec2, modifiers: egui::Modif
 }
 
 #[test]
-fn shift_wheel_resizes_only_the_hovered_header_kind() {
+fn shift_wheel_resizes_hovered_track_on_header_and_kind_on_lanes() {
     let mut d = Driver::demo();
+    let (v1, a1) = {
+        let seq = d.app().session.active_sequence().unwrap();
+        (seq.video_tracks[0].id, seq.audio_tracks[0].id)
+    };
     let heights = |d: &mut Driver| (d.app().ui.timeline.video_track_h, d.app().ui.timeline.audio_track_h);
+    let v1_h = |d: &mut Driver| d.app().ui.timeline.track_height(v1, filmcraft_project::TrackKind::Video);
+    let a1_h = |d: &mut Driver| d.app().ui.timeline.track_height(a1, filmcraft_project::TrackKind::Audio);
     d.set_view(1., 160.);
     let original = heights(&mut d);
+    let orig_v1 = v1_h(&mut d);
+    let orig_a1 = a1_h(&mut d);
     let view = d.view();
+    // Over a track header: Shift + wheel adjusts only that track's height.
     wheel(&mut d, "timeline.track.V1.target", egui::vec2(0., 40.), egui::Modifiers::SHIFT);
-    assert_eq!(heights(&mut d), (original.0 + 12., original.1));
+    assert_eq!(v1_h(&mut d), orig_v1 + 12.);
+    assert_eq!(heights(&mut d), original);
     wheel(&mut d, "timeline.track.A1.target", egui::vec2(-40., 0.), egui::Modifiers::SHIFT);
-    assert_eq!(heights(&mut d), (original.0 + 12., original.1 - 12.));
+    assert_eq!(a1_h(&mut d), orig_a1 - 12.);
+    assert_eq!(heights(&mut d), original);
     assert_eq!(d.view(), view);
-    wheel(&mut d, "timeline.tracks", egui::vec2(0., -40.), egui::Modifiers::SHIFT);
-    assert!(d.view().0 > view.0);
-    assert_eq!(heights(&mut d), (original.0 + 12., original.1 - 12.));
+    // Over the lanes: Shift + wheel adjusts all tracks of that half without scrolling time.
+    let v_row = d.app().tl.rows.iter().find(|r| r.kind == craft::timeline::TrackKind::Video && r.visible.is_positive()).unwrap().clone();
+    let lane_pos = egui::pos2(v_row.lane_left + 40., v_row.visible.center().y);
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(lane_pos));
+    d.frames(1);
+    d.harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0., -40.),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::SHIFT,
+    });
+    d.frames(5);
+    assert_eq!(d.view(), view, "Shift+wheel over lanes must not scroll time");
+    assert_eq!(heights(&mut d), (original.0 - 12., original.1));
+}
+
+#[test]
+fn ctrl_wheel_scrolls_time_and_alt_wheel_zooms() {
+    let mut d = Driver::demo();
+    d.set_view(2., 160.);
+    // Ctrl + vertical wheel moves sideways in time (not vertically across tracks).
+    wheel(&mut d, "timeline.tracks", egui::vec2(0., -40.), egui::Modifiers::CTRL);
+    assert!(d.view().0 > 2., "Ctrl+wheel must scroll time horizontally: {:?}", d.view());
+    assert_eq!(d.view().1, 160., "Ctrl+wheel must not change zoom");
+    // Alt + wheel zooms horizontally about the pointer.
+    let start_before = d.view().0;
+    wheel(&mut d, "timeline.tracks", egui::vec2(0., 40.), egui::Modifiers::ALT);
+    assert!(d.view().1 > 160., "Alt+wheel up must zoom in: {:?}", d.view());
+    let _ = start_before;
 }
 
 #[test]
@@ -160,9 +198,10 @@ fn shift_wheel_is_scoped_to_the_native_timeline_window() {
     let (id, info) = opened.lock().unwrap().clone().expect("native window opened");
     d.harness.input_mut().viewports.insert(id, info);
     d.set_view(2., 160.);
-    let row = d.app().tl.rows.iter().find(|r| r.kind == craft::timeline::TrackKind::Video && r.visible.is_positive()).unwrap();
+    let row = d.app().tl.rows.iter().find(|r| r.kind == craft::timeline::TrackKind::Video && r.visible.is_positive()).unwrap().clone();
+    let track_id = filmcraft_project::TrackId(row.track.0);
     let pos = egui::pos2(row.lane_left - 10., row.visible.center().y);
-    let before = d.app().ui.timeline.video_track_h;
+    let before = d.app().ui.timeline.track_height(track_id, filmcraft_project::TrackKind::Video);
     let view = d.view();
     let turn = [
         egui::Event::PointerMoved(pos),
@@ -176,9 +215,9 @@ fn shift_wheel_is_scoped_to_the_native_timeline_window() {
     ];
     d.harness.input_mut().events.extend(turn.clone());
     d.frames(2);
-    assert_eq!(d.app().ui.timeline.video_track_h, before);
+    assert_eq!(d.app().ui.timeline.track_height(track_id, filmcraft_project::TrackKind::Video), before);
     events.lock().unwrap().extend(turn);
     d.frames(3);
-    assert_eq!(d.app().ui.timeline.video_track_h, before + 12.);
+    assert_eq!(d.app().ui.timeline.track_height(track_id, filmcraft_project::TrackKind::Video), before + 12.);
     assert_eq!(d.view(), view);
 }

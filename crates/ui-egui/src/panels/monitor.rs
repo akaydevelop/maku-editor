@@ -104,9 +104,9 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
         (None, Target::Sequence(s)) if live => Target::SequenceLive(s),
         (_, t) => t,
     };
-    // Draft decoding (opt-in): only while playing at 1/2 resolution or lower.
+    // Draft decoding (opt-in): also use it during a drag at 1/2 resolution or lower.
     let draft = crate::frames::draft_playback(
-        playing,
+        playing || editing,
         scale,
         app.session.prefs.playback.draft_decode && (use_gpu || mv.cpu_preview != craft_preview_policy::Mode::Accuracy),
     );
@@ -127,7 +127,13 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     } else {
         app.frames.request(key, rate.tick_of(frame), scale, &project, 0);
     }
-    let asked = asked_before(app, prefix, key, playing);
+    let mut asked = asked_before(app, prefix, key, playing);
+    if !playing
+        && !app.frames.is_ready(&key)
+        && let Some(stand_in) = app.frames.scrub_stand_in(key, app.frames.plan_lookback(key.target, rate.as_f64()))
+    {
+        asked.insert(0, stand_in);
+    }
     let tex_name = if channel {
         format!("monitor-{prefix}-{display:?}")
     } else if grid {
@@ -137,7 +143,7 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     };
     // behind the playhead in the play direction: in reverse playback the pictures still
     // finishing (kept running by `schedule_playback`) are above it
-    let back = crate::frames::Lookback { frames: app.frames.plan_lookback(key.target, rate.as_f64()), dir: dir.unwrap_or(1) };
+    let back = crate::frames::Lookback { frames: if playing { app.frames.plan_lookback(key.target, rate.as_f64()) } else { 0 }, dir: dir.unwrap_or(1) };
     let (shown, on_screen) = if use_gpu {
         let found = app
             .frames
@@ -148,7 +154,7 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
             .or_else(|| playing_recent(app, key, dir).and_then(|k| app.frames.get_plan(&k).map(|p| (k, p))));
         match found {
             // a frame the GPU couldn't show (over its texture limit) is not on screen
-            Some((k, plan)) => app.gpu_present(k, &plan).map_or((None, None), |(id, _)| (Some(id), Some(k))),
+            Some((k, plan)) => app.present_program_picture(ctx, k, plan, playing),
             None => (app.gpu.as_ref().and_then(|g| g.texture), app.gpu.as_ref().and_then(|g| g.last_key)),
         }
     } else if grid {

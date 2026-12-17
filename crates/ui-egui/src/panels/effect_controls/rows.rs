@@ -235,11 +235,20 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     let mut save = false;
     let mut clear = false;
     let mut reset = false;
+    let mut copy = false;
+    let mut copy_all = false;
+    let mut paste = false;
     let mut apply_preset: Option<String> = None;
     let fx_id = effect.effect.clone();
     let presets: Vec<String> = app.session.presets.all().into_iter().filter(|p| p.effects.iter().any(|x| x.effect == fx_id)).map(|p| p.name).collect();
     Menu::context(crate::i18n::t(def.name).to_owned(), &out.items.response).show(ui, |ui, _| {
         save = MenuItem::new(tl!("Save Preset…")).automation_key(format!("effectControls.effect.{}.savePreset", effect.effect)).show(ui).ran;
+        let copy_key = format!("effectControls.effect.{}.copyEffect", effect.effect);
+        let all_key = format!("effectControls.effect.{}.copyAllEffects", effect.effect);
+        let paste_key = format!("effectControls.effect.{}.pasteEffects", effect.effect);
+        copy = MenuItem::new(tl!("Copy Effect")).automation_key(copy_key).show(ui).ran;
+        copy_all = MenuItem::new(tl!("Copy All Effects")).automation_key(all_key).show(ui).ran;
+        paste = MenuItem::new(tl!("Paste Effects")).automation_key(paste_key).show(ui).ran;
         // Presets that configure this effect: choosing one replaces this instance's settings in
         // place instead of adding a duplicate effect below it.
         Menu::submenu_row_keyed(ui, tl!("Apply Preset"), format!("effectControls.effect.{fx_id}.applyPreset"), true, None, |ui, _| {
@@ -262,6 +271,15 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     if save {
         crate::panels::presets::open_save(app, ui.ctx(), clip.0, vec![*idx], def.name);
     }
+    if copy && let Err(err) = app.session.execute("effects.copy", json!({"clip": clip.0, "index": *idx})) {
+        app.ui.status = err.to_string();
+    }
+    if copy_all && let Err(err) = app.session.execute("effects.copy", json!({"clip": clip.0, "all": true})) {
+        app.ui.status = err.to_string();
+    }
+    if paste && let Err(err) = app.session.execute("effects.paste", json!({})) {
+        app.ui.status = err.to_string();
+    }
     if let Some(name) = apply_preset
         && let Err(err) = app.session.execute("presets.applyEffect", json!({"clip": clip.0, "index": idx, "preset": name}))
     {
@@ -278,7 +296,9 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
 /// Runs the row events of `out` (twirl, gate, stopwatch, navigator, reset) on `clip`.
 pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, out: &PropertyRowsOutput, build: &RowsBuild) {
     effect_menu(app, ui, clip, it, out, build);
-    let mt = super::effect_time_now(it, app.session.playhead());
+    let ph = app.session.playhead();
+    let mt = super::effect_time_free(it, ph);
+    let outside = ph < it.start || ph >= it.end();
     for event in &out.items.events {
         let CollectionEvent::Item(key, event) = event else { continue };
         let Some(pos) = build.infos.iter().position(|row| row.key == *key) else { continue };
@@ -287,6 +307,8 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
         // focus, as a press in any panel body does.
         if matches!(event, RowEvent::Pressed) {
             app.ui.focused = crate::dock::PanelKind::EffectControls;
+            // Mod: a press on a row picks its effect, so Copy and Delete act on the effect and not on earlier keys
+            app.ui.keys_picked = false;
         }
         let command = match content {
             RowContent::Group { effect: idx } => match event {
@@ -353,6 +375,17 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
                         let at = p.and_then(|p| if matches!(event, RowEvent::Previous) { p.prev_keyframe(mt) } else { p.next_keyframe(mt) });
                         at.map(|at| ("playhead.set", json!({"time": super::timeline_time_of(it, at).0})))
                     }
+                    // Mod: outside the clip the diamond only removes the key the playhead is on; it never adds one at the clip's edge
+                    RowEvent::ToggleKey if outside => {
+                        if p.is_some_and(|p| p.keyframes.iter().any(|k| k.time == mt)) {
+                            let mut args = args;
+                            args["mediaTime"] = json!(mt.0);
+                            Some(("effects.deleteKeyframe", args))
+                        } else {
+                            app.ui.status = tl!("Move the playhead inside the clip to add a keyframe.").to_string();
+                            None
+                        }
+                    }
                     RowEvent::ToggleKey => Some(("effects.addKeyframe", args)),
                     RowEvent::Reset | RowEvent::LabelDoubleClicked if mask.is_none() => Some(("effects.resetParam", args)),
                     RowEvent::Pressed if mask.is_none() => Some(("effects.select", json!({"clip": clip.0, "effect": idx}))),
@@ -406,7 +439,9 @@ mod tests {
                     _ => {}
                 }
             }
-            assert_eq!(params.len(), def.params.len(), "{}", def.id);
+            // Mod: Roto Matte's brush and its size live on the Program monitor's Roto bar, not in a row.
+            let on_the_roto_bar = |id: &str| def.id == "roto_matte" && matches!(id, "brush_mode" | "brush_radius");
+            assert_eq!(params.len(), def.params.iter().filter(|p| !on_the_roto_bar(p.id)).count(), "{}", def.id);
             for name in headings {
                 app.ui.collapsed_fx.push(group_key(item.id, 0, name));
                 let folded = build(&mut app);

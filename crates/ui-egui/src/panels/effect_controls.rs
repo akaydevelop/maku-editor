@@ -90,6 +90,12 @@ pub(crate) fn effect_time_now(it: &TrackItem, ph: Tick) -> Tick {
     it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)))
 }
 
+// Mod: the rows' own time. A playhead outside the clip stays outside, so the keys a trim or a razor kept there (#1055)
+// can be reached with the navigator and removed, and the value shown is the one at that time.
+pub(crate) fn effect_time_free(it: &TrackItem, ph: Tick) -> Tick {
+    it.effect_time_at(ph)
+}
+
 /// Select All in Effect Controls selects editable keys. If every key is inactive, the panel
 /// still consumes the shortcut so the Timeline keeps its clip selection (#1241, #6247).
 pub(crate) fn select_all_keyframes(app: &mut FilmcraftApp) -> bool {
@@ -124,7 +130,41 @@ pub(crate) fn select_all_keyframes(app: &mut FilmcraftApp) -> bool {
         return false;
     }
     app.ui.keyframe_selection = keys;
+    app.ui.keys_picked = true;
     true
+}
+
+/// Mod: what Copy, Cut and Paste do while Effect Controls has the focus (`id` is the Edit command pressed): the commands
+/// to run, or `None` when the panel has nothing of its own for the key and the Timeline's meaning stays. Keyframes picked
+/// last are what Copy and Cut take; otherwise the selected effect is (Copy takes every effect of the clip when none is
+/// selected). Paste puts back whichever of keyframes and effects was copied last, on the clips the panel shows.
+pub(crate) fn clipboard_commands(app: &FilmcraftApp, id: &str) -> Option<Vec<(&'static str, serde_json::Value)>> {
+    let state = &app.session.state;
+    let keys = (app.ui.keys_picked && !app.ui.keyframe_selection.is_empty()).then(|| json!({"keyframes": app.ui.keyframe_selection}));
+    let shown: Vec<u64> = selected_clips(app).iter().map(|(clip, _, _)| clip.0).collect();
+    match id {
+        "edit.copy" => match keys {
+            Some(keys) => Some(vec![("effects.copyKeyframes", keys)]),
+            None => (state.selected_effect.is_some() || !state.selection.is_empty()).then(|| vec![("effects.copy", json!({}))]),
+        },
+        "edit.cut" => {
+            if let Some(keys) = keys {
+                return Some(vec![("effects.cutKeyframes", keys)]);
+            }
+            // only a selected effect is cut, and Motion and the other fixed effects cannot leave their clip
+            let sel = state.selected_effect.as_ref().filter(|e| shown.contains(&e.clip.0))?;
+            let (_, it) = app.session.active_sequence()?.find_item(sel.clip)?;
+            let index = sel.index(&it.effects)?;
+            let mut run = vec![("effects.copy", json!({"clip": sel.clip.0, "index": index}))];
+            if !it.effects.get(index)?.def().is_some_and(|d| d.intrinsic) {
+                run.push(("effects.remove", json!({"clip": sel.clip.0, "index": index})));
+            }
+            Some(run)
+        }
+        _ if state.keyframe_clipboard.is_some() => Some(vec![("effects.pasteKeyframes", json!({"clips": shown}))]),
+        _ if state.effect_clipboard.is_some() => Some(vec![("effects.paste", json!({"clips": shown}))]),
+        _ => None,
+    }
 }
 
 /// The selected clip (video first) and the audio linked to it when that audio is selected or
@@ -220,6 +260,72 @@ fn stabilize_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, idx
     }
 }
 
+// Reuse lane marks, labels and navigation state between key crossings. PropertyRows still
+// paints live values, graphs, playhead, accessibility nodes and all interactive widgets.
+struct PlaybackRows {
+    project: std::sync::Weak<filmcraft_project::Project>,
+    signature: u64,
+    rows: Vec<rows::RowsBuild>,
+    lookup: std::collections::HashMap<craft::timeline::ui::RowKey, (usize, usize)>,
+}
+
+fn playback_rows(app: &mut FilmcraftApp, ctx: &egui::Context, clips: &[(ClipId, TrackItem, TrackKind)], ph: Tick) -> std::sync::Arc<PlaybackRows> {
+    use std::hash::{Hash, Hasher};
+    use std::sync::Arc;
+    let slot = egui::Id::unique("effect-controls-playback-rows");
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    let mut reuse = app.playback.playing;
+    if reuse {
+        app.ui.collapsed_fx.hash(&mut hash);
+        app.ui.expanded_fx.hash(&mut hash);
+        crate::i18n::generation().hash(&mut hash);
+        app.session.state.active_sequence.hash(&mut hash);
+        for (id, it, kind) in clips {
+            id.0.hash(&mut hash);
+            (*kind == TrackKind::Video).hash(&mut hash);
+            app.session.state.selected_effect.as_ref().filter(|s| s.clip == *id).and_then(|s| s.index(&it.effects)).hash(&mut hash);
+            let mt = effect_time_free(it, ph);
+            for e in &it.effects {
+                // Mask icons and responsive graphic controls can depend on interpolated values.
+                if !e.masks.is_empty() || filmcraft_project::graphic::is_layer(e) {
+                    reuse = false;
+                    break;
+                }
+                for param in e.params.values().filter(|p| p.is_animated()) {
+                    let i = param.keyframes.partition_point(|k| k.time < mt);
+                    i.hash(&mut hash);
+                    param.keyframes.get(i).is_some_and(|k| k.time == mt).hash(&mut hash);
+                }
+            }
+        }
+    }
+    let signature = hash.finish();
+    if reuse
+        && let Some(last) = ctx.data(|d| d.get_temp::<Arc<PlaybackRows>>(slot))
+        && last.signature == signature
+        && last.project.ptr_eq(&Arc::downgrade(&app.session.project))
+    {
+        return last;
+    }
+    let mut rows = Vec::new();
+    let mut lookup = std::collections::HashMap::new();
+    for (clip, item, _) in clips {
+        let mut build = rows::RowsBuild::default();
+        rows::effect_rows(app, &mut build, *clip, item, effect_time_free(item, ph));
+        for (index, row) in build.infos.iter().enumerate() {
+            lookup.insert(row.key, (rows.len(), index));
+        }
+        rows.push(build);
+    }
+    let layout = Arc::new(PlaybackRows { project: Arc::downgrade(&app.session.project), signature, rows, lookup });
+    if reuse {
+        ctx.data_mut(|d| d.insert_temp(slot, layout.clone()));
+    } else {
+        ctx.data_mut(|d| d.remove::<Arc<PlaybackRows>>(slot));
+    }
+    layout
+}
+
 fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(ClipId, TrackItem, TrackKind)]) {
     use craft::behavior::IconId;
     use craft::theme::ControlSize;
@@ -255,6 +361,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
     let start = it.start;
     let end = start + Tick(it.duration.0.max(1));
     let range = TimeRange::from_bounds(start, end);
+    let last_frame = (end - seq.settings.frame_rate.sane().frame_duration()).max(start);
     let list = list_width(if app.ui.effect_controls_split > 0.0 { app.ui.effect_controls_split } else { rect.width() * 0.58 }, rect.width());
     let playhead = app.session.playhead();
     let seq_name = seq_name(app);
@@ -268,19 +375,15 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
         source: None,
         ..Default::default()
     }];
-    let mut builds = Vec::new();
-    for (clip, item, _) in clips {
-        let mut build = rows::RowsBuild::default();
-        rows::effect_rows(app, &mut build, *clip, item, effect_time_now(item, playhead));
-        builds.push(build);
-    }
+    let layout = playback_rows(app, ui.ctx(), clips, playhead);
+    let builds = &layout.rows;
     fn with_keys<'a>(row: &PropertyRowInfo<'static>, marks: &'a [craft::timeline::ui::KeyframeMark]) -> PropertyRowInfo<'a> {
         let row: PropertyRowInfo<'a> = row.clone();
         row.keys(marks)
     }
     let mut infos = Vec::new();
     let heading_key = |clip: ClipId, kind: TrackKind| rows::row_key(clip, &rows::RowContent::Heading(kind));
-    for ((clip, _, kind), build) in clips.iter().zip(&builds) {
+    for ((clip, _, kind), build) in clips.iter().zip(builds) {
         let heading = if *kind == TrackKind::Video { tl!("Video") } else { tl!("Audio") };
         infos.push(PropertyRowInfo::new(heading_key(*clip, *kind), RowKind::Heading, heading));
         infos.extend(build.infos.iter().zip(&build.lanes).map(|(row, lane)| with_keys(row, &lane.marks)));
@@ -291,6 +394,9 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
     for mark in builds.iter().flat_map(|b| &b.lanes).flat_map(|l| l.marks.iter()) {
         key_targets.push(mark.time);
     }
+    // TimelineRuler removes one target equal to the current playhead (`moving == Moving::Playhead`);
+    // including `playhead` keeps any keyframe at the same time from disappearing on the next frame.
+    key_targets.push(playhead);
     let selection = keys::selection(app);
     let video_hint_row = clips
         .iter()
@@ -337,9 +443,13 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             let shown = area.view(app);
             let mut view = shown;
             let lane_playhead = area.playhead(playhead);
+            // A keyframe or ruler drag is measured in points, so the view keeps still under a press: an edge
+            // auto-scroll or zoom would bump the strip/lanes beneath the pointer and snap back on `area.keep`.
+            let still = ui.input(|i| i.pointer.any_down());
+            let strip_view = if still { Bind::given(view) } else { Bind::bound(&mut view) };
             // the playhead's line crosses the ruler and the clip bar, as it runs on down the lanes
             let overlay = Overlay::default();
-            let strip = TimelineView::new(tl!("Effect Controls"), Bind::bound(&mut view), format, end)
+            let strip = TimelineView::new(tl!("Effect Controls"), strip_view, format, end)
                 .strip()
                 .follow(FollowMode::None, false, lane_playhead)
                 .header_extent(list)
@@ -367,7 +477,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                         for event in &ruler.playhead.events {
                             if let Some(time) = event.value() {
                                 app.stop_for_scrub();
-                                app.session.set_playhead(*time);
+                                app.session.set_playhead((*time).clamp(range.start, last_frame));
                             }
                         }
                         ClipLane::new(&info).tool(None).fill(ClipFill::Neutral).size(ControlSize::Sm).show(ui);
@@ -383,9 +493,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                 overlay.panes(lanes, lanes.left());
                 lanes_rect = lanes;
             });
-            // A keyframe drag is measured in points, so the lanes keep still under a press: a scroll at their edge or a
-            // zoom would leave the keyframe behind the pointer.
-            let still = ui.input(|i| i.pointer.any_down());
+            view = area.inside(view);
             let lanes_view = if still { Bind::given(view) } else { Bind::bound(&mut view) };
             let output = PropertyRows::new(tl!("Effect properties"), &infos, &selection, Bind::bound(&mut drag), lanes_view, format, end)
                 .playhead(lane_playhead)
@@ -397,9 +505,9 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                         IconButton::new(IconId::new("info")).label(hint).tooltip(hint).automation_key("effectControls.graphicTimeHint").show(ui);
                         return;
                     }
-                    for ((clip, item, _), build) in clips.iter().zip(&builds) {
-                        let Some(index) = build.infos.iter().position(|row| row.key == key) else { continue };
-                        let Some(content) = build.content.get(index) else { continue };
+                    if let Some(&(group, index)) = layout.lookup.get(&key) {
+                        let (clip, item, _) = &clips[group];
+                        let content = &builds[group].content[index];
                         match content {
                             rows::RowContent::CustomSetup { effect } if matches!(cell, Cell::Content) => {
                                 if let Some(e) = item.effects.get(*effect) {
@@ -441,13 +549,13 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                 crate::panels::masks::mask_cell(app, ui, *clip, content);
                             }
                             rows::RowContent::Param { effect, mask, param } | rows::RowContent::Detail { effect, mask, param, .. } => {
-                                let Some(e) = item.effects.get(*effect) else { continue };
+                                let Some(e) = item.effects.get(*effect) else { return };
                                 let pd = if mask.is_some() {
                                     filmcraft_project::mask::mask_param_defs().iter().find(|p| p.id == *param)
                                 } else {
                                     e.def().and_then(|d| d.param(param))
                                 };
-                                let Some(pd) = pd else { continue };
+                                let Some(pd) = pd else { return };
                                 let p = match mask {
                                     Some(m) => e.masks.get(*m).and_then(|m| m.param(param)),
                                     None => e.params.get(*param),
@@ -456,7 +564,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                     if mask.is_none() && e.effect == "warp_stabilizer" && pd.id == "stabilize" {
                                         stabilize_button(app, ui, *clip, *effect, e);
                                     } else {
-                                        let value = p.value_at(effect_time_now(item, playhead));
+                                        let value = p.value_at(effect_time_free(item, playhead));
                                         values::show(app, ui, &values::ParamTarget::Effect { clip: *clip, idx: *effect, mask: *mask }, pd, &value);
                                     }
                                 } else if let rows::RowContent::Detail { speed, .. } = content {
@@ -466,14 +574,13 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                             }
                             _ => {}
                         }
-                        break;
                     }
                 });
             keyframes.set(Some(Keyframes { area, shown, view, lanes: lanes_rect, playhead: lane_playhead }));
             if let Some(width) = output.list_width.as_ref().and_then(|event| event.value()) {
                 app.ui.effect_controls_split = list_width(*width, rect.width());
             }
-            for ((clip, item, _), build) in clips.iter().zip(&builds) {
+            for ((clip, item, _), build) in clips.iter().zip(builds) {
                 rows::handle_events(app, ui, *clip, item, &output, build);
             }
             // Alt held for the drag: Premiere copies the keys instead of moving them. The
@@ -576,6 +683,93 @@ mod lane_tests {
             harness.step();
             assert!(harness.query_by(|node| node.author_id() == Some("effectControls.ruler")).is_some());
         }
+    }
+
+    #[test]
+    fn scrubbing_effect_controls_ruler_clamps_to_clip_and_stays_snapped_to_keyframe() {
+        use egui_kittest::kittest::Queryable as _;
+
+        let _english = crate::i18n::English::hold();
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let it = session.active_sequence().unwrap().video_tracks[0].items[1].clone();
+        let clip = it.id;
+        let key_time = it.start + Tick(it.duration.0 * 3 / 4);
+        session.execute("playhead.set", json!({"time": key_time.0})).unwrap();
+        session.execute("effects.addKeyframe", json!({"clip": clip.0, "effect": "motion", "param": "scale"})).unwrap();
+        session.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+        let mt = session.active_sequence().unwrap().find_item(clip).unwrap().1.effect("motion").unwrap().param("scale").unwrap().keyframes[0].time;
+        let expected_key_time = timeline_time_of(&it, mt);
+        let app = FilmcraftApp::new(session, &egui::Context::default());
+        let mut harness = ui_harness(vec2(1200.0, 500.0), app, |ui, app| {
+            let rect = ui.available_rect_before_wrap();
+            show(app, ui, rect);
+        });
+        let step_with = |harness: &mut egui_kittest::Harness<'static, FilmcraftApp>, events: Vec<egui::Event>| {
+            harness.input_mut().events.extend(events);
+            let ctx = harness.ctx.clone();
+            crate::framework::before_input(&ctx, harness.state_mut());
+            ctx.request_repaint();
+            harness.step();
+        };
+        for _ in 0..2 {
+            step_with(&mut harness, Vec::new());
+        }
+        let ruler_rect = harness.query_by(|node| node.author_id() == Some("effectControls.ruler")).expect("ruler").rect();
+        let y = ruler_rect.center().y;
+        // Dragging past the clip's right edge and left edge clamps the playhead inside the clip and keeps the zoom settled.
+        let mid = ruler_rect.center();
+        step_with(
+            &mut harness,
+            vec![
+                egui::Event::PointerMoved(mid),
+                egui::Event::PointerButton { pos: mid, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
+            ],
+        );
+        let frame = harness.state().session.active_sequence().unwrap().settings.frame_rate.sane().frame_duration();
+        let last_frame = (it.end() - frame).max(it.start);
+        for x in [ruler_rect.right() + 40.0, ruler_rect.right() + 50.0, ruler_rect.left() - 40.0] {
+            let p = egui::pos2(x, y);
+            step_with(&mut harness, vec![egui::Event::PointerMoved(p)]);
+            let ph = harness.state().session.playhead();
+            assert!((it.start..=last_frame).contains(&ph), "playhead {ph:?} stayed inside clip {:?}..={:?}", it.start, last_frame);
+            assert!(harness.state().ui.keyframe_zoom.is_none(), "scrubbing near the edge must not bump the fitted view");
+        }
+        step_with(
+            &mut harness,
+            vec![egui::Event::PointerButton {
+                pos: egui::pos2(ruler_rect.left() - 40.0, y),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            }],
+        );
+
+        // Shift-scrubbing near a keyframe snaps to it and stays snapped across consecutive frames without oscillating.
+        let key_node = format!("effectControls.motion.scale.keyframe.{}", mt.0);
+        let key_x = harness.query_by(|node| node.author_id() == Some(key_node.as_str())).expect("keyframe mark").rect().center().x;
+        let shift = egui::Modifiers::SHIFT;
+        let start_pos = egui::pos2(ruler_rect.left() + 10.0, y);
+        step_with(
+            &mut harness,
+            vec![
+                egui::Event::ModifiersChanged(shift),
+                egui::Event::PointerMoved(start_pos),
+                egui::Event::PointerButton { pos: start_pos, button: egui::PointerButton::Primary, pressed: true, modifiers: shift },
+            ],
+        );
+        for dx in [0.0, 1.0, 2.0, 3.0] {
+            let p = egui::pos2(key_x + dx, y);
+            step_with(&mut harness, vec![egui::Event::ModifiersChanged(shift), egui::Event::PointerMoved(p)]);
+            assert_eq!(harness.state().session.playhead(), expected_key_time, "playhead stayed snapped at dx={dx}");
+        }
+        step_with(
+            &mut harness,
+            vec![
+                egui::Event::PointerButton { pos: egui::pos2(key_x + 3.0, y), button: egui::PointerButton::Primary, pressed: false, modifiers: shift },
+                egui::Event::ModifiersChanged(Default::default()),
+            ],
+        );
     }
 }
 
@@ -715,6 +909,29 @@ mod frame_hold_tests {
         let (a, b) = (it.moving_source_time_at(it.start), it.moving_source_time_at(it.end() - Tick(1)));
         let e = it.effects.iter_mut().find(|e| e.effect == effect).unwrap();
         e.params.insert(param.into(), Param { value: from.clone(), keyframes: vec![Keyframe::new(a, from), Keyframe::new(b, to)] });
+    }
+
+    #[test]
+    fn playback_reuses_rows_only_between_key_crossings() {
+        use std::sync::Arc;
+        let ctx = egui::Context::default();
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let mut clip = session.active_sequence().unwrap().video_tracks[0].items[0].clone();
+        animate(&mut clip, "motion", "scale", ParamValue::Float(100.), ParamValue::Float(125.));
+        let start = clip.start;
+        let clips = [(clip.id, clip, TrackKind::Video)];
+        let mut editor = FilmcraftApp::new(session, &ctx);
+        editor.playback.playing = true;
+        let key = playback_rows(&mut editor, &ctx, &clips, start);
+        let between = playback_rows(&mut editor, &ctx, &clips, start + Tick(1));
+        assert!(!Arc::ptr_eq(&key, &between));
+        assert!(Arc::ptr_eq(&between, &playback_rows(&mut editor, &ctx, &clips, start + Tick(2))));
+        editor.ui.collapsed_fx.push(format!("{}:0", clips[0].0.0));
+        assert!(!Arc::ptr_eq(&between, &playback_rows(&mut editor, &ctx, &clips, start + Tick(2))));
+        editor.playback.playing = false;
+        let paused = playback_rows(&mut editor, &ctx, &clips, start);
+        assert!(!Arc::ptr_eq(&paused, &playback_rows(&mut editor, &ctx, &clips, start)));
     }
 
     /// A V1 clip and an A1 clip under the playhead, their effects animated from

@@ -201,8 +201,8 @@ fn gpu_blend_modes_match_cpu() {
             layers: vec![
                 // opaque YUV on the left, a partially transparent ramp on the right; the top-right
                 // corner stays empty (destination alpha 0)
-                PlanLayer { frame: yuv_frame(640, 360), matrix: Affine::scale(0.35, 0.5), opacity: 1.0, blend: Blend::Normal, fx: None, input: None },
-                PlanLayer { frame: base.clone(), matrix: Affine::translate(200.0, 40.0), opacity: 0.9, blend: Blend::Normal, fx: None, input: None },
+                PlanLayer::new(yuv_frame(640, 360), Affine::scale(0.35, 0.5), 1.0, Blend::Normal),
+                PlanLayer::new(base.clone(), Affine::translate(200.0, 40.0), 0.9, Blend::Normal),
                 PlanLayer {
                     frame: top.clone(),
                     matrix: Affine::motion(Vec2::new(170.0, 95.0), Vec2::new(1.1, 1.1), 17.0, Vec2::new(80.0, 60.0)),
@@ -210,6 +210,7 @@ fn gpu_blend_modes_match_cpu() {
                     blend: mode,
                     fx: None,
                     input: None,
+                    motion_samples: Vec::new(),
                 },
                 PlanLayer {
                     frame: demo.clone(),
@@ -218,6 +219,7 @@ fn gpu_blend_modes_match_cpu() {
                     blend: mode,
                     fx: None,
                     input: None,
+                    motion_samples: Vec::new(),
                 },
             ],
         };
@@ -275,10 +277,7 @@ fn gpu_blend_edge_cases_match_cpu() {
             let plan = FramePlan::Layers {
                 width: n,
                 height: n,
-                layers: vec![
-                    PlanLayer { frame: back.clone(), matrix: Affine::IDENTITY, opacity: 1.0, blend: Blend::Normal, fx: None, input: None },
-                    PlanLayer { frame: src.clone(), matrix: Affine::IDENTITY, opacity, blend: mode, fx: None, input: None },
-                ],
+                layers: vec![PlanLayer::new(back.clone(), Affine::IDENTITY, 1.0, Blend::Normal), PlanLayer::new(src.clone(), Affine::IDENTITY, opacity, mode)],
             };
             let cpu = execute_cpu(&plan);
             c.composite(&plan);
@@ -317,8 +316,8 @@ fn gpu_dissolve_pattern_is_exact() {
             width: w,
             height: h,
             layers: vec![
-                PlanLayer { frame: red.clone(), matrix: Affine::scale(w as f64, h as f64), opacity: 1.0, blend: Blend::Normal, fx: None, input: None },
-                PlanLayer { frame: white.clone(), matrix: Affine::scale(w as f64, h as f64), opacity: op, blend: Blend::Dissolve, fx: None, input: None },
+                PlanLayer::new(red.clone(), Affine::scale(w as f64, h as f64), 1.0, Blend::Normal),
+                PlanLayer::new(white.clone(), Affine::scale(w as f64, h as f64), op, Blend::Dissolve),
             ],
         };
         let cpu = execute_cpu(&plan).over_black_rgba8();
@@ -344,7 +343,7 @@ fn normal_fast_path_and_blend_layers_off_output() {
     };
     let mut c = GpuCompositor::new(&dev, &q);
     let grey = Arc::new(VideoFrame::rgba_f32(4, 4, vec![0.2; 64]));
-    let layer = |m: Affine, blend: Blend| PlanLayer { frame: grey.clone(), matrix: m, opacity: 1.0, blend, fx: None, input: None };
+    let layer = |m: Affine, blend: Blend| PlanLayer { frame: grey.clone(), matrix: m, opacity: 1.0, blend, fx: None, input: None, motion_samples: Vec::new() };
     let normal = FramePlan::Layers { width: 32, height: 16, layers: vec![layer(Affine::scale(8.0, 4.0), Blend::Normal)] };
     c.composite(&normal);
     assert!(c.backdrop.is_none());
@@ -377,10 +376,125 @@ fn quad_bounds_clamps_and_handles_non_finite() {
         blend: Blend::Screen,
         fx: None,
         input: None,
+        motion_samples: Vec::new(),
     };
     assert_eq!(quad_bounds(&l(Affine::translate(5.0, 5.0)), 100, 100), Some((4, 4, 12, 12)));
     assert_eq!(quad_bounds(&l(Affine::translate(-5.0, 95.0)), 100, 100), Some((0, 94, 6, 6)));
     assert_eq!(quad_bounds(&l(Affine::translate(f64::NAN, 0.0)), 100, 100), Some((0, 0, 100, 100)));
     assert_eq!(quad_bounds(&l(Affine::scale(f64::INFINITY, 1.0)), 100, 100), Some((0, 0, 100, 100)));
     assert_eq!(quad_bounds(&l(Affine::translate(-50.0, 0.0)), 100, 100), None);
+}
+
+#[test]
+fn shutter_samples_cover_their_combined_bounds_and_blend_once() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let (w, h) = (24, 16);
+    let back = Arc::new(VideoFrame::rgba_f32(w, h, [0.125, 0.25, 0.125, 0.5].repeat((w * h) as usize)));
+    let src = Arc::new(VideoFrame::rgba_f32(4, 4, [0.375, 0.125, 0.0, 0.5].repeat(16)));
+    let mut compositor = GpuCompositor::new(&dev, &q);
+    for blend in [Blend::Normal, Blend::Screen] {
+        let plan = FramePlan::Layers {
+            width: w as usize,
+            height: h as usize,
+            layers: vec![
+                PlanLayer::new(back.clone(), Affine::IDENTITY, 1.0, Blend::Normal),
+                PlanLayer {
+                    motion_samples: vec![
+                        Affine::translate(1.25, 3.25),
+                        Affine::translate(4.0, 3.0).then_apply(&Affine::scale(1.5, 1.5)),
+                        Affine::translate(15.0, 6.0).then_apply(&Affine::scale(2.0, 2.0)),
+                    ],
+                    ..PlanLayer::new(src.clone(), Affine::translate(4.0, 3.0), 0.75, blend)
+                },
+            ],
+        };
+        let expected = execute_cpu(&plan);
+        compositor.composite(&plan);
+        let actual = read_accum(&compositor);
+        let worst = expected.px.iter().zip(&actual).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(worst < 2e-3, "{blend:?}: maximum premultiplied difference {worst}");
+    }
+}
+
+#[test]
+fn the_shader_samples_table_holds_every_preview_sample() {
+    let want = format!("array<MotionSample, {}>", filmcraft_render::MOTION_BLUR_PREVIEW_SAMPLES);
+    assert!(include_str!("composite.wgsl").contains(&want), "composite.wgsl must declare {want}");
+}
+
+/// A placement per sample of a shutter: the picture moving right and growing, as Motion keyframes do.
+fn shutter(n: usize, travel: f64) -> Vec<Affine> {
+    (0..n)
+        .map(|i| {
+            let u = i as f64 / (n - 1) as f64;
+            Affine::scale(1.0 + 0.1 * u, 1.0 + 0.1 * u).then_apply(&Affine::translate(8.0 + travel * u, 10.0))
+        })
+        .collect()
+}
+
+#[test]
+fn a_full_preview_shutter_matches_the_cpu_average() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let (w, h) = (96u32, 64u32);
+    let src = ramp_layer(40, 30, 2);
+    let mut compositor = GpuCompositor::new(&dev, &q);
+    for n in [3, filmcraft_render::MOTION_BLUR_PREVIEW_SAMPLES] {
+        let plan = FramePlan::Layers {
+            width: w as usize,
+            height: h as usize,
+            layers: vec![PlanLayer { motion_samples: shutter(n, 24.0), ..PlanLayer::new(src.clone(), Affine::translate(8.0, 10.0), 1.0, Blend::Normal) }],
+        };
+        let expected = execute_cpu(&plan);
+        compositor.composite(&plan);
+        let actual = read_accum(&compositor);
+        // The sample edges differ by sub-pixel coverage, so the mean is compared; the worst is reported.
+        let worst = expected.px.iter().zip(&actual).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        let mean = expected.px.iter().zip(&actual).map(|(a, b)| (a - b).abs() as f64).sum::<f64>() / actual.len() as f64;
+        assert!(mean < 4e-3, "{n} samples: mean premultiplied difference {mean} (worst {worst})");
+    }
+}
+
+/// A 4000x4000 still shown at 1/2 resolution is a 2000x2000 texture; the GPU draws every shutter
+/// sample in one pass, so a frame costs about what one plain frame does.
+#[test]
+fn a_reduced_still_with_a_full_shutter_draws_fast_on_the_gpu() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let (w, h) = (960u32, 540u32);
+    let frame = ramp_layer(2000, 2000, 0);
+    let place = |samples: Vec<Affine>| FramePlan::Layers {
+        width: w as usize,
+        height: h as usize,
+        layers: vec![PlanLayer { motion_samples: samples, ..PlanLayer::new(frame.clone(), Affine::scale(0.5, 0.5), 1.0, Blend::Normal) }],
+    };
+    let blurred = place(
+        (0..filmcraft_render::MOTION_BLUR_PREVIEW_SAMPLES).map(|i| Affine::scale(0.5, 0.5).then_apply(&Affine::translate(i as f64 * 1.2, 0.0))).collect(),
+    );
+    let plain = place(Vec::new());
+    let mut compositor = GpuCompositor::new(&dev, &q);
+    let mut time = |plan: &FramePlan| {
+        compositor.composite(plan);
+        let _ = dev.poll(wgpu::PollType::wait_indefinitely());
+        let start = std::time::Instant::now();
+        for _ in 0..20 {
+            compositor.composite(plan);
+            let _ = dev.poll(wgpu::PollType::wait_indefinitely());
+        }
+        start.elapsed() / 20
+    };
+    let (plain_time, blurred_time) = (time(&plain), time(&blurred));
+    eprintln!("2000x2000 texture to 960x540: plain {plain_time:?}, {} samples {blurred_time:?}", filmcraft_render::MOTION_BLUR_PREVIEW_SAMPLES);
+    let cpu = std::time::Instant::now();
+    let _ = execute_cpu(&blurred);
+    let cpu = cpu.elapsed();
+    eprintln!("same frame on the CPU: {cpu:?}");
+    assert!(blurred_time < cpu, "GPU {blurred_time:?} vs CPU {cpu:?}");
 }

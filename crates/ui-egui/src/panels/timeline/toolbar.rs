@@ -30,12 +30,32 @@ pub(crate) fn nest(ui: &mut Ui, on: bool) -> Response {
         .response
 }
 
+/// Mod (`5B`): compact toolbar toggle (`CC (N)`) that hides all caption tracks in the Timeline (`0 px`)
+/// when toggled off to reclaim vertical space for video and audio editing. Only shown when the active
+/// sequence has at least one caption track.
+pub(crate) fn captions(ui: &mut Ui, shown: bool, count: usize) -> Response {
+    let tip =
+        if shown { tlf!("Hide caption tracks in Timeline ({count})", count = count) } else { tlf!("Show caption tracks in Timeline ({count})", count = count) };
+    ToggleButton::new(tip, Bind::given(shown))
+        .icon(IconSpec::svg(IconId::new("captions")))
+        .icon_only()
+        .automation_key("timeline.toggle.captions")
+        .show(ui)
+        .edit
+        .response
+}
+
 /// Maps what the framework's toolbar buttons reported to engine commands. The commands toggle, so no
 /// `on` parameter is sent.
 pub(crate) fn after(app: &mut FilmcraftApp, ctx: &egui::Context, toolbar: &TimelineToolbar) {
-    // The lead slot's members come back in the order `toolbar_lead` returned them: Nest first.
+    // The lead slot's members come back in the order `toolbar_lead` returned them: Nest first, then CC (if shown).
     if toolbar.lead.first().is_some_and(Response::clicked) {
         run(app, "sequence.nestSequences", json!({}));
+    }
+    if toolbar.lead.get(1).is_some_and(Response::clicked) {
+        app.ui.timeline.show_captions = !app.ui.timeline.show_captions;
+        app.tl.replay.clear();
+        ctx.request_repaint();
     }
     if toolbar.snap.value().is_some() {
         run(app, "sequence.snap", json!({}));

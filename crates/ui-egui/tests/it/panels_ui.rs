@@ -77,8 +77,15 @@ impl Driver {
 fn every_panel_opens_from_the_window_menu() {
     let mut d = Driver::demo();
     let menu = d.ok("ui.menu.list", json!({}));
-    let window: Vec<String> =
-        menu.as_array().unwrap().iter().filter(|m| m["path"] == json!(["Window"])).filter_map(|m| m["label"].as_str().map(str::to_string)).collect();
+    // Mod: Maku groups secondary panels under `Window ▸ More Panels`, `Audio Panels`, and
+    // `Color and Graphics` submenus, so search Window and its submenus recursively.
+    let window: Vec<String> = menu
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["path"].as_array().is_some_and(|path| path.first() == Some(&json!("Window"))))
+        .filter_map(|m| m["label"].as_str().map(str::to_string))
+        .collect();
     for p in ["Events", "Video Scopes", "Metadata", "Progress", "Project Notes", "Reference Monitor", "Timecode"] {
         assert!(window.iter().any(|w| w == p), "{p} not in Window: {window:?}");
     }

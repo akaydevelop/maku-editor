@@ -4,8 +4,9 @@
 
 use craft::ui::list::EventLevel;
 use filmcraft_engine::panels::Level;
-use filmcraft_scopes::{Brightness, ColorSpace, ParadeType, Scale, ScopeKind, Targets, WaveformType};
+use filmcraft_scopes::ScopeKind;
 use filmcraft_time::TimeDisplay;
+pub use maku_ui_color::scopes::ScopesState;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -28,86 +29,6 @@ pub enum InspectorSource {
     #[default]
     Project,
     Timeline,
-}
-
-/// Video Scopes settings (the wrench / right-click menu and the footer).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct ScopesState {
-    /// The scopes shown, in layout order.
-    pub shown: Vec<ScopeKind>,
-    pub waveform_type: WaveformType,
-    pub parade_type: ParadeType,
-    pub color_space: ColorSpace,
-    pub brightness: Brightness,
-    /// The bit-depth dropdown: 8 Bit, Float or HDR.
-    pub scale: Scale,
-    /// Clamp Signal.
-    pub clamp: bool,
-    /// YUV vectorscope targets (75 % / 100 %).
-    pub targets: Targets,
-    /// The preset last applied ("" = custom).
-    pub preset: String,
-}
-
-impl Default for ScopesState {
-    fn default() -> Self {
-        ScopesState {
-            shown: vec![ScopeKind::Parade],
-            waveform_type: WaveformType::Rgb,
-            parade_type: ParadeType::Rgb,
-            color_space: ColorSpace::Auto,
-            brightness: Brightness::Normal,
-            scale: Scale::Bits8,
-            clamp: true,
-            targets: Targets::Percent75,
-            preset: String::new(),
-        }
-    }
-}
-
-/// A scopes layout preset: (name, scopes, waveform type, parade type, scale, clamp).
-pub type ScopePreset = (&'static str, &'static [ScopeKind], WaveformType, ParadeType, Scale, bool);
-
-/// The Presets submenu (our own names).
-pub const SCOPE_PRESETS: [ScopePreset; 8] = {
-    use ScopeKind::*;
-    [
-        ("Waveform (RGB)", &[Waveform], WaveformType::Rgb, ParadeType::Rgb, Scale::Bits8, true),
-        ("Waveform (Luma)", &[Waveform], WaveformType::Luma, ParadeType::Rgb, Scale::Bits8, true),
-        ("Parade (RGB)", &[Parade], WaveformType::Rgb, ParadeType::Rgb, Scale::Bits8, true),
-        ("Vectorscope (YUV)", &[VectorscopeYuv], WaveformType::Rgb, ParadeType::Rgb, Scale::Bits8, true),
-        ("Vectorscope + Waveform YC", &[VectorscopeYuv, Waveform], WaveformType::Yc, ParadeType::Rgb, Scale::Bits8, true),
-        ("Four Scopes (YUV, float, no clamp)", &[VectorscopeYuv, Histogram, Parade, Waveform], WaveformType::Yc, ParadeType::Yuv, Scale::Float, false),
-        ("Four Scopes (RGB, 8 bit)", &[VectorscopeYuv, Histogram, Parade, Waveform], WaveformType::Rgb, ParadeType::Rgb, Scale::Bits8, true),
-        ("HLS Vectorscope + Histogram", &[VectorscopeHls, Histogram], WaveformType::Rgb, ParadeType::Rgb, Scale::Bits8, true),
-    ]
-};
-
-impl ScopesState {
-    pub fn apply_preset(&mut self, name: &str) -> bool {
-        let Some(p) = SCOPE_PRESETS.iter().find(|p| p.0.eq_ignore_ascii_case(name)) else { return false };
-        self.shown = p.1.to_vec();
-        self.waveform_type = p.2;
-        self.parade_type = p.3;
-        self.scale = p.4;
-        self.clamp = p.5;
-        self.preset = p.0.to_string();
-        true
-    }
-    /// Show or hide a scope (the last one cannot be hidden).
-    pub fn toggle(&mut self, k: ScopeKind) {
-        if let Some(i) = self.shown.iter().position(|x| *x == k) {
-            if self.shown.len() > 1 {
-                self.shown.remove(i);
-            }
-        } else {
-            // keep the menu's order
-            self.shown.push(k);
-            self.shown.sort_by_key(|x| ScopeKind::ALL.iter().position(|a| a == x));
-        }
-        self.preset.clear();
-    }
 }
 
 /// What a Timecode panel row measures.

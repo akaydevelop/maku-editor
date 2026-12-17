@@ -159,7 +159,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Scratch Disks…",
             &["File", "Project Settings"],
             None,
-            r#"{"captured":path|null?,"videoPreviews":path|null?,"audioPreviews":path|null?,"autoSave":path|null?}"#,
+            r#"{"renderInPlace":path|null?,"captured":path|null?,"videoPreviews":path|null?,"audioPreviews":path|null?,"autoSave":path|null?}"#,
             always,
             project_settings_scratch,
         ),
@@ -806,6 +806,7 @@ pub fn closure(p: &Project, roots: &[ItemId]) -> BTreeSet<ItemId> {
         if !keep.insert(id) {
             continue;
         }
+        todo.extend(it.rendered_nest_source());
         match &it.kind {
             ItemKind::Subclip { parent, .. } => todo.push(*parent),
             ItemKind::Script(doc) => {
@@ -1044,6 +1045,7 @@ pub fn scratch_paths(s: &Session) -> Value {
     };
     json!({
         "captured": {"setting": sc.captured, "path": scratch(&sc.captured)},
+        "renderInPlace": {"setting": sc.render_in_place, "path": render_directory(s)},
         "videoPreviews": {"setting": sc.video_previews, "path": previews_dir(s).map(|d| d.to_string_lossy().to_string()).unwrap_or_else(|| same(&sc.video_previews))},
         "audioPreviews": {"setting": sc.audio_previews, "path": scratch(&sc.audio_previews)},
         "autoSave": {"setting": sc.auto_save, "path": auto_save},
@@ -1123,7 +1125,7 @@ pub(crate) fn remember_scratch_folders(s: &mut Session, dirs: &[String]) {
 /// FilmCraft will not write to (see [`trusted_scratch`]).
 pub(crate) fn warn_untrusted_scratch(s: &mut Session) {
     let sc = &s.project.settings.scratch;
-    let ignored: Vec<String> = [&sc.auto_save, &sc.video_previews, &sc.captured, &sc.audio_previews]
+    let ignored: Vec<String> = [&sc.render_in_place, &sc.auto_save, &sc.video_previews, &sc.captured, &sc.audio_previews]
         .into_iter()
         .filter_map(|d| d.as_deref().filter(|d| !d.is_empty()))
         .filter(|d| trusted_scratch(Some(d), s.path.as_deref(), &s.prefs.auto_save.scratch_folders).is_none())
@@ -1141,12 +1143,23 @@ pub(crate) fn warn_untrusted_scratch(s: &mut Session) {
     ));
 }
 
+pub fn render_directory(s: &Session) -> Option<std::path::PathBuf> {
+    trusted_scratch(s.project.settings.scratch.render_in_place.as_deref(), s.path.as_deref(), &s.prefs.auto_save.scratch_folders)
+        .or_else(|| std::path::Path::new(s.path.as_deref()?).parent().map(std::path::Path::to_path_buf))
+        .or_else(crate::autosave::default_data_dir)
+        .map(|dir| dir.join("Maku Renders"))
+}
+
 fn project_settings_scratch(s: &mut Session, p: &Value) -> Result<Value> {
     let mut sc = s.project.settings.scratch.clone();
     let mut chosen = Vec::new();
-    for (k, slot) in
-        [("captured", &mut sc.captured), ("videoPreviews", &mut sc.video_previews), ("audioPreviews", &mut sc.audio_previews), ("autoSave", &mut sc.auto_save)]
-    {
+    for (k, slot) in [
+        ("renderInPlace", &mut sc.render_in_place),
+        ("captured", &mut sc.captured),
+        ("videoPreviews", &mut sc.video_previews),
+        ("audioPreviews", &mut sc.audio_previews),
+        ("autoSave", &mut sc.auto_save),
+    ] {
         match p.get(k) {
             None => {}
             Some(Value::Null) => *slot = None,

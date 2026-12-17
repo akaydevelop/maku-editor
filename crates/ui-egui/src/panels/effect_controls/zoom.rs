@@ -47,7 +47,7 @@ impl KeyframeArea {
     }
 
     /// `view` kept inside the clip: never wider than it, nor past its ends.
-    fn inside(&self, view: TimeView) -> TimeView {
+    pub(super) fn inside(&self, view: TimeView) -> TimeView {
         let fit = self.fit();
         if !(view.points_per_second.is_finite() && view.points_per_second > fit.points_per_second) {
             return fit;

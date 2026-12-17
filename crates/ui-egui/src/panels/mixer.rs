@@ -20,11 +20,10 @@
 //! control per strip.
 
 use filmcraft_engine::mixer::strip_label;
-use filmcraft_project::mixer::{
-    FADER_MAX_DB, FADER_MIN_DB, LANE_MUTE, LANE_PAN, LANE_PAN51_CENTER, LANE_PAN51_LFE, LANE_PAN51_X, LANE_PAN51_Y, LANE_VOLUME, MASTER_STRIP,
-};
+use filmcraft_project::mixer::{FADER_MIN_DB, LANE_MUTE, LANE_PAN, LANE_PAN51_CENTER, LANE_PAN51_LFE, LANE_PAN51_X, LANE_PAN51_Y, LANE_VOLUME, MASTER_STRIP};
 use filmcraft_project::{AutomationMode, InputMap, Sequence, Track, TrackId};
 use filmcraft_time::format_time;
+pub(crate) use maku_ui_audio::{FADER_RANGE, FADER_SCALE};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
@@ -33,13 +32,6 @@ pub(crate) mod show_hide;
 
 // ------------------------------------------------------------------------------------- fader law
 
-/// Fader taper: (dB, position 0 … 1). Our own law: most of the travel around unity gain.
-const TAPER: [(f64, f64); 10] =
-    [(-96.0, 0.0), (-60.0, 0.05), (-40.0, 0.14), (-30.0, 0.24), (-20.0, 0.38), (-12.0, 0.52), (-6.0, 0.64), (0.0, 0.76), (6.0, 0.88), (15.0, 1.0)];
-/// The fader law as the framework's slider scale.
-pub(crate) const FADER_SCALE: craft::ui::value_drag::SliderScale = craft::ui::value_drag::SliderScale::Table(&TAPER);
-/// The fader's range in dB.
-pub(crate) const FADER_RANGE: std::ops::RangeInclusive<f64> = std::ops::RangeInclusive::new(FADER_MIN_DB, FADER_MAX_DB);
 /// Labels on the fader scale.
 const FADER_MARKS: [f64; 10] = [15.0, 6.0, 0.0, -6.0, -12.0, -20.0, -30.0, -40.0, -60.0, -96.0];
 /// The marks drawn thin on the fader scale.

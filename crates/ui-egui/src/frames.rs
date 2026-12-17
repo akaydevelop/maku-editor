@@ -157,6 +157,8 @@ struct Shared {
     cv: Condvar,
     done: Mutex<Cache>,
     plans: Mutex<PlanCache>,
+    done_bytes: AtomicUsize,
+    plan_bytes: AtomicUsize,
     /// Running jobs: key, cancel flag, prefetch, view.
     in_flight: Mutex<Vec<(FrameKey, Arc<std::sync::atomic::AtomicBool>, bool, u32)>>,
     /// Per-job timings, collected while profiling is on (benchmarks, `ui.inspect`).
@@ -412,7 +414,7 @@ impl Default for PlanCache {
 
 impl PlanCache {
     const MAX: usize = 96;
-    const DEFAULT_BUDGET: usize = 1 << 30;
+    const DEFAULT_BUDGET: usize = 768 << 20;
 
     fn get(&mut self, k: &FrameKey) -> Option<Arc<GpuPlan>> {
         self.clock += 1;
@@ -423,12 +425,12 @@ impl PlanCache {
         })
     }
 
-    fn evict(&mut self) {
-        if self.map.len() > Self::MAX || self.bytes > self.budget {
+    fn evict_to(&mut self, limit: usize) {
+        if self.map.len() > Self::MAX || self.bytes > limit {
             let mut v: Vec<(u64, FrameKey, usize)> = self.map.iter().map(|(k, v)| (v.1, *k, v.2)).collect();
             v.sort_unstable_by_key(|x| x.0);
             for (_, k, b) in v {
-                if self.map.len() <= Self::MAX && self.bytes <= self.budget {
+                if self.map.len() <= Self::MAX && self.bytes <= limit {
                     break;
                 }
                 self.map.remove(&k);
@@ -437,14 +439,14 @@ impl PlanCache {
         }
     }
 
-    fn insert(&mut self, k: FrameKey, p: GpuPlan) {
+    fn insert_with_budget(&mut self, k: FrameKey, p: GpuPlan, limit: usize) {
         self.clock += 1;
         let b = p.bytes();
         self.bytes += b;
         if let Some((_, _, old)) = self.map.insert(k, (Arc::new(p), self.clock, b)) {
             self.bytes -= old;
         }
-        self.evict();
+        self.evict_to(limit);
     }
 }
 
@@ -547,19 +549,28 @@ struct Cache {
 }
 
 impl Cache {
+    #[cfg(test)]
     fn insert(&mut self, k: FrameKey, v: Arc<Rgba>) {
+        self.insert_with_budget(k, v, self.budget);
+    }
+
+    fn insert_with_budget(&mut self, k: FrameKey, v: Arc<Rgba>, limit: usize) {
         self.clock += 1;
         self.bytes += v.px.len();
         if let Some((old, _)) = self.map.insert(k, (v, self.clock)) {
             self.bytes -= old.px.len();
         }
-        self.evict();
+        self.evict_to(limit);
     }
 
     /// Back down to 80% of the budget, oldest first, once past it; the frames on screen are kept
     /// and not counted.
     fn evict(&mut self) {
-        if self.bytes <= self.budget {
+        self.evict_to(self.budget);
+    }
+
+    fn evict_to(&mut self, limit: usize) {
+        if self.bytes <= limit {
             return;
         }
         let mut protected: HashSet<FrameKey> = self.on_screen.iter().copied().collect();
@@ -568,12 +579,12 @@ impl Cache {
         }
         protected.extend(self.stand_ins());
         let kept: usize = protected.iter().filter_map(|k| self.map.get(k)).map(|(v, _)| v.px.len()).sum();
-        if self.bytes > self.budget + kept {
+        if self.bytes > limit + kept {
             let mut all: Vec<(u64, FrameKey, usize)> =
                 self.map.iter().filter(|(k, _)| !protected.contains(k)).map(|(k, (v, s))| (*s, *k, v.px.len())).collect();
             all.sort_unstable_by_key(|x| x.0);
             for (_, k, b) in all {
-                if self.bytes <= self.budget * 8 / 10 + kept {
+                if self.bytes <= limit * 8 / 10 + kept {
                     break;
                 }
                 self.map.remove(&k);
@@ -638,6 +649,10 @@ pub struct FrameServer {
     pub services: Arc<dyn Services>,
     pub previews: Arc<PreviewStore>,
     repaint: Arc<Mutex<Option<egui::Context>>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    start_workers: std::sync::Once,
+    #[cfg(not(target_arch = "wasm32"))]
+    worker_count: usize,
 }
 
 struct FrameRequest<'a> {
@@ -802,7 +817,8 @@ impl FrameServer {
     /// Let pending tile decodes wait for a stable view. Already-running work
     /// can complete, so moving back and forth cannot repeatedly restart it.
     pub(crate) fn defer_thumbnails(&self) {
-        *self.shared.thumbnail_resume.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now() + Duration::from_millis(180));
+        // Mod: shorter 90 ms settle window so timeline thumbnails appear quickly after scroll/zoom stops.
+        *self.shared.thumbnail_resume.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now() + Duration::from_millis(90));
     }
 
     pub(crate) fn thumbnail_wait(&self) -> Option<Duration> {
@@ -810,29 +826,30 @@ impl FrameServer {
     }
 
     /// Settings ▸ Memory ▸ frame cache budget (bytes); evicts down to it right away.
+    /// Shared across CPU RGBA frames (`done`) and GPU plans (`plans`).
     pub fn set_cache_budget(&self, bytes: usize) {
         let budget = bytes.max(16 << 20);
         let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
         c.budget = budget;
-        if c.bytes > c.budget
-            && let Some((k, v)) = c.map.iter().next().map(|(k, (v, _))| (*k, v.clone()))
-        {
-            // re-inserting an entry runs the eviction pass
-            c.insert(k, v);
-        }
+        c.evict();
+        let done_bytes = c.bytes;
+        self.shared.done_bytes.store(done_bytes, Ordering::Relaxed);
         drop(c);
         let mut p = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
         p.budget = budget;
-        p.evict();
+        let plan_limit = budget.saturating_sub(done_bytes).max(budget / 4);
+        p.evict_to(plan_limit);
+        self.shared.plan_bytes.store(p.bytes, Ordering::Relaxed);
     }
 
-    /// (bytes cached, budget).
+    /// (bytes cached across CPU images and GPU plans, shared budget).
     pub fn cache_usage(&self) -> (usize, usize) {
         let c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
-        (c.bytes, c.budget)
+        let plan_bytes = self.shared.plan_bytes.load(Ordering::Relaxed);
+        (c.bytes.saturating_add(plan_bytes), c.budget)
     }
 
-    /// A server with `workers` render threads on native builds. `0` starts none: jobs wait in the
+    /// A server that starts `workers` render threads on first use on native builds. `0` starts none: jobs wait in the
     /// queue (what a backlog looks like to the UI, for tests; on the web the UI pass runs them with
     /// [`FrameServer::pump`]). The scheduling still plans for at least one worker.
     pub fn new(pool: Arc<MediaPool>, services: Arc<dyn Services>, previews: Arc<PreviewStore>, workers: usize) -> Self {
@@ -841,6 +858,8 @@ impl FrameServer {
             cv: Condvar::new(),
             done: Mutex::new(Cache { map: HashMap::new(), bytes: 0, budget: 768 << 20, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() }),
             plans: Mutex::new(PlanCache::default()),
+            done_bytes: AtomicUsize::new(0),
+            plan_bytes: AtomicUsize::new(0),
             in_flight: Mutex::new(Vec::new()),
             profiling: AtomicBool::new(false),
             records: Mutex::new(Vec::new()),
@@ -855,20 +874,35 @@ impl FrameServer {
             thumbnail_resume: Mutex::new(None),
         });
         let repaint: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
-        // exactly `workers` threads: a server of none keeps its queue (a backlog, for tests), where
-        // one worker would drain cheap jobs within a frame
-        #[cfg(not(target_arch = "wasm32"))]
-        for i in 0..workers {
-            let sh = shared.clone();
-            let pool = pool.clone();
-            let services = services.clone();
-            let rp = repaint.clone();
-            let pv = previews.clone();
-            std::thread::Builder::new().name(format!("filmcraft-frames-{i}")).spawn(move || worker(sh, pool, services, pv, rp)).ok();
+        Self {
+            shared,
+            pool,
+            services,
+            previews,
+            repaint,
+            #[cfg(not(target_arch = "wasm32"))]
+            start_workers: std::sync::Once::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            worker_count: workers,
         }
-        #[cfg(target_arch = "wasm32")]
-        let _ = workers;
-        Self { shared, pool, services, previews, repaint }
+    }
+
+    /// Leave Home without render threads until a caller queues its first frame.
+    fn start_workers(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.start_workers.call_once(|| {
+            for i in 0..self.worker_count {
+                let sh = self.shared.clone();
+                let pool = self.pool.clone();
+                let services = self.services.clone();
+                let repaint = self.repaint.clone();
+                let previews = self.previews.clone();
+                if let Err(err) = std::thread::Builder::new().name(format!("filmcraft-frames-{i}")).spawn(move || worker(sh, pool, services, previews, repaint))
+                {
+                    log::warn!("could not start frame worker {i}: {err}");
+                }
+            }
+        });
     }
 
     /// The default number of frame workers for this machine.
@@ -949,7 +983,28 @@ impl FrameServer {
     /// The plan of `key`'s frame, else of the nearest frame within `back` (see [`Lookback`]).
     pub fn nearest_plan(&self, key: FrameKey, back: Lookback) -> Option<(FrameKey, Arc<GpuPlan>)> {
         let mut g = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
-        std::iter::once(key.frame).chain(back.frames_before(key.frame)).find_map(|frame| {
+        if let Some(p) = g.get(&key) {
+            return Some((key, p));
+        }
+        let max_d = back.frames.clamp(0, MAX_LOOKBACK);
+        if max_d == 0 {
+            return None;
+        }
+        if (max_d as usize) > g.map.len() {
+            let dir = if back.dir < 0 { -1 } else { 1 };
+            let mut best: Option<(i64, FrameKey)> = None;
+            for k in g.map.keys() {
+                if k.target != key.target || k.size != key.size || k.revision != key.revision || k.draft != key.draft {
+                    continue;
+                }
+                let d = (key.frame - k.frame).saturating_mul(dir);
+                if d >= 1 && d <= max_d && best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, *k));
+                }
+            }
+            return best.and_then(|(_, k)| g.get(&k).map(|p| (k, p)));
+        }
+        back.frames_before(key.frame).find_map(|frame| {
             let k = FrameKey { frame, ..key };
             g.get(&k).map(|p| (k, p))
         })
@@ -960,15 +1015,38 @@ impl FrameServer {
     /// revision from `key.revision` back to `lag` revisions before it, image or plan as
     /// `key.target` renders (#1673). `None` when there is none.
     pub fn recent(&self, key: FrameKey, dir: i64, max_back: i64, lag: u64) -> Option<FrameKey> {
-        let keys = recent_keys(key, dir, max_back, lag);
+        let scan = |keys: &mut dyn Iterator<Item = &FrameKey>| -> Option<FrameKey> {
+            let back = if dir < 0 { -1 } else { 1 };
+            let max_b = max_back.max(0);
+            let max_lag = lag.min(key.revision);
+            let mut best: Option<(i64, u64, FrameKey)> = None;
+            for k in keys {
+                if k.target != key.target || k.size != key.size || k.draft != key.draft {
+                    continue;
+                }
+                let Some(rev_lag) = key.revision.checked_sub(k.revision) else { continue };
+                if rev_lag > max_lag {
+                    continue;
+                }
+                let d = (key.frame - k.frame).saturating_mul(back);
+                if d < 0 || d > max_b {
+                    continue;
+                }
+                if best.is_none_or(|(bd, br, _)| (d, rev_lag) < (bd, br)) {
+                    best = Some((d, rev_lag, *k));
+                }
+            }
+            best.map(|(_, _, k)| k)
+        };
+        let probe_count = (max_back.max(0) as u64 + 1).saturating_mul(lag.min(key.revision) + 1);
         match key.target {
             Target::SequencePlan(..) => {
                 let g = self.shared.plans.lock().unwrap_or_else(|e| e.into_inner());
-                keys.into_iter().find(|k| g.map.contains_key(k))
+                if (g.map.len() as u64) < probe_count { scan(&mut g.map.keys()) } else { recent_keys(key, dir, max_back, lag).find(|k| g.map.contains_key(k)) }
             }
             _ => {
                 let c = self.shared.done.lock().unwrap_or_else(|e| e.into_inner());
-                keys.into_iter().find(|k| c.map.contains_key(k))
+                if (c.map.len() as u64) < probe_count { scan(&mut c.map.keys()) } else { recent_keys(key, dir, max_back, lag).find(|k| c.map.contains_key(k)) }
             }
         }
     }
@@ -1079,7 +1157,7 @@ impl FrameServer {
             q.retain(|j| !(j.key != key && j.prio == 0 && !j.prefetch && same_view((&key, view), (&j.key, j.view))));
             self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).replaced += waiting.saturating_sub(q.len()) as u64;
             for (k, c, prefetch, v) in running.iter() {
-                if !prefetch && same_view((&key, view), (k, *v)) && k.frame != key.frame {
+                if !prefetch && same_view((&key, view), (k, *v)) && (k.frame != key.frame || (k.draft && !key.draft)) {
                     c.store(true, Ordering::Relaxed);
                 }
             }
@@ -1110,6 +1188,7 @@ impl FrameServer {
         self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_misses += 1;
         q.push_back(Job { key, queued: Instant::now(), cancel: Default::default(), prefetch, catch_up, time, scale, project: project.clone(), prio, view });
         drop(q);
+        self.start_workers();
         self.shared.cv.notify_one();
     }
 
@@ -1152,25 +1231,16 @@ impl FrameServer {
         } else {
             prefetch_depth(speed)
         };
+        let mut prefetch_batch: Vec<(FrameKey, Tick, u32, Option<Tick>)> = Vec::with_capacity(ahead.max(0) as usize);
         for i in 0..ahead {
             let f = key.frame + (lead + i * stride) * dir * step;
             if f >= 0 {
                 // forward play: frames before the playhead are late (reverse play skips nothing)
                 let late = (!preroll && dir > 0).then(|| rate.tick_of(f) - rate.tick_of(key.frame));
-                self.request_job(FrameRequest {
-                    key: FrameKey { frame: f, ..key },
-                    time: rate.tick_of(f),
-                    scale,
-                    project,
-                    priority: i as u32 + 1,
-                    prefetch: true,
-                    scrub: false,
-                    catch_up: late,
-                    view: 0,
-                    shown: false,
-                });
+                prefetch_batch.push((FrameKey { frame: f, ..key }, rate.tick_of(f), i as u32 + 1, late));
             }
         }
+        self.request_prefetch_batch(&prefetch_batch, scale, project);
         let (target, rev, cur) = (key.target, key.revision, key.frame);
         let span = playback_span(lead, ahead, stride, step, source_bound);
         // Frames rendered ahead stay cached until the playhead reaches them, even past the budget
@@ -1193,6 +1263,97 @@ impl FrameServer {
                     || (compatible(k, prefetch) && k.revision.saturating_add(PLAYING_REVISION_LAG) >= rev && k.revision <= rev && wanted(k, behind))
             },
         );
+    }
+
+    /// Batch-enqueue playback prefetch jobs under a single lock pass instead of acquiring
+    /// `done`/`plans`/`queue`/`in_flight`/`stats` once per prefetched frame.
+    fn request_prefetch_batch(&self, batch: &[(FrameKey, Tick, u32, Option<Tick>)], scale: f32, project: &Arc<Project>) {
+        if batch.is_empty() {
+            return;
+        }
+        let mut hits = 0u64;
+        let mut misses = 0u64;
+        let mut uncached: Vec<(FrameKey, Tick, u32, Option<Tick>)> = Vec::with_capacity(batch.len());
+        {
+            let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+            c.drop_stopped(Instant::now());
+            for &item in batch {
+                if c.map.contains_key(&item.0) {
+                    hits += 1;
+                } else {
+                    uncached.push(item);
+                }
+            }
+        }
+        if !uncached.is_empty() {
+            let p = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
+            uncached.retain(|item| {
+                if p.map.contains_key(&item.0) {
+                    hits += 1;
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        let mut notify = 0usize;
+        if !uncached.is_empty() {
+            let now = Instant::now();
+            let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut running = self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
+            for (key, time, prio, catch_up) in uncached {
+                if let Some((_, _, _, v)) = running.iter_mut().find(|(k, c, ..)| *k == key && !c.load(Ordering::Relaxed)) {
+                    if *v != 0 {
+                        *v = SHARED_VIEW;
+                    }
+                    hits += 1;
+                    continue;
+                }
+                if let Some(j) = q.iter_mut().find(|j| j.key == key) {
+                    if j.view != 0 {
+                        j.view = SHARED_VIEW;
+                    }
+                    let was_background = is_background(j);
+                    j.prio = j.prio.min(prio);
+                    if was_background && !is_background(j) {
+                        notify += 1;
+                    }
+                    j.catch_up = match (j.catch_up, catch_up) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    };
+                    hits += 1;
+                    continue;
+                }
+                misses += 1;
+                notify += 1;
+                q.push_back(Job {
+                    key,
+                    queued: now,
+                    cancel: Default::default(),
+                    prefetch: true,
+                    catch_up,
+                    time,
+                    scale,
+                    project: project.clone(),
+                    prio,
+                    view: 0,
+                });
+            }
+        }
+        if hits > 0 || misses > 0 {
+            let mut st = self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner);
+            st.request_hits += hits;
+            st.request_misses += misses;
+        }
+        if notify > 0 {
+            self.start_workers();
+        }
+        if notify > 1 {
+            self.shared.cv.notify_all();
+        } else if notify == 1 {
+            self.shared.cv.notify_one();
+        }
     }
 
     /// Whether playback can start at `key`: the next [`PREROLL_FRAMES`] frames (up to `last`)
@@ -1298,6 +1459,18 @@ impl FrameServer {
     pub fn pending_jobs(&self) -> usize {
         let q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
         q.len().saturating_add(self.shared.taken.load(Ordering::Acquire))
+    }
+
+    /// Find a scrub stand-in near the requested time, across preview resolutions and drafts.
+    /// A ready exact render always wins. Restrict stand-ins to the same target and revision.
+    pub(crate) fn scrub_stand_in(&self, key: FrameKey, radius: i64) -> Option<FrameKey> {
+        if matches!(key.target, Target::SequencePlan(..)) {
+            let plans = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
+            closest_scrub_key(plans.map.keys(), key, radius)
+        } else {
+            let done = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+            closest_scrub_key(done.map.keys(), key, radius)
+        }
     }
 
     /// The most recent cached frame for `target` at or before `frame` within `max_back` frames.
@@ -1556,22 +1729,28 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                         return false;
                     }
                     if let Target::SequencePlan(seq, caps) = job.key.target {
-                        let (plan, pv) = plan_job(job, seq, caps, pool, services, previews);
+                        let (plan, pv) = filmcraft_media::cancel::with_preview(|| plan_job(job, seq, caps, pool, services, previews));
                         loading = filmcraft_media::pending::take();
                         if !job.cancel.load(Ordering::Relaxed) && !loading {
                             // Convert texels for upload here, not on the UI thread when the frame is shown.
                             let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
                             if !job.cancel.load(Ordering::Relaxed) {
-                                sh.plans.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, GpuPlan { plan, prepared });
+                                let mut p = sh.plans.lock().unwrap_or_else(PoisonError::into_inner);
+                                let limit = p.budget.saturating_sub(sh.done_bytes.load(Ordering::Relaxed)).max(p.budget / 4);
+                                p.insert_with_budget(job.key, GpuPlan { plan, prepared }, limit);
+                                sh.plan_bytes.store(p.bytes, Ordering::Relaxed);
                             }
                         }
                         pv
                     } else {
-                        let result = render_job(job, pool, services, previews);
+                        let result = filmcraft_media::cancel::with_preview(|| render_job(job, pool, services, previews));
                         loading = filmcraft_media::pending::take();
                         let Some((img, pv)) = result else { return false };
                         if !job.cancel.load(Ordering::Relaxed) && !loading {
-                            sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, Arc::new(img));
+                            let mut c = sh.done.lock().unwrap_or_else(PoisonError::into_inner);
+                            let limit = c.budget.saturating_sub(sh.plan_bytes.load(Ordering::Relaxed)).max(c.budget / 4);
+                            c.insert_with_budget(job.key, Arc::new(img), limit);
+                            sh.done_bytes.store(c.bytes, Ordering::Relaxed);
                         }
                         pv
                     }
@@ -1657,9 +1836,18 @@ fn plan_job(
         // captions (they are not part of the preview hash), so captions are layered on live.
         let (w, h) = filmcraft_render::output_size(q, job.scale);
         let matrix = filmcraft_geom::Affine::scale(w as f64 / frame.width.max(1) as f64, h as f64 / frame.height.max(1) as f64);
-        let mut layers = vec![filmcraft_render::plan::PlanLayer { frame, matrix, opacity: 1.0, blend: filmcraft_render::Blend::Normal, fx: None, input: None }];
+        let mut layers = vec![filmcraft_render::plan::PlanLayer {
+            frame,
+            matrix,
+            motion_samples: Vec::new(),
+            opacity: 1.0,
+            blend: filmcraft_render::Blend::Normal,
+            fx: None,
+            input: None,
+        }];
         for o in filmcraft_render::caption_overlays(q, job.time, w, h) {
             layers.push(filmcraft_render::plan::PlanLayer {
+                motion_samples: Vec::new(),
                 frame: Arc::new(filmcraft_frame::VideoFrame::rgba_f32(o.w as u32, o.h as u32, o.px)),
                 matrix: filmcraft_geom::Affine::translate(o.x as f64, o.y as f64),
                 opacity: 1.0,
@@ -1728,6 +1916,12 @@ const SHARED_VIEW: u32 = u32::MAX;
 
 /// Whether two foreground requests are for the same picture on screen, so the newer replaces the
 /// older: the same view ([`FrameServer::request_in_view`]), target and size.
+fn closest_scrub_key<'a>(keys: impl Iterator<Item = &'a FrameKey>, key: FrameKey, radius: i64) -> Option<FrameKey> {
+    keys.copied()
+        .filter(|k| k.target == key.target && k.revision == key.revision && k.frame.abs_diff(key.frame) <= radius.max(0) as u64)
+        .min_by_key(|k| (k.frame.abs_diff(key.frame), k.draft != key.draft, k.size.abs_diff(key.size), k.frame, k.size))
+}
+
 fn same_view(a: (&FrameKey, u32), b: (&FrameKey, u32)) -> bool {
     a.1 == b.1 && a.0.target == b.0.target && a.0.size == b.0.size
 }
@@ -1735,10 +1929,22 @@ fn same_view(a: (&FrameKey, u32), b: (&FrameKey, u32)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        FrameKey, Lookback, PlaybackMeter, SOURCE_BOUND_AHEAD, SampleOrigin, Target, current_source_samples, keeps_playback_job, lookback_frames,
-        playback_plan, playback_span, prefetch_depth, recent_keys, source_cannot_keep_up,
+        FrameKey, Lookback, PlaybackMeter, SOURCE_BOUND_AHEAD, SampleOrigin, Target, closest_scrub_key, current_source_samples, keeps_playback_job,
+        lookback_frames, playback_plan, playback_span, prefetch_depth, recent_keys, source_cannot_keep_up,
     };
     use filmcraft_project::ItemId;
+
+    #[test]
+    fn scrub_stand_in_can_come_from_either_direction_or_quality() {
+        let key = FrameKey { target: Target::Item(ItemId(1)), frame: 20, size: 1000, revision: 2, draft: false };
+        let before = FrameKey { frame: 17, ..key };
+        let after = FrameKey { frame: 21, size: 250, draft: true, ..key };
+        let old = FrameKey { revision: 1, ..key };
+        let other = FrameKey { target: Target::Item(ItemId(2)), ..key };
+        assert_eq!(closest_scrub_key([before, after, old, other].iter(), key, 5), Some(after));
+        assert_eq!(closest_scrub_key([before, after, key].iter(), key, 5), Some(key));
+        assert_eq!(closest_scrub_key([before, old, other].iter(), key, 1), None);
+    }
 
     #[test]
     fn frames_on_screen_stay_cached_when_they_do_not_fit_the_budget() {
@@ -2424,9 +2630,11 @@ mod tests {
 
         let s = filmcraft_engine::Session::default();
         let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 3);
+        assert_eq!(Arc::strong_count(&server.shared), 1, "idle server started render workers");
         let p = Arc::new(filmcraft_project::Project::new("Frames"));
         let key = FrameKey { target: Target::Item(ItemId(999)), frame: 0, size: 32, revision: 0, draft: false };
         server.request(key, filmcraft_time::Tick::ZERO, 0.1, &p, 0);
+        assert!(Arc::strong_count(&server.shared) > 1, "queued frame did not start workers");
         let (shared, project) = (Arc::downgrade(&server.shared), Arc::downgrade(&p));
         drop(p);
         drop(server);

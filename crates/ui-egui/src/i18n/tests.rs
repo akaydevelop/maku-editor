@@ -290,7 +290,12 @@ fn traditional_chinese_switches_and_persists_when_the_fonts_can_draw_it() {
 /// The crate's sources (`src/**/*.rs`), each cut at its test module.
 fn sources() -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let mut dirs = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
+    let mut dirs = vec![
+        std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src")),
+        std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../maku-ui-panels/src")),
+        std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../maku-ui-widgets/src")),
+        std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../maku-ui-dialogs/src")),
+    ];
     while let Some(d) = dirs.pop() {
         for entry in std::fs::read_dir(&d).into_iter().flatten().flatten() {
             let p = entry.path();
@@ -441,7 +446,7 @@ fn dynamic_names() -> Vec<String> {
     crate::dock::PanelKind::ALL.iter().for_each(|p| push(&mut out, p.title()));
     crate::dock::WORKSPACES.iter().for_each(|w| push(&mut out, w));
     filmcraft_project::Label::ALL.iter().for_each(|l| push(&mut out, l.name()));
-    crate::panels::panel_state::SCOPE_PRESETS.iter().for_each(|p| push(&mut out, p.0));
+    maku_ui_color::scopes::SCOPE_PRESETS.iter().for_each(|p| push(&mut out, p.0));
     filmcraft_time::TimeDisplay::ALL.iter().for_each(|d| push(&mut out, d.label()));
     use filmcraft_engine::panels::Level;
     [Level::Info, Level::Warning, Level::Error].iter().for_each(|l| push(&mut out, l.label()));

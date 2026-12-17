@@ -1,0 +1,21 @@
+[package]
+name = "maku-ui-dialogs"
+description = "Command dialogs for Maku Editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft = { workspace = true, features = ["ui", "quit"] }
+craft-i18n = { workspace = true }
+egui = { workspace = true }
+filmcraft-color = { workspace = true }
+filmcraft-engine = { workspace = true }
+filmcraft-project = { workspace = true }
+filmcraft-time = { workspace = true }
+maku-ui-widgets = { workspace = true }
+serde_json = { workspace = true }

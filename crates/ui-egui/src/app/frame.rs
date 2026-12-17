@@ -71,7 +71,7 @@ impl FilmcraftApp {
         {
             let env = craft::ui::runtime::env::Env::of(ui);
             let craft_tokens = craft::ui::style::StyleCx::of_env(ui.ctx(), &env).tokens;
-            self.tokens = crate::theme::Tokens::from_craft(craft_tokens);
+            self.tokens = crate::theme::Tokens::cached_from_craft(ui.ctx(), craft_tokens.key(), craft_tokens);
         }
         // Mod (Maku): egui's own selectable labels, toggles and text selections take the accent with the ink that reads
         // on it, not egui's default blue (craft styles its components itself and leaves these as egui ships them).

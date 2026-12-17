@@ -14,7 +14,7 @@
 /// (`maku-editor-<version>` tags), numbered apart from upstream FilmCraft's (the workspace
 /// version), so an upstream merge never makes the updater offer or skip a Maku release. Bump it for
 /// each release; the release workflow refuses a tag that doesn't match it.
-pub const MAKU_VERSION: &str = "1.3.0";
+pub const MAKU_VERSION: &str = "1.4.0";
 
 pub mod aaf_omf;
 pub mod agent_api;
@@ -46,6 +46,7 @@ mod marker_find;
 pub mod masks;
 pub mod media_browser;
 pub mod media_pool;
+mod rendered_nest;
 
 use media_pool::OfflineChange;
 #[cfg(not(target_arch = "wasm32"))]
@@ -491,6 +492,33 @@ impl EffectSel {
     }
 }
 
+/// Effects copied with `effects.copy` (Effect Controls' Copy Effects): the clip they came from, whose
+/// source in-point keyframe times are rebased from on paste, and the copied instances.
+#[derive(Clone, Debug)]
+pub struct EffectsClipboard {
+    pub from: filmcraft_project::TrackItem,
+    pub effects: Vec<filmcraft_project::EffectInstance>,
+}
+
+// Mod: keyframes copied with `effects.copyKeyframes`, pasted with `effects.pasteKeyframes`.
+/// One copied keyframe: where it came from (effect, which instance of it, mask, parameter) and its place relative to
+/// the earliest copied key, in timeline ticks, so a paste keeps the spacing whatever the target clip's speed.
+#[derive(Clone, Debug)]
+pub struct ClipboardKey {
+    pub effect: String,
+    pub instance: usize,
+    pub mask: Option<usize>,
+    pub param: String,
+    pub offset: Tick,
+    pub key: filmcraft_project::Keyframe,
+}
+
+/// Keyframes copied with `effects.copyKeyframes`.
+#[derive(Clone, Debug, Default)]
+pub struct KeyframeClipboard {
+    pub keys: Vec<ClipboardKey>,
+}
+
 /// Editing state that commands depend on (not project data, but headless-relevant).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct EditorState {
@@ -528,6 +556,12 @@ pub struct EditorState {
     /// Timeline clipboard (serialized track items with their relative track index).
     #[serde(skip)]
     pub clipboard: Vec<(TrackKind, usize, filmcraft_project::TrackItem)>,
+    /// Effects copied with `effects.copy`, pasted with `effects.paste` on other clips.
+    #[serde(skip)]
+    pub effect_clipboard: Option<EffectsClipboard>,
+    /// Keyframes copied with `effects.copyKeyframes`; copying effects or keyframes replaces the other clipboard.
+    #[serde(skip)]
+    pub keyframe_clipboard: Option<KeyframeClipboard>,
     pub default_video_transition: String,
     pub default_audio_transition: String,
     /// Selected edit points (trim mode).
@@ -610,6 +644,9 @@ pub struct EditorState {
     /// The last Edit ▸ Find… (Find Next continues it).
     #[serde(default)]
     pub find: Option<project_tools::FindState>,
+    // Mod: what `project.copy` / `project.cut` took from the Project panel, for `project.paste`
+    #[serde(skip)]
+    pub project_clipboard: Option<project_panel::ProjectClipboard>,
 }
 
 /// Events for frontends (drained each frame).
@@ -1945,6 +1982,8 @@ mod clip_ops_tests;
 mod color_tests;
 #[cfg(test)]
 mod dolby_vision_tests;
+#[cfg(test)]
+mod effect_keying_tests;
 #[cfg(test)]
 mod essential_sound_tests;
 #[cfg(test)]

@@ -202,12 +202,9 @@ fn propagate(s: &mut Session, p: &Value) -> Result<Value> {
     // Mod: a decoder of its own (as exports and proxies take): the monitors' shared source seeks back to the
     // playhead on every repaint, and each step after it decoded forward again from the last keyframe, so the job
     // slowed down the further it got.
-    let src = filmcraft_render::SourceProvider::source(
-        &s.media.full_res_provider(s.project.clone(), s.services.clone()).own_sources(),
-        it.item,
-    )
-    .or_else(|| s.source(it.item))
-    .ok_or_else(|| EngineError::Other("the clip has no media to propagate".into()))?;
+    let src = filmcraft_render::SourceProvider::source(&s.media.full_res_provider(s.project.clone(), s.services.clone()).own_sources(), it.item)
+        .or_else(|| s.source(it.item))
+        .ok_or_else(|| EngineError::Other("the clip has no media to propagate".into()))?;
     let size = filmcraft_render::source_size(&s.project, it.item).ok_or_else(|| bad("roto.propagate", "the clip has no picture"))?;
     let scale = (ROTO_WORK_W as f64 / size.0.max(1) as f64).min(1.0) as f32;
     let edge_r_px = eff.param("edge_radius").and_then(|p| p.value.as_f64()).unwrap_or(6.0) as f32;
@@ -266,7 +263,7 @@ fn propagate(s: &mut Session, p: &Value) -> Result<Value> {
                             break;
                         }
                         let extra_strokes = keys.iter().find(|k| (k.time - t.0).abs() <= half_frame).map(|k| k.strokes.as_slice()).unwrap_or(&[]);
-                        let next_alpha = propagate_step(ww, wh, &prev_gray, &next_gray, &ycc_n, &cur_alpha, extra_strokes, edge_r_work);
+                        let next_alpha = propagate_step((ww, wh), &prev_gray, &next_gray, &ycc_n, &cur_alpha, extra_strokes, edge_r_work);
                         put_cached_matte(s_hash, t.0, Arc::new(CachedMatte::from_f32(ww, wh, &next_alpha)));
                         cur_alpha = next_alpha;
                         prev_gray = next_gray;

@@ -56,9 +56,9 @@ pub mod agent_control;
 pub mod agents;
 pub mod appearance;
 // Kept for readers not yet migrated: automation::Registry; remove when they migrate
-pub mod automation;
-pub mod backdrop;
-pub mod brand;
+pub use filmcraft_ui_theme::automation;
+pub use filmcraft_ui_theme::backdrop;
+pub use filmcraft_ui_theme::brand;
 pub mod control;
 pub mod control_holds;
 pub mod dock;
@@ -67,10 +67,10 @@ mod drag;
 pub mod exit_hook;
 pub mod extensions;
 pub mod external_change;
-pub mod icons;
+pub use filmcraft_ui_theme::icons;
 /// Mod: the egui drop-down the Maku panels (Assets, Notebook, Quick Tools…) still use.
-mod legacy_dropdown;
-pub(crate) mod panel_store;
+pub(crate) use filmcraft_ui_theme::legacy_dropdown;
+pub(crate) use maku_ui_panels::panel_store;
 /// Thumbnail textures kept before the least recently used are freed (each is up to 320 px wide).
 const MAX_THUMB_TEXTURES: usize = 512;
 
@@ -90,14 +90,14 @@ pub mod panels;
 pub mod perf;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod play_ahead;
-pub mod scope_worker;
+pub use maku_ui_color as scope_worker;
 pub mod scrub;
 pub mod sequence_tabs;
 mod shuttle;
 pub mod source_playback;
 pub mod start_menu;
 pub mod state;
-pub mod theme;
+pub use filmcraft_ui_theme::theme;
 pub mod updates_ui;
 mod value_edit;
 pub mod widgets;
@@ -433,6 +433,8 @@ pub struct FilmcraftApp {
     pub graphics_notice: Option<graphics_notice::GraphicsNotice>,
     /// Mod: "Let agents control this window": the listener's state (see [`agent_control`]).
     pub(crate) agent_control: agent_control::State,
+    /// Mod: when the control channel and the agent link keep the access tree on (see `app::access_gate`).
+    pub(crate) access_gate: app::access_gate::AccessTreeGate,
     /// Mod: the project file changed under the window (see [`external_change`]).
     pub(crate) external_change: external_change::State,
     /// Mod: the one-time Start menu offer (see [`start_menu`]).
@@ -461,6 +463,8 @@ pub struct FilmcraftApp {
     timeline_view_last: Option<filmcraft_engine::project::SequenceView>,
     pub fps: f32,
     last_time: f64,
+    // Mod: per-pass timings for perf.stats
+    pub ui_timings: perf::UiTimings,
     pub tl: panels::timeline::TlState,
     /// The audio meters' levels per strip.
     pub meters: std::collections::HashMap<u64, Vec<craft::audio::ui::meter::ChannelLevel>>,
@@ -496,6 +500,7 @@ pub struct GpuState {
     pub compositor: filmcraft_gpu::GpuCompositor,
     pub texture: Option<egui::TextureId>,
     pub last_key: Option<FrameKey>,
+    pub(crate) pending_picture: Option<(FrameKey, Arc<frames::GpuPlan>)>,
     pub size: (u32, u32),
     /// Composite time of the last frame (ms).
     pub last_ms: f32,

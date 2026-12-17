@@ -138,7 +138,6 @@ pub fn start_font_catalog(fonts: craft::font_catalog::app::AppFonts) -> &'static
     static STARTED: OnceLock<&'static Arc<craft::font_catalog::Catalog>> = OnceLock::new();
     STARTED.get_or_init(|| {
         let catalog = craft::font_catalog::app::start(fonts);
-        let limits = craft::font_catalog::Limits::default();
         for face in [
             filmcraft_text::fonts::INTER_REGULAR,
             filmcraft_text::fonts::INTER_MEDIUM,
@@ -148,7 +147,7 @@ pub fn start_font_catalog(fonts: craft::font_catalog::app::AppFonts) -> &'static
             filmcraft_text::fonts::JETBRAINS_MONO_REGULAR,
             filmcraft_text::fonts::NOTO_SERIF_REGULAR,
         ] {
-            if let Err(error) = catalog.add_bytes(face.to_vec(), craft::font_catalog::Source::Bundled, &limits) {
+            if let Err(error) = catalog.add_static(face, craft::font_catalog::Source::Bundled) {
                 log::warn!("a bundled font face was not added to the catalog: {error}");
             }
         }
@@ -181,12 +180,47 @@ pub fn install_headless_with(ctx: &Context, system: Arc<dyn WindowSystem>, servi
 pub fn install_headless_framed(ctx: &Context, system: Arc<dyn WindowSystem>, services: HostServices, frame: Option<Decision>) {
     let HostServices { files, clipboard } = services;
     start_font_catalog(craft::font_catalog::app::AppFonts::default());
+    // Mod: the harness needs the access tree of every pass (see `app::access_gate`)
+    crate::app::access_gate::mark_headless(ctx);
     install_host(ctx, files);
     let mut spec = InstallSpec::new(ShellInfo::default(), system).clipboard(clipboard).open_links(headless_link);
     if let Some(frame) = frame {
         spec = spec.frame(frame);
     }
     install_runtime(ctx, spec);
+}
+
+#[derive(Clone)]
+struct CachedRootEnv {
+    snapshot: Arc<craft::theme_store::Snapshot>,
+    system: craft::ui::runtime::env::SystemState,
+    highlight: String,
+    zoom_bits: u32,
+    root: craft::ui::runtime::env::RootEnv,
+}
+
+fn cached_root_env(ctx: &Context, app: &FilmcraftApp, system: &craft::ui::runtime::env::SystemState) -> craft::ui::runtime::env::RootEnv {
+    let id = Id::unique("filmcraft.rootEnvCache");
+    let snapshot = app.theme.snapshot();
+    let highlight = &app.session.prefs.appearance.highlight_color;
+    let zoom_bits = ctx.zoom_factor().to_bits();
+    if let Some(root) = ctx.data_mut(|d| {
+        let slot = d.get_temp_mut_or_default::<Option<CachedRootEnv>>(id);
+        slot.as_ref()
+            .filter(|e| Arc::ptr_eq(&e.snapshot, snapshot) && e.system == *system && e.highlight == *highlight && e.zoom_bits == zoom_bits)
+            .map(|e| e.root.clone())
+    }) {
+        return root;
+    }
+    let mut root = appearance::app_root_env(app, system).scale(Scale::new(ctx.zoom_factor()));
+    if let Some(theme) = app.theme.theme(root.theme_id()) {
+        root = root.library_theme(Arc::new(theme));
+    }
+    ctx.data_mut(|d| {
+        *d.get_temp_mut_or_default::<Option<CachedRootEnv>>(id) =
+            Some(CachedRootEnv { snapshot: Arc::clone(snapshot), system: *system, highlight: highlight.clone(), zoom_bits, root: root.clone() });
+    });
+    root
 }
 
 /// From `raw_input_hook`, before each frame: the app's theme mode and interface scale, its host and the bindings it
@@ -222,10 +256,7 @@ pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
             app.command_states.edit(|held| *held = states);
         }
         let commands = commands.states(&app.command_states).overrides(app.session.shortcuts.overrides_for_current()).paste_reads_clipboard(true);
-        let mut root = appearance::app_root_env(app, &system).scale(Scale::new(ctx.zoom_factor()));
-        if let Some(theme) = app.theme.theme(root.theme_id()) {
-            root = root.library_theme(Arc::new(theme));
-        }
+        let root = cached_root_env(ctx, app, &system);
         let mut input = FrameInput::new(root).commands(commands);
         if let Some(host) = host {
             input = input.host(host);
@@ -407,11 +438,7 @@ pub fn route_playback_space(ctx: &Context, app: &mut FilmcraftApp, raw: &mut egu
                 saw_pointer_press = true;
                 kept.push(event);
             }
-            egui::Event::Key {
-                key: Key::Tab | Key::F6 | Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown,
-                pressed: true,
-                ..
-            } => {
+            egui::Event::Key { key: Key::Tab | Key::F6 | Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown, pressed: true, .. } => {
                 state.pointer_focused = false;
                 kept.push(event);
             }

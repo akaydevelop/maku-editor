@@ -277,6 +277,78 @@ fn prores_4444_export_roundtrip() {
 }
 
 #[test]
+fn render_in_place_roundtrips_picture_and_sound() {
+    let (mut project, seq, sources) = project();
+    let rate = FrameRate::FPS_24;
+    let p = Arc::make_mut(&mut project);
+    let track = filmcraft_project::TrackId(p.alloc_id());
+    let caption = filmcraft_project::ClipId(p.alloc_id());
+    let mut captions = filmcraft_project::CaptionTrack::new(track, "Subtitle".into(), filmcraft_project::CaptionFormat::Subtitle);
+    captions.captions.push(filmcraft_project::Caption {
+        id: caption,
+        start: rate.tick_of(4),
+        duration: rate.tick_of(2),
+        text: "Subtitle".into(),
+        speaker: None,
+        cue_id: None,
+        settings: String::new(),
+        style_override: None,
+        word_times: Vec::new(),
+    });
+    let q = p.sequence_mut(seq).unwrap();
+    q.settings.par = (4, 3);
+    q.settings.audio_master = filmcraft_project::AudioChannels::Mono;
+    q.caption_tracks.push(captions);
+    q.mark_in = Some(rate.tick_of(1));
+    q.mark_out = Some(rate.tick_of(2));
+    q.video_tracks[0].items[0].start = rate.tick_of(1);
+    q.video_tracks[0].items[0].duration = rate.tick_of(3);
+    q.audio_tracks[0].items[0].duration = rate.tick_of(4);
+    let directory = tmp("render-in-place");
+    let directory = std::path::Path::new(&directory);
+
+    for video in [true, false] {
+        if !video {
+            let q = Arc::make_mut(&mut project).sequence_mut(seq).unwrap();
+            q.video_tracks[0].items.clear();
+            q.caption_tracks.clear();
+        }
+        let path = render_in_place(&project, seq, directory, &sources, |_| {}).unwrap();
+        let bytes: Arc<[u8]> = std::fs::read(&path).unwrap().into();
+        std::fs::remove_file(&path).unwrap();
+        let source = filmcraft_codecs::open_bytes(path.to_str().unwrap(), bytes).unwrap();
+        assert!(source.info().duration > rate.tick_of(3), "the export marks cut the render short");
+        assert_eq!(source.info().video.is_some(), video);
+        assert_eq!(source.info().audio_streams[0].channels, 2, "preserve the live mono master's stereo playback");
+        if video {
+            assert_eq!(source.info().video.as_ref().unwrap().par, (4, 3));
+            assert!(source.info().duration > rate.tick_of(5), "caption tail was cut off");
+            let before = source.video_frame(FrameRequest::full(Tick::ZERO)).unwrap().to_rgba8();
+            let after = source.video_frame(FrameRequest::full(rate.tick_of(2))).unwrap().to_rgba8();
+            let center = (180 / 2 * 320 + 320 / 2) * 4;
+            assert!(before[center + 3] < 8 && after[center + 3] > 247 && after[center] > 235, "the render lost the matte or its transparent lead-in");
+            let tail = source.video_frame(FrameRequest::full(rate.tick_of(5))).unwrap().to_rgba8();
+            assert!(tail.chunks_exact(4).any(|pixel| pixel[3] > 128), "the caption was not rendered");
+        }
+        let peak = source.audio(0, 4_000, 48_000).unwrap().peaks()[0];
+        assert!((0.45..0.55).contains(&peak), "the rendered tone peaked at {peak}");
+    }
+}
+
+#[test]
+fn cancelling_render_in_place_removes_the_partial_file() {
+    let (project, seq, sources) = project();
+    let directory = tmp("render-in-place-cancel");
+    let directory = std::path::Path::new(&directory);
+    let progress = Progress::default();
+    let result = render_in_place_with_progress(&project, seq, directory, &sources, 1, &progress, |_| {
+        progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    assert!(matches!(result, Err(ExportError::Cancelled)));
+    assert!(std::fs::read_dir(directory).unwrap().next().is_none());
+}
+
+#[test]
 fn dnxhr_export_roundtrip() {
     let (p, seq, m) = project();
     for (profile, label) in [("hq", "DNxHR HQ"), ("hqx", "DNxHR HQX"), ("sq", "DNxHR SQ")] {

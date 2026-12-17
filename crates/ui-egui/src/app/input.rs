@@ -69,6 +69,12 @@ impl FilmcraftApp {
                 return;
             }
         }
+        // Mod: Maku opens a project on a worker, and a stand-in session holds its place meanwhile: the media follows
+        // the project there, as a launch's does, and the editor shows once it has opened (`heavy::report`).
+        if self.busy() {
+            self.import_after_open(ctx, media);
+            return;
+        }
         let imported = !media.is_empty() && !self.import_paths(ctx, media).is_empty();
         if other.is_some() || self.ui.mode == Mode::Home && (!projects.is_empty() || imported) {
             self.ui.mode = Mode::Edit;

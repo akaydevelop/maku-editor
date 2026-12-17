@@ -48,8 +48,8 @@ struct LineGesture {
 }
 
 /// The track `delta` rows from `tid` in `seq`, if there is one: the one copy read by the Move
-/// preview and the Move commit. `delta` counts away from the video/audio divider, as the
-/// track vectors are ordered.
+/// preview and the Move commit. `delta` counts away from the video/audio divider for media
+/// tracks, and top-to-bottom within caption tracks.
 pub(super) fn shift_track(seq: &Sequence, tid: TrackId, delta: i32) -> Option<TrackId> {
     if delta == 0 {
         return Some(tid);
@@ -59,6 +59,10 @@ pub(super) fn shift_track(seq: &Sequence, tid: TrackId, delta: i32) -> Option<Tr
             let ni = (i as i32 + delta).clamp(0, tracks.len() as i32 - 1) as usize;
             return Some(tracks[ni].id);
         }
+    }
+    if let Some(i) = seq.caption_tracks.iter().position(|t| t.id == tid) {
+        let ni = (i as i32 + delta).clamp(0, seq.caption_tracks.len() as i32 - 1) as usize;
+        return Some(seq.caption_tracks[ni].id);
     }
     Some(tid)
 }
@@ -212,13 +216,20 @@ impl ClipGesture {
                     }
                 }
             }
-            ClipEdit::Move { clips, delta, track_delta, copy, .. } => {
+            ClipEdit::Move { clips, delta, track_delta, copy, insert, .. } => {
                 g.copy = *copy;
                 let clips: Vec<ClipId> = clips.iter().map(|c| app_clip(*c)).collect();
+                let has_media = clips.iter().any(|c| seq.find_item(*c).is_some());
                 for c in &clips {
                     if let Some((tid, it)) = seq.find_item(*c) {
                         let dest = shift_track(seq, tid, *track_delta);
                         g.spans.insert(*c, ((it.start + *delta).max(Tick::ZERO), it.duration, dest));
+                    } else if let Some((tid, cap)) = seq.find_caption(*c) {
+                        if has_media && (*copy || *insert) {
+                            continue;
+                        }
+                        let dest = if has_media { None } else { shift_track(seq, tid, *track_delta) };
+                        g.spans.insert(*c, ((cap.start + *delta).max(Tick::ZERO), cap.duration, dest));
                     }
                 }
                 g.carry_transitions(seq, &clips, *delta, *track_delta);
@@ -249,6 +260,24 @@ impl ClipGesture {
                     }
                 }
                 g.deltas.push((*clip, *delta));
+            }
+            ClipEdit::Trim { clip, edge, kind: TrimKind::Trim, delta, linked } => {
+                let edge = engine_edge(*edge);
+                if let Ok(plan) = filmcraft_engine::commands::regular_trim(&app.session, app_clip(*clip), edge, *delta, *linked) {
+                    let applied = plan.delta;
+                    for item in plan.items {
+                        g.edge_moved(item, edge, applied);
+                        g.deltas.push((item.id, applied));
+                    }
+                    for caption in plan.captions {
+                        let span = match edge {
+                            filmcraft_edit::Edge::In => (caption.start + applied, caption.duration - applied, None),
+                            filmcraft_edit::Edge::Out => (caption.start, caption.duration + applied, None),
+                        };
+                        g.spans.insert(caption.id, span);
+                        g.deltas.push((caption.id, applied));
+                    }
+                }
             }
             ClipEdit::Trim { clip, edge, delta, linked, .. } => {
                 let clip = &app_clip(*clip);
@@ -384,9 +413,39 @@ mod tests {
     }
 
     #[test]
-    fn trimming_the_music_keeps_its_waveform_in_place() {
-        let (app, seq) = demo();
+    fn caption_edge_preview_shows_the_shared_trim_on_media_and_captions() {
+        let (mut app, seq) = demo();
         let music = music(&seq);
+        let mut add = |seconds| {
+            let result = app.session.execute("captions.add", serde_json::json!({"seconds": seconds, "durationSeconds": 1})).unwrap();
+            ClipId(result["caption"].as_u64().unwrap())
+        };
+        let a = add(0.0);
+        let b = add(2.0);
+        app.session.state.selection = vec![music.id];
+        app.session.state.caption_selection = vec![a, b];
+        let delta = -app.session.sequence_rate().frame_duration();
+        let preview = update(&app, ClipEdit::Trim { clip: fw_clip(b), edge: ClipEdge::Out, kind: TrimKind::Trim, delta, linked: true });
+        let result = app.session.execute("timeline.trim", serde_json::json!({"clip": b.0, "edge": "out", "delta": delta.0, "selection": true})).unwrap();
+        assert_eq!(result["delta"], serde_json::json!(delta.0));
+        let seq = app.session.active_sequence().unwrap();
+        for id in [a, b] {
+            let caption = seq.find_caption(id).unwrap().1;
+            assert_eq!(preview.span(id), Some((caption.start, caption.duration, None)));
+            assert_eq!(preview.delta(id), Some(delta));
+        }
+        let after = seq.find_item(music.id).unwrap().1;
+        assert_eq!(preview.span(music.id), Some((after.start, after.duration, None)));
+        assert_eq!(after.duration, music.duration + delta);
+    }
+
+    #[test]
+    fn trimming_the_music_keeps_its_waveform_in_place() {
+        let (mut app, seq) = demo();
+        let id = music(&seq).id;
+        // Leave room to extend the In edge as well as shorten either edge.
+        app.session.execute("timeline.trim", serde_json::json!({"clip": id.0, "edge": "in", "delta": 2 * TICKS_PER_SECOND})).unwrap();
+        let music = music(app.session.active_sequence().unwrap());
         for (edge, delta) in [(ClipEdge::In, 5), (ClipEdge::Out, -5), (ClipEdge::In, -1)] {
             let delta = Tick(delta * TICKS_PER_SECOND);
             let p = update(&app, ClipEdit::Trim { clip: fw_clip(music.id), edge, kind: TrimKind::Trim, delta, linked: true });

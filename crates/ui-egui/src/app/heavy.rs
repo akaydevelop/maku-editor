@@ -34,6 +34,7 @@ type Done = Box<dyn FnOnce(&mut FilmcraftApp, &Result<Value, String>)>;
 
 /// Live progress reported by the `filmcraft-open` worker thread and read by `heavy_screen`.
 pub(crate) struct HeavyProgress {
+    render: Option<filmcraft_export::Progress>,
     stage: Mutex<String>,
     done: AtomicU64,
     total: AtomicU64,
@@ -45,6 +46,7 @@ pub(crate) struct HeavyProgress {
 impl HeavyProgress {
     fn new(initial_stage: String) -> Self {
         Self {
+            render: None,
             stage: Mutex::new(initial_stage),
             done: AtomicU64::new(0),
             total: AtomicU64::new(0),
@@ -143,6 +145,7 @@ pub(crate) fn is_heavy(id: &str, params: &Value) -> bool {
 
 fn title_of(id: &str) -> String {
     match id {
+        RENDER_NEST => tl!("Render in Place").to_string(),
         "file.open" => tl!("Opening project").to_string(),
         "premiere.import" => tl!("Importing Premiere Pro project").to_string(),
         _ => tl!("Importing").to_string(),
@@ -151,6 +154,7 @@ fn title_of(id: &str) -> String {
 
 fn initial_stage_of(id: &str) -> String {
     match id {
+        RENDER_NEST => tl!("Rendering nested sequence…").to_string(),
         "file.open" => tl!("Reading project…").to_string(),
         "premiere.import" => tl!("Reading Premiere Pro project…").to_string(),
         _ => tl!("Importing files…").to_string(),
@@ -217,12 +221,71 @@ fn prewarm_active_media(session: &Session, progress: &Arc<HeavyProgress>) {
     progress.set_stage(tl!("Opening editor…"));
 }
 
+pub(crate) const RENDER_NEST: &str = "clip.renderInPlace";
+pub(crate) const RESTORE_NEST: &str = "clip.restoreNest";
+
+// ProRes 4444 is variable rate. Estimate from raster size and duration before starting the encoder.
+#[cfg(not(target_arch = "wasm32"))]
+fn check_render_space(seq: &filmcraft_project::Sequence, directory: &std::path::Path) -> Result<(), String> {
+    let Some(root) = directory.ancestors().find(|path| path.exists()) else { return Ok(()) };
+    let Ok(root) = std::path::absolute(root) else { return Ok(()) };
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    let Some(disk) = disks.iter().filter(|disk| root.starts_with(disk.mount_point())).max_by_key(|d| d.mount_point().as_os_str().len()) else {
+        return Ok(());
+    };
+    let st = &seq.settings;
+    let picture = seq.video_tracks.iter().any(|t| !t.items.is_empty()) || seq.caption_tracks.iter().any(|t| t.enabled && !t.captions.is_empty());
+    let video = if picture { f64::from(st.width) * f64::from(st.height) * st.frame_rate.as_f64() * 0.7 } else { 0.0 };
+    let audio = if seq.audio_tracks.iter().any(|t| !t.items.is_empty()) {
+        f64::from(st.sample_rate) * filmcraft_render::audio::master_layout(seq).channels() as f64 * 3.0
+    } else {
+        0.0
+    };
+    let bytes = ((video + audio) * seq.duration().seconds()) as u64;
+    if bytes.saturating_add(64 << 20) > disk.available_space() {
+        return Err(tlf!("Estimated render size: {mb} MB. Choose a scratch disk with more space.", mb = bytes.div_ceil(1_000_000)));
+    }
+    Ok(())
+}
+
+// Mod: render the inner sequence once. The outer clip still owns its trim, speed and effects.
+fn render_nest(session: &mut Session, params: &Value, progress: &HeavyProgress) -> Result<Value, String> {
+    let outer = session.state.active_sequence.ok_or("No active sequence")?;
+    let clip = filmcraft_project::ClipId(params["clip"].as_u64().ok_or("No target clip")?);
+    let nested = session.render_nest_source(outer, clip).ok_or_else(|| tl!("Select an unlocked nested sequence.").to_string())?;
+    let directory = filmcraft_engine::project_tools::render_directory(session).ok_or_else(|| tl!("No directory available for rendered media").to_string())?;
+    #[cfg(not(target_arch = "wasm32"))]
+    check_render_space(session.project.sequence(nested).ok_or("Missing sequence")?, &directory)?;
+    let provider = session.media.full_res_provider(session.project.clone(), session.services.clone()).own_sources().recording();
+    let state = progress.render.as_ref().ok_or("Missing render job")?;
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1).clamp(1, 6)) as u32;
+    let path = filmcraft_export::render_in_place_with_progress(&session.project, nested, &directory, &provider, threads, state, |fraction| {
+        progress.set_progress((fraction * 1000.0) as u64, 1000);
+    })
+    .map_err(|err| if state.cancel.load(Ordering::Relaxed) { tl!("Render cancelled").to_string() } else { err.to_string() })?;
+    let result = if state.cancel.load(Ordering::Relaxed) {
+        Err(tl!("Render cancelled").to_string())
+    } else if provider.offline_used().is_empty() {
+        session.replace_rendered_nest(outer, clip, &path).map_err(|err| err.to_string())
+    } else {
+        Err(tl!("Some media is offline. The nested sequence was kept.").to_string())
+    };
+    if let Err(err) = result {
+        if let Err(e) = std::fs::remove_file(&path) {
+            log::warn!("Could not remove failed render {}: {e}", path.display());
+        }
+        return Err(err);
+    }
+    Ok(json!({"path": path}))
+}
+
 /// What a finished job tells the status bar: the error, or what an import brought in.
 pub(crate) fn report(app: &mut FilmcraftApp, id: &str, r: &Result<Value, String>) {
     match (id, r) {
         (_, Err(e)) => app.ui.status = e.clone(),
         // a project opened from Home (or at launch) shows in Edit
-        ("file.open", Ok(_)) if app.ui.mode == crate::state::Mode::Import => app.ui.mode = crate::state::Mode::Edit,
+        // Mod: Maku shows its one start page for both Home and Import, so a project opened from either shows in Edit.
+        ("file.open", Ok(_)) if matches!(app.ui.mode, crate::state::Mode::Import | crate::state::Mode::Home) => app.ui.mode = crate::state::Mode::Edit,
         ("file.import", Ok(v)) => super::files::show_import_result(app, v),
         ("premiere.import", Ok(v)) => super::files::show_import_result(app, &json!({"documents": [v]})),
         _ => {}
@@ -265,6 +328,7 @@ impl FilmcraftApp {
         }
         let files = files_of(&params);
         let detail = match files.as_slice() {
+            _ if id == RENDER_NEST => params["name"].as_str().unwrap_or_default().to_owned(),
             [one] => one.clone(),
             many => tlf!("{n} files", n = many.len()),
         };
@@ -272,7 +336,11 @@ impl FilmcraftApp {
         let worker_slot = session_slot.clone();
         let (tx, rx) = channel();
         let id_owned = id.to_string();
-        let progress = Arc::new(HeavyProgress::new(initial_stage_of(id)));
+        let mut progress = HeavyProgress::new(initial_stage_of(id));
+        if id == RENDER_NEST {
+            progress.render = Some(Default::default());
+        }
+        let progress = Arc::new(progress);
         let worker_progress = progress.clone();
         let can_skip_media = id == "file.open";
         let lang = crate::i18n::lang();
@@ -283,7 +351,10 @@ impl FilmcraftApp {
             };
             // a panic in the command keeps the session (as the UI pass's own guard does)
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let res = session.execute(&id_owned, params);
+                if id_owned == RENDER_NEST {
+                    return render_nest(&mut session, &params, &worker_progress);
+                }
+                let res = session.execute(&id_owned, params).map_err(|e| e.to_string());
                 if res.is_ok() && id_owned == "file.open" {
                     prewarm_active_media(&session, &worker_progress);
                 }
@@ -305,6 +376,22 @@ impl FilmcraftApp {
         }
         self.heavy = Some(HeavyJob { title: title_of(id), detail, can_skip_media, started: Instant::now(), progress, rx, then: Some(Box::new(then)) });
         Ok(json!({"background": true}))
+    }
+
+    /// Mod: imports `media` into the project the worker is opening, once it has opened (an OS request that names a
+    /// project and media): the stand-in session that holds its place meanwhile would lose them. Nothing is imported
+    /// when the project does not open. Does nothing when no job runs.
+    pub(crate) fn import_after_open(&mut self, ctx: &egui::Context, media: Vec<String>) {
+        let Some(job) = self.heavy.as_mut().filter(|_| !media.is_empty()) else { return };
+        let (ctx, before) = (ctx.clone(), job.then.take());
+        job.then = Some(Box::new(move |app, r| {
+            if let Some(before) = before {
+                before(app, r);
+            }
+            if r.is_ok() {
+                app.import_paths(&ctx, media);
+            }
+        }));
     }
 
     /// Opens the project at `path` on the worker (launch, Open Recent, Home).
@@ -446,6 +533,9 @@ impl FilmcraftApp {
     pub(crate) fn finish_heavy_blocking(&mut self) {
         if let Some(job) = self.heavy.take() {
             job.progress.skip_media.store(true, Ordering::Relaxed);
+            if let Some(state) = &job.progress.render {
+                state.cancel.store(true, Ordering::Relaxed);
+            }
             if let Ok((session, _)) = job.rx.recv() {
                 self.session = session;
             }
@@ -526,7 +616,8 @@ impl FilmcraftApp {
 
         let secs = job.started.elapsed().as_secs();
         let skipping = job.progress.skip_media.load(Ordering::Relaxed);
-        let show_skip = job.can_skip_media && frac.is_some() && secs >= 2 && !skipping;
+        let cancel = job.progress.render.as_ref().filter(|state| !state.cancel.load(Ordering::Relaxed));
+        let show_skip = cancel.is_some() || job.can_skip_media && frac.is_some() && secs >= 2 && !skipping;
         let footer_y = card.bottom() - 30.0;
         let note = if secs < 2 {
             tl!("Maku Editor keeps responding while it works.").to_string()
@@ -544,17 +635,24 @@ impl FilmcraftApp {
         self.auto.add("loading", card, &label);
 
         if show_skip {
-            let skip_label = tl!("Open now");
+            let skip_label = if cancel.is_some() { tl!("Cancel") } else { tl!("Open now") };
             let g = p.layout_no_wrap(skip_label.to_string(), Tokens::ui(11.5), t.text);
             let btn = Rect::from_min_size(pos2(bar.right() - (g.size().x + 18.0), footer_y - 12.0), vec2(g.size().x + 18.0, 24.0));
-            let resp = ui
-                .interact(btn, egui::Id::unique("heavy-loading-skip"), Sense::click())
-                .on_hover_text(tl!("Enter the editor now and finish loading media in the background."));
+            let resp = ui.interact(btn, egui::Id::unique("heavy-loading-skip"), Sense::click()).on_hover_text(if cancel.is_some() {
+                tl!("Cancel render")
+            } else {
+                tl!("Enter the editor now and finish loading media in the background.")
+            });
             let bg = if resp.hovered() { t.hover } else { t.control_well };
             ui.painter().rect(btn, 5.0, bg, Stroke::new(1.0, t.separator), egui::StrokeKind::Inside);
             ui.painter().galley(pos2(btn.center().x - g.size().x / 2.0, btn.center().y - g.size().y / 2.0), g, t.text);
-            self.auto.add("loading.skip", btn, skip_label);
-            if resp.clicked() {
+            self.auto.add(if cancel.is_some() { "loading.cancelRender" } else { "loading.skip" }, btn, skip_label);
+            if let Some(state) = cancel {
+                if resp.clicked() {
+                    state.cancel.store(true, Ordering::Relaxed);
+                    job.progress.set_stage(tl!("Cancelling render…"));
+                }
+            } else if resp.clicked() {
                 job.progress.skip_media.store(true, Ordering::Relaxed);
                 job.progress.set_stage(tl!("Opening editor…"));
             }

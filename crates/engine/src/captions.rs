@@ -509,6 +509,216 @@ fn delta_p(s: &Session, p: &Value) -> Option<Tick> {
     p.get("deltaFrames").and_then(Value::as_i64).map(|f| s.sequence_rate().tick_of(f))
 }
 
+fn checked_delta(s: &Session, p: &Value, cmd: &str) -> Result<Option<Tick>> {
+    if p.get("delta").is_some_and(|v| v.as_i64().is_none()) {
+        return Err(bad(cmd, "`delta` must be an integer"));
+    }
+    if p.get("deltaFrames").is_some_and(|v| v.as_i64().is_none()) {
+        return Err(bad(cmd, "`deltaFrames` must be an integer"));
+    }
+    Ok(delta_p(s, p))
+}
+
+fn strict_track_param(s: &Session, p: &Value, cmd: &str) -> Result<Option<TrackId>> {
+    if p.get("track").is_none() {
+        return Ok(None);
+    }
+    let tid = match p.get("track") {
+        Some(Value::Number(_) | Value::String(_)) => track_param(s, p),
+        _ => None,
+    }
+    .ok_or_else(|| bad(cmd, "no such caption track"))?;
+    Ok(Some(tid))
+}
+
+fn shifted_caption_track(seq: &filmcraft_project::Sequence, tid: TrackId, track_delta: i64) -> Option<TrackId> {
+    let idx = seq.caption_tracks.iter().position(|t| t.id == tid)?;
+    let last = seq.caption_tracks.len().checked_sub(1)? as i64;
+    let next = (idx as i64).saturating_add(track_delta).clamp(0, last) as usize;
+    seq.caption_tracks.get(next).map(|t| t.id)
+}
+
+enum CaptionMovePlan {
+    Batch { ids: Vec<ClipId>, delta: Tick, track: Option<TrackId>, track_delta: Option<i64> },
+    Explicit(Vec<(ClipId, TrackId, TrackId, Tick)>),
+}
+
+fn parse_caption_move_plan(s: &Session, p: &Value, cmd: &str) -> Result<CaptionMovePlan> {
+    let default_delta = checked_delta(s, p, cmd)?;
+    if let Some(moves_val) = p.get("moves") {
+        if p.get("track").is_some() || p.get("trackDelta").is_some() || p.get("captions").is_some() || p.get("caption").is_some() {
+            return Err(bad(cmd, "`moves` cannot be combined with `track`, `trackDelta`, `captions`, or `caption`"));
+        }
+        let list = moves_val.as_array().ok_or_else(|| bad(cmd, "`moves` must be an array"))?;
+        if list.is_empty() {
+            return Err(EngineError::Edit(edit::EditError::Nothing));
+        }
+        let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+        let fallback_delta = default_delta.unwrap_or(Tick::ZERO);
+        let mut plan = Vec::with_capacity(list.len());
+        let mut seen = std::collections::HashSet::with_capacity(list.len());
+        for entry in list {
+            if !entry.is_object() {
+                return Err(bad(cmd, "each `moves` entry must be an object"));
+            }
+            let id = entry.get("caption").and_then(Value::as_u64).map(ClipId).ok_or_else(|| bad(cmd, "each `moves` entry needs `caption`"))?;
+            if !seen.insert(id) {
+                return Err(bad(cmd, "duplicate caption in `moves`"));
+            }
+            let (src, cap) = q.find_caption(id).ok_or(EngineError::Edit(edit::EditError::NoItem(id)))?;
+            let dest = strict_track_param(s, entry, cmd)?.unwrap_or(src);
+            let has_time = ["time", "frame", "seconds", "timecode"].iter().any(|k| entry.get(*k).is_some());
+            let new_start = if has_time {
+                time_p(s, entry, "").ok_or_else(|| bad(cmd, "invalid `time`"))?
+            } else {
+                let d = checked_delta(s, entry, cmd)?.unwrap_or(fallback_delta);
+                cap.start.0.checked_add(d.0).map(Tick).ok_or_else(|| bad(cmd, "caption time out of range"))?
+            };
+            plan.push((id, src, dest, new_start));
+        }
+        return Ok(CaptionMovePlan::Explicit(plan));
+    }
+    let track = strict_track_param(s, p, cmd)?;
+    let track_delta = match p.get("trackDelta") {
+        None => None,
+        Some(v) => Some(v.as_i64().ok_or_else(|| bad(cmd, "`trackDelta` must be an integer"))?),
+    };
+    if track.is_some() && track_delta.is_some() {
+        return Err(bad(cmd, "pass either `track` or `trackDelta`, not both"));
+    }
+    let delta = if track.is_some() || track_delta.is_some() {
+        default_delta.unwrap_or(Tick::ZERO)
+    } else {
+        default_delta.ok_or_else(|| bad(cmd, "need `delta` or `deltaFrames`"))?
+    };
+    let mut ids = caption_ids(s, p);
+    let mut seen = std::collections::HashSet::new();
+    ids.retain(|id| seen.insert(*id));
+    Ok(CaptionMovePlan::Batch { ids, delta, track, track_delta })
+}
+
+fn move_captions_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "captions.move";
+    match parse_caption_move_plan(s, p, CMD)? {
+        CaptionMovePlan::Explicit(entries) => {
+            let moves: Vec<(ClipId, TrackId, Tick)> = entries.iter().map(|&(id, _, dest, start)| (id, dest, start)).collect();
+            s.edit_sequence("Move Captions", |q, _, _| Ok(edit::captions::move_captions_to(q, &moves)?))?;
+            Ok(json!({"captions": moves.iter().map(|(id, _, _)| id.0).collect::<Vec<_>>()}))
+        }
+        CaptionMovePlan::Batch { ids, delta, track, track_delta } => {
+            if track.is_none() && track_delta.is_none_or(|td| td == 0) {
+                let applied = s.edit_sequence("Move Captions", |q, _, _| Ok(edit::captions::move_captions(q, &ids, delta)?))?;
+                return Ok(json!({"applied": applied.0}));
+            }
+            if ids.is_empty() {
+                return Err(EngineError::Edit(edit::EditError::Nothing));
+            }
+            let (plan, applied_delta, all_same_track) = {
+                let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+                let mut items = Vec::with_capacity(ids.len());
+                let mut earliest = Tick::MAX;
+                for &id in &ids {
+                    let (src, c) = q.find_caption(id).ok_or(EngineError::Edit(edit::EditError::NoItem(id)))?;
+                    earliest = earliest.min(c.start);
+                    let dest = track.unwrap_or_else(|| shifted_caption_track(q, src, track_delta.unwrap_or(0)).unwrap_or(src));
+                    items.push((id, src, dest, c.start));
+                }
+                let d = delta.max(-earliest);
+                let same = items.iter().all(|&(_, src, dest, _)| src == dest);
+                let mut plan = Vec::with_capacity(items.len());
+                for (id, _, dest, start) in items {
+                    let new_start = start.0.checked_add(d.0).map(Tick).ok_or_else(|| bad(CMD, "caption time out of range"))?;
+                    plan.push((id, dest, new_start));
+                }
+                (plan, d, same)
+            };
+            if all_same_track {
+                let applied = s.edit_sequence("Move Captions", |q, _, _| Ok(edit::captions::move_captions(q, &ids, applied_delta)?))?;
+                return Ok(json!({"applied": applied.0}));
+            }
+            s.edit_sequence("Move Captions", |q, _, _| Ok(edit::captions::move_captions_to(q, &plan)?))?;
+            Ok(json!({"applied": applied_delta.0, "captions": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
+        }
+    }
+}
+
+fn duplicate_captions_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "captions.duplicate";
+    let (grouped, delta_out): (Vec<(TrackId, Vec<filmcraft_project::Caption>)>, Option<Tick>) = match parse_caption_move_plan(s, p, CMD)? {
+        CaptionMovePlan::Explicit(entries) => {
+            let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+            let mut by_track: Vec<(TrackId, Vec<filmcraft_project::Caption>)> = Vec::new();
+            let mut any_change = false;
+            for &(id, src, dest, new_start) in &entries {
+                let (_, c) = q.find_caption(id).ok_or(EngineError::Edit(edit::EditError::NoItem(id)))?;
+                if new_start < Tick::ZERO {
+                    return Err(bad(CMD, "captions cannot start before the sequence"));
+                }
+                if !filmcraft_project::bounded_time_range(new_start, c.duration) {
+                    return Err(bad(CMD, "caption time out of range"));
+                }
+                if src != dest || new_start != c.start {
+                    any_change = true;
+                }
+                let copy = filmcraft_project::Caption { start: new_start, ..c.clone() };
+                match by_track.iter_mut().find(|(t, _)| *t == dest) {
+                    Some((_, v)) => v.push(copy),
+                    None => by_track.push((dest, vec![copy])),
+                }
+            }
+            if !any_change {
+                return Err(EngineError::Edit(edit::EditError::Nothing));
+            }
+            (by_track, None)
+        }
+        CaptionMovePlan::Batch { ids, delta, track, track_delta } => {
+            if ids.is_empty() {
+                return Err(EngineError::Edit(edit::EditError::Nothing));
+            }
+            let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+            let mut items: Vec<(TrackId, TrackId, filmcraft_project::Caption)> = Vec::with_capacity(ids.len());
+            let mut earliest = Tick::MAX;
+            for &id in &ids {
+                let (src, c) = q.find_caption(id).ok_or(EngineError::Edit(edit::EditError::NoItem(id)))?;
+                earliest = earliest.min(c.start);
+                let dest = track.unwrap_or_else(|| shifted_caption_track(q, src, track_delta.unwrap_or(0)).unwrap_or(src));
+                items.push((src, dest, c.clone()));
+            }
+            let d = delta.max(-earliest);
+            if d == Tick::ZERO && items.iter().all(|(src, dest, _)| src == dest) {
+                return Err(EngineError::Edit(edit::EditError::Nothing));
+            }
+            let mut by_track: Vec<(TrackId, Vec<filmcraft_project::Caption>)> = Vec::new();
+            for (_, dest, c) in items {
+                let new_start = c.start.0.checked_add(d.0).map(Tick).ok_or_else(|| bad(CMD, "caption time out of range"))?;
+                if !filmcraft_project::bounded_time_range(new_start, c.duration) {
+                    return Err(bad(CMD, "caption time out of range"));
+                }
+                let copy = filmcraft_project::Caption { start: new_start, ..c };
+                match by_track.iter_mut().find(|(t, _)| *t == dest) {
+                    Some((_, v)) => v.push(copy),
+                    None => by_track.push((dest, vec![copy])),
+                }
+            }
+            (by_track, Some(d))
+        }
+    };
+    let new = s.edit_sequence("Duplicate Captions", |q, ctx, st| {
+        let mut new = Vec::new();
+        for (tid, caps) in &grouped {
+            new.extend(edit::captions::overwrite_captions(q, *tid, caps, ctx)?);
+        }
+        st.caption_selection = new.clone();
+        st.selection.clear();
+        Ok(new)
+    })?;
+    let ids: Vec<u64> = new.iter().map(|c| c.0).collect();
+    match delta_out {
+        Some(d) => Ok(json!({"captions": ids, "delta": d.0})),
+        None => Ok(json!({"captions": ids})),
+    }
+}
+
 pub fn commands() -> Vec<CommandSpec> {
     let mut all = base_commands();
     all.extend(cue::commands());
@@ -811,50 +1021,24 @@ fn base_commands() -> Vec<CommandSpec> {
             let applied = s.edit_sequence("Trim Caption", |q, ctx, _| Ok(edit::captions::trim_caption(q, id, edge, d, ctx)?))?;
             Ok(json!({"applied": applied.0}))
         }),
-        spec("captions.move", "Move Captions", &[], None, r#"{"captions":[id]?,"delta":ticks|"deltaFrames":i64}"#, has_captions, |s, p| {
-            let ids = caption_ids(s, p);
-            let d = delta_p(s, p).ok_or_else(|| bad("captions.move", "need `delta` or `deltaFrames`"))?;
-            let applied = s.edit_sequence("Move Captions", |q, _, _| Ok(edit::captions::move_captions(q, &ids, d)?))?;
-            Ok(json!({"applied": applied.0}))
-        }),
-        spec("captions.duplicate", "Duplicate Captions", &[], None, r#"{"captions":[id]?,"delta":ticks|"deltaFrames":i64}"#, has_captions, |s, p| {
-            // Option-drag in the Timeline: copies `delta` later (or earlier) on their own
-            // tracks, overwriting what is there; the originals stay
-            let mut ids = caption_ids(s, p);
-            // each caption is copied once, however often it is named
-            let mut seen = std::collections::HashSet::new();
-            ids.retain(|id| seen.insert(*id));
-            if ids.is_empty() {
-                return Err(EngineError::Edit(edit::EditError::Nothing));
-            }
-            let d = delta_p(s, p).ok_or_else(|| bad("captions.duplicate", "need `delta` or `deltaFrames`"))?;
-            let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
-            let mut by_track: Vec<(TrackId, Vec<filmcraft_project::Caption>)> = Vec::new();
-            for id in &ids {
-                let (tid, c) = q.find_caption(*id).ok_or(EngineError::Edit(edit::EditError::NoItem(*id)))?;
-                match by_track.iter_mut().find(|(t, _)| *t == tid) {
-                    Some((_, v)) => v.push(c.clone()),
-                    None => by_track.push((tid, vec![c.clone()])),
-                }
-            }
-            // never before the start of the sequence
-            let earliest = by_track.iter().flat_map(|(_, v)| v.iter().map(|c| c.start)).min().unwrap_or_default();
-            let d = d.max(-earliest);
-            if d == Tick::ZERO {
-                return Err(EngineError::Edit(edit::EditError::Nothing));
-            }
-            let new = s.edit_sequence("Duplicate Captions", |q, ctx, st| {
-                let mut new = Vec::new();
-                for (tid, caps) in &by_track {
-                    let moved: Vec<_> = caps.iter().map(|c| filmcraft_project::Caption { start: c.start + d, ..c.clone() }).collect();
-                    new.extend(edit::captions::overwrite_captions(q, *tid, &moved, ctx)?);
-                }
-                st.caption_selection = new.clone();
-                st.selection.clear();
-                Ok(new)
-            })?;
-            Ok(json!({"captions": new.iter().map(|c| c.0).collect::<Vec<_>>(), "delta": d.0}))
-        }),
+        spec(
+            "captions.move",
+            "Move Captions",
+            &[],
+            None,
+            r#"{"captions":[id]?,"delta":ticks|"deltaFrames":i64,"track":id|"C1"?,"trackDelta":i64?,"moves":[{"caption":id,"track":id|"C1"?,"time":ticks?,"delta":ticks?}]?}"#,
+            has_captions,
+            move_captions_cmd,
+        ),
+        spec(
+            "captions.duplicate",
+            "Duplicate Captions",
+            &[],
+            None,
+            r#"{"captions":[id]?,"delta":ticks|"deltaFrames":i64,"track":id|"C1"?,"trackDelta":i64?,"moves":[{"caption":id,"track":id|"C1"?,"time":ticks?,"delta":ticks?}]?}"#,
+            has_captions,
+            duplicate_captions_cmd,
+        ),
         spec("captions.delete", "Delete Captions", &[], None, r#"{"captions":[id]?,"ripple":bool=false}"#, has_captions, |s, p| {
             let ids = caption_ids(s, p);
             delete(s, &ids, bool_p(p, "ripple").unwrap_or(false))

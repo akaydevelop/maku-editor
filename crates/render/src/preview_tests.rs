@@ -343,3 +343,56 @@ fn a_subclip_that_is_its_own_parent_does_not_recurse_forever() {
     let s = std::thread::Builder::new().stack_size(256 << 10).spawn(move || video_segments(&p, seq).len()).unwrap().join().unwrap();
     assert_eq!(s, 1);
 }
+
+fn big_still(p: &mut Project) -> ItemId {
+    let src = filmcraft_media::still::StillSource::from_rgba("pose.png", 2, 2, vec![255; 16], false, 0);
+    let mut info = src.info().clone();
+    if let Some(v) = info.video.as_mut() {
+        (v.width, v.height) = (4000, 4000);
+    }
+    p.add_item(
+        "pose.png",
+        Label::Iris,
+        ItemKind::Media(Box::new(MediaClip {
+            media: MediaRef::Generator(Generator::ColorMatte { color: [1.0; 4] }),
+            info,
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            proxy_made_from: None,
+            identity: None,
+            last_read: None,
+        })),
+        None,
+    )
+}
+
+fn blur_on(p: &mut Project, seq: ItemId, clip: ClipId) {
+    let it = p.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1;
+    it.effect_mut("motion").unwrap().params.get_mut("motion_blur").unwrap().value = ParamValue::Bool(true);
+}
+
+#[test]
+fn a_moving_still_with_gpu_motion_blur_is_not_red_but_a_cpu_one_still_is() {
+    let (mut p, _matte, _ocean, seq) = setup();
+    let still = big_still(&mut p);
+    let plain = place(&mut p, seq, 0, still, 0, 24);
+    let blurred = place(&mut p, seq, 0, still, 24, 24);
+    blur_on(&mut p, seq, blurred);
+    let heavy = place(&mut p, seq, 0, still, 48, 24);
+    blur_on(&mut p, seq, heavy);
+    for fx in ["compound_blur", "emboss"] {
+        add_fx(&mut p, seq, heavy, fx);
+    }
+    let s = video_segments(&p, seq);
+    let cost = |f| segment_at(&s, f).unwrap().cost_ms;
+    let need = |f| segment_at(&s, f).unwrap().need;
+    assert!(cost(30) > cost(0), "motion blur costs something: {} vs {} ms", cost(30), cost(0));
+    assert_ne!(need(30), Need::Render, "a still decodes once and its blur is GPU work ({} ms)", cost(30));
+    assert!(cost(0) < 3.0, "a cached still is not charged a decode per frame: {} ms", cost(0));
+    assert_eq!(need(60), Need::Render, "CPU effects plus motion blur genuinely cannot play ({} ms)", cost(60));
+    let _ = plain;
+}

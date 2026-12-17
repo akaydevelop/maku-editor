@@ -18,7 +18,14 @@
     }
   },
   "shape": {
-    "button_radius": 6.0
+    "radius": {
+      "control": 8.0,
+      "surface": 8.0,
+      "window": 12.0,
+      "panel": 0.0,
+      "button": 8.0,
+      "pill": "full"
+    }
   },
   "light": {
     "accent.border": "#d65a7478",
@@ -79,7 +86,14 @@
   "apps": {
     "filmcraft": {
       "shape": {
-        "button_radius": 4.0
+        "radius": {
+          "control": 8.0,
+          "surface": 8.0,
+          "window": 12.0,
+          "panel": 0.0,
+          "button": 8.0,
+          "pill": "full"
+        }
       },
       "light": {
         "accent.soft": "#fbe3e8",

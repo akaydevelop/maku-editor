@@ -163,7 +163,7 @@ fn gpu_matches_cpu_plan() {
         width: w,
         height: h,
         layers: vec![
-            PlanLayer { frame: yuv_frame(640, 360), matrix: Affine::scale(0.5, 0.5), opacity: 1.0, blend: Blend::Normal, fx: None, input: None },
+            PlanLayer::new(yuv_frame(640, 360), Affine::scale(0.5, 0.5), 1.0, Blend::Normal),
             PlanLayer {
                 frame: rgba,
                 matrix: Affine::motion(Vec2::new(200.0, 100.0), Vec2::new(0.4, 0.4), 12.0, Vec2::new(160.0, 90.0)),
@@ -171,6 +171,7 @@ fn gpu_matches_cpu_plan() {
                 blend: Blend::Normal,
                 fx: None,
                 input: None,
+                motion_samples: Vec::new(),
             },
         ],
     };
@@ -330,10 +331,7 @@ fn prepared_upload_matches_inline_conversion() {
     let layers = FramePlan::Layers {
         width: w as usize,
         height: h as usize,
-        layers: vec![
-            PlanLayer { frame: yuv16, matrix: Affine::IDENTITY, opacity: 1.0, blend: Blend::Normal, fx: None, input: None },
-            PlanLayer { frame: rgbaf, matrix: Affine::scale(0.5, 0.5), opacity: 0.8, blend: Blend::Normal, fx: None, input: None },
-        ],
+        layers: vec![PlanLayer::new(yuv16, Affine::IDENTITY, 1.0, Blend::Normal), PlanLayer::new(rgbaf, Affine::scale(0.5, 0.5), 0.8, Blend::Normal)],
     };
     let image = FramePlan::Image(filmcraft_render::Image { w: w as usize, h: h as usize, px: f32_layer });
     // Both upload modes: half floats (forced, so devices with 16-bit normalized textures cover it
@@ -371,11 +369,7 @@ fn upload_cache_keeps_buffers_alive() {
     let mut c = GpuCompositor::new(&dev, &q);
     let px = Arc::new(vec![200u8; 16 * 8 * 4]);
     let frame = Arc::new(VideoFrame { width: 16, height: 8, data: PixelData::Rgba8(px.clone()), ..(*yuv_frame(16, 8)).clone() });
-    let plan = FramePlan::Layers {
-        width: 16,
-        height: 8,
-        layers: vec![PlanLayer { frame, matrix: Affine::IDENTITY, opacity: 1.0, blend: Blend::Normal, fx: None, input: None }],
-    };
+    let plan = FramePlan::Layers { width: 16, height: 8, layers: vec![PlanLayer::new(frame, Affine::IDENTITY, 1.0, Blend::Normal)] };
     c.composite(&plan);
     drop(plan);
     assert!(Arc::strong_count(&px) > 1, "cached upload must own its pixel buffer");
@@ -525,8 +519,8 @@ fn gpu_draws_yuv_alpha_plane_like_the_cpu() {
             width: w,
             height: h,
             layers: vec![
-                PlanLayer { frame: background.clone(), matrix: Affine::IDENTITY, opacity: 1.0, blend: Blend::Normal, fx: None, input: None },
-                PlanLayer { frame: yuv_alpha_frame(320, 180, bits), matrix: Affine::IDENTITY, opacity: 0.9, blend: Blend::Normal, fx: None, input: None },
+                PlanLayer::new(background.clone(), Affine::IDENTITY, 1.0, Blend::Normal),
+                PlanLayer::new(yuv_alpha_frame(320, 180, bits), Affine::IDENTITY, 0.9, Blend::Normal),
             ],
         };
         let cpu = execute_cpu(&plan).over_black_rgba8();
@@ -539,12 +533,9 @@ fn gpu_draws_yuv_alpha_plane_like_the_cpu() {
         assert!(p99 <= 3 && max <= 8, "{bits}-bit: p99 {p99}, max {max}");
         // the transparent left edge shows the background, the opaque right edge the layer
         let at = |img: &[u8], x: usize| (img[(90 * w + x) * 4], img[(90 * w + x) * 4 + 1], img[(90 * w + x) * 4 + 2]);
-        let bg = execute_cpu(&FramePlan::Layers {
-            width: w,
-            height: h,
-            layers: vec![PlanLayer { frame: background.clone(), matrix: Affine::IDENTITY, opacity: 1.0, blend: Blend::Normal, fx: None, input: None }],
-        })
-        .over_black_rgba8();
+        let bg =
+            execute_cpu(&FramePlan::Layers { width: w, height: h, layers: vec![PlanLayer::new(background.clone(), Affine::IDENTITY, 1.0, Blend::Normal)] })
+                .over_black_rgba8();
         let (l, r, b0) = (at(&gpu, 1), at(&gpu, w - 2), at(&bg, 1));
         assert!((l.0 as i32 - b0.0 as i32).abs() <= 6 && (l.1 as i32 - b0.1 as i32).abs() <= 6, "{bits}-bit: left edge {l:?} vs background {b0:?}");
         assert!(r != at(&bg, w - 2), "{bits}-bit: right edge {r:?} should differ from the background");

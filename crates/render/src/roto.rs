@@ -611,7 +611,9 @@ fn collect_strided_samples(ycc: &[[f32; 3]], mask: &[bool], cap: usize) -> Vec<[
 }
 
 /// Edge-aware bilateral diffusion of a foreground probability map with hard seed clamping.
-fn diffuse_probabilities(w: usize, h: usize, ycc: &[[f32; 3]], p0: &[f32], fg_seed: &[bool], bg_seed: &[bool], refine_mask: &[bool], iters: usize) -> Vec<f32> {
+// Mod: seeds bundled into one tuple to stay under clippy's argument limit
+fn diffuse_probabilities(w: usize, h: usize, ycc: &[[f32; 3]], p0: &[f32], seeds: (&[bool], &[bool], &[bool]), iters: usize) -> Vec<f32> {
+    let (fg_seed, bg_seed, refine_mask) = seeds;
     let n = w * h;
     if n == 0 {
         return Vec::new();
@@ -858,10 +860,9 @@ pub fn segment_from_strokes(w: usize, h: usize, ycc: &[[f32; 3]], guide_luma: &[
         // Keep border as weak seeds (only corners hard-clamped so subjects touching edges survive)
         for y in 0..h {
             for x in 0..w {
-                if (x < 2 && y < 2) || (x + 2 >= w && y < 2) || (x < 2 && y + 2 >= h) || (x + 2 >= w && y + 2 >= h) {
-                    if !fg_seed[y * w + x] {
-                        bg_seed[y * w + x] = true;
-                    }
+                // Mod: collapsed nested ifs (clippy::collapsible_if)
+                if ((x < 2 && y < 2) || (x + 2 >= w && y < 2) || (x < 2 && y + 2 >= h) || (x + 2 >= w && y + 2 >= h)) && !fg_seed[y * w + x] {
+                    bg_seed[y * w + x] = true;
                 }
             }
         }
@@ -879,7 +880,7 @@ pub fn segment_from_strokes(w: usize, h: usize, ycc: &[[f32; 3]], guide_luma: &[
         })
         .collect();
 
-    let mut prob = diffuse_probabilities(w, h, ycc, &p0, &fg_seed, &bg_seed, &refine_mask, 18);
+    let mut prob = diffuse_probabilities(w, h, ycc, &p0, (&fg_seed, &bg_seed, &refine_mask), 18);
     // Sharpen interior before guided filter so soft matte only occurs along real image edges
     for (i, a) in prob.iter_mut().enumerate() {
         if !refine_mask[i] {
@@ -936,9 +937,9 @@ fn sample_alpha(w: usize, h: usize, buf: &[f32], x: f32, y: f32) -> f32 {
 
 /// Propagate `prev_alpha` from frame `prev` onto `next` using dense optical flow + local color
 /// re-estimation + optional corrective strokes at `next` + Guided Filter edge snap.
+// Mod: the working size is one (w, h) tuple to stay under clippy's argument limit
 pub fn propagate_step(
-    w: usize,
-    h: usize,
+    (w, h): (usize, usize),
     prev_gray: &Gray,
     next_gray: &Gray,
     next_ycc: &[[f32; 3]],
@@ -992,7 +993,7 @@ pub fn propagate_step(
         warped
     };
 
-    let mut prob = diffuse_probabilities(w, h, next_ycc, &p0, &fg_seed, &bg_seed, &refine_mask, 8);
+    let mut prob = diffuse_probabilities(w, h, next_ycc, &p0, (&fg_seed, &bg_seed, &refine_mask), 8);
     for (i, a) in prob.iter_mut().enumerate() {
         if !refine_mask[i] {
             *a = smoothstep_f32(0.35, 0.65, *a);
@@ -1444,7 +1445,7 @@ mod tests {
             RotoStroke { kind: RotoBrushKind::Bg, radius: 0.04, pts: vec![[0.1, 0.1], [0.9, 0.1]] },
         ];
         let a0 = segment_from_strokes(w, h, &ycc0, &g0.px, &strokes, 4).unwrap();
-        let a1 = propagate_step(w, h, &g0, &g1, &ycc1, &a0, &[], 4);
+        let a1 = propagate_step((w, h), &g0, &g1, &ycc1, &a0, &[], 4);
         assert!(a1[60 * w + 78] > 0.8, "new center should be foreground, got {}", a1[60 * w + 78]);
         assert!(a1[60 * w + 99] > 0.7, "leading edge of moved circle should be foreground, got {}", a1[60 * w + 99]);
         assert!(a1[60 * w + 46] < 0.3, "trailing vacated edge should become background, got {}", a1[60 * w + 46]);

@@ -44,6 +44,9 @@ impl Driver {
     fn os_open(&mut self, paths: &[&Path]) {
         self.os.open(paths.iter().map(PathBuf::from).collect());
         self.frames(1);
+        // Mod: Maku opens a project on a worker behind a loading screen (`app::heavy`): wait for it, and for the media
+        // that follows the project, as the next frames would.
+        self.app().wait_for_background();
     }
 
     /// The app sent `cmd` to the window in the last frame.
@@ -179,6 +182,8 @@ fn a_project_opened_from_the_os_waits_for_an_open_file_dialog() {
     let mine = dir.path().join("Mine.fcproj");
     assert!(d.files.answer(Picked::Saved { path: mine.clone(), file_type: None }).is_some(), "the dialog was open");
     d.frames(3);
+    // Mod: Maku opens a project on a worker (`app::heavy`).
+    d.app().wait_for_background();
     assert_eq!(d.path(), Some(cut));
     let saved = std::fs::read_to_string(mine).unwrap();
     assert!(saved.contains("Unsaved"), "Save As wrote the project it was chosen for");

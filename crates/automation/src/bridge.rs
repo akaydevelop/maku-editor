@@ -3,7 +3,7 @@
 //!
 //! Two ways in: `filmcraft --control` takes the token in an `auth` request once per connection
 //! (`FILMCRAFT_CONTROL_TOKEN`, [`BridgeClient::new`]); the server the app runs for agents (the ArtCraft Launcher's switch,
-//! `craft::automation::agents::AgentLink`) takes the challenge handshake once per connection
+//! `craft_automation::agents::AgentLink`) takes the challenge handshake once per connection
 //! ([`BridgeClient::signed_in`]): the app first proves it holds the token, and the token itself never
 //! crosses the wire.
 
@@ -198,12 +198,12 @@ impl BridgeClient {
         }
     }
 
-    /// The challenge handshake (`craft::automation::security::ServerHandshake`): send a nonce, check the
+    /// The challenge handshake (`craft_automation::security::ServerHandshake`): send a nonce, check the
     /// app's proof that it holds the token, then send this side's proof. Nothing derived from the
     /// token is sent before the app has proved itself, so a program that took the port of an app
     /// that quit learns nothing.
     async fn handshake(&self, conn: &mut Conn, token: &str) -> Result<(), AutomationError> {
-        use craft::automation::security::{AUTH_METHOD, CHALLENGE_METHOD, ProofRole, generate_nonce, handshake_proof, proof_matches};
+        use craft_automation::security::{AUTH_METHOD, CHALLENGE_METHOD, ProofRole, generate_nonce, handshake_proof, proof_matches};
         let refused = |why: &str| AutomationError::Bridge(format!("FilmCraft on {} refused the agent connection: {why}", self.addr));
         let client_nonce = generate_nonce().map_err(|e| AutomationError::Bridge(e.to_string()))?;
         let challenge = self.auth_frame(conn, CHALLENGE_METHOD, json!({"clientNonce": client_nonce})).await?;
@@ -245,7 +245,7 @@ impl BridgeClient {
     /// before the connection's first request.
     async fn token_auth(&self, conn: &mut Conn, token: Option<&str>) -> Result<(), AutomationError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let line = format!("{}\n", json!({"id": id, "method": craft::automation::security::AUTH_METHOD, "params": {"token": token.unwrap_or("")}}));
+        let line = format!("{}\n", json!({"id": id, "method": craft_automation::security::AUTH_METHOD, "params": {"token": token.unwrap_or("")}}));
         conn.1.write_all(line.as_bytes()).await.map_err(|e| AutomationError::Bridge(e.to_string()))?;
         let reply = read_reply(conn, id, &self.addr).await?;
         reply_result(&reply)?;
@@ -258,7 +258,7 @@ async fn read_reply(conn: &mut Conn, id: u64, addr: &str) -> Result<Value, Autom
     let closed = || AutomationError::Bridge(format!("{addr} closed the connection without a reply"));
     let mut buf = String::new();
     let n =
-        tokio::time::timeout(craft::automation::client::CALL_TIMEOUT, (&mut conn.0).take(craft::automation::client::MAX_REPLY_BYTES + 1).read_line(&mut buf))
+        tokio::time::timeout(craft_automation::client::CALL_TIMEOUT, (&mut conn.0).take(craft_automation::client::MAX_REPLY_BYTES + 1).read_line(&mut buf))
             .await
             .map_err(|_| AutomationError::Bridge("timeout".into()))?
             .map_err(|e| {
@@ -271,7 +271,7 @@ async fn read_reply(conn: &mut Conn, id: u64, addr: &str) -> Result<Value, Autom
     if n == 0 {
         return Err(closed());
     }
-    if n as u64 > craft::automation::client::MAX_REPLY_BYTES || !buf.ends_with('\n') {
+    if n as u64 > craft_automation::client::MAX_REPLY_BYTES || !buf.ends_with('\n') {
         return Err(AutomationError::Bridge("reply exceeds the limit or is incomplete".into()));
     }
     let wrong_server = || AutomationError::Bridge(BridgeClient::wrong_server(addr));
@@ -320,7 +320,7 @@ pub(crate) mod tests {
             let mut polls = 0;
             while let Ok(Some(line)) = lines.next_line().await {
                 let req: Value = serde_json::from_str(&line).unwrap();
-                if req["method"] == craft::automation::security::AUTH_METHOD {
+                if req["method"] == craft_automation::security::AUTH_METHOD {
                     w.write_all(format!("{}\n", json!({"id": req["id"], "ok": true})).as_bytes()).await.unwrap();
                     continue;
                 }
@@ -409,7 +409,7 @@ pub(crate) mod tests {
                     let mut lines = BufReader::new(r).lines();
                     while let Ok(Some(line)) = lines.next_line().await {
                         let req: Value = serde_json::from_str(&line).unwrap();
-                        if req["method"] == craft::automation::security::AUTH_METHOD {
+                        if req["method"] == craft_automation::security::AUTH_METHOD {
                             let _ = w.lock().await.write_all(format!("{}\n", json!({"id": req["id"], "ok": true})).as_bytes()).await;
                             continue;
                         }
@@ -607,7 +607,7 @@ pub(crate) mod tests {
             assert_eq!(seen[i]["params"]["token"], token);
         }
         for i in [1, 2, 4] {
-            assert_ne!(seen[i]["method"], craft::automation::security::AUTH_METHOD);
+            assert_ne!(seen[i]["method"], craft_automation::security::AUTH_METHOD);
             assert!(seen[i].get("token").is_none());
         }
     }
@@ -615,10 +615,10 @@ pub(crate) mod tests {
     pub(crate) const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const OTHER: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
-    /// A stand-in for the agent link's server (`craft::automation::server`): the challenge handshake
+    /// A stand-in for the agent link's server (`craft_automation::server`): the challenge handshake
     /// with `token`, then every request answered with `{"window": true}`. Every line is recorded.
     pub(crate) async fn agent_server(token: &'static str) -> (String, Arc<Mutex<Vec<Value>>>) {
-        use craft::automation::security::{AuthStep, ServerHandshake};
+        use craft_automation::security::{AuthStep, ServerHandshake};
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let seen = Arc::new(Mutex::new(Vec::new()));

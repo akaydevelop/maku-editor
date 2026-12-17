@@ -798,3 +798,75 @@ fn caption_sidecar_reports_what_the_file_could_not_hold() {
     let v = export(&mut s, "srt");
     assert_eq!(v["captionSidecar"]["warnings"], json!([]), "SubRip holds the text as it is: {v}");
 }
+
+#[test]
+fn captions_move_and_duplicate_across_caption_tracks() {
+    let mut s = demo();
+    s.execute("captions.newTrack", json!({"name": "Bottom"})).unwrap();
+    s.execute("captions.newTrack", json!({"name": "Top"})).unwrap();
+    let (c1, c2) = {
+        let q = s.active_sequence().unwrap();
+        assert_eq!(q.caption_tracks.len(), 2);
+        (q.caption_tracks[0].id, q.caption_tracks[1].id)
+    };
+    let cap_a = ClipId(
+        s.execute("captions.add", json!({"track": "C1", "text": "First", "seconds": 1.0, "durationSeconds": 1.0})).unwrap()["caption"].as_u64().unwrap(),
+    );
+    let cap_b = ClipId(
+        s.execute("captions.add", json!({"track": "C2", "text": "Second", "seconds": 4.0, "durationSeconds": 1.0})).unwrap()["caption"].as_u64().unwrap(),
+    );
+
+    // Move vertically from C1 to C2 with zero horizontal delta using `trackDelta`.
+    s.execute("captions.move", json!({"captions": [cap_a.0], "delta": 0, "trackDelta": 1})).unwrap();
+    {
+        let q = s.active_sequence().unwrap();
+        q.check().unwrap();
+        assert!(q.caption_track(c1).unwrap().captions.is_empty());
+        assert_eq!(q.caption_track(c2).unwrap().captions.iter().map(|c| c.id).collect::<Vec<_>>(), vec![cap_a, cap_b]);
+    }
+
+    // Undo restores C1 and C2 cleanly.
+    s.execute("edit.undo", json!({})).unwrap();
+    {
+        let q = s.active_sequence().unwrap();
+        q.check().unwrap();
+        assert_eq!(q.caption_track(c1).unwrap().captions.len(), 1);
+        assert_eq!(q.caption_track(c2).unwrap().captions.len(), 1);
+    }
+
+    // Moving onto an overlapping caption on C2 is refused without modifying either track.
+    let cap_a_start = s.active_sequence().unwrap().find_caption(cap_a).unwrap().1.start;
+    let cap_b_start = s.active_sequence().unwrap().find_caption(cap_b).unwrap().1.start;
+    let overlap_delta = (cap_b_start - cap_a_start).0;
+    assert!(s.execute("captions.move", json!({"captions": [cap_a.0], "delta": overlap_delta, "track": "C2"})).is_err());
+    assert_eq!(s.active_sequence().unwrap().find_caption(cap_a).unwrap().0, c1);
+
+    // Locked destination track refuses both move and duplicate.
+    s.execute("captions.setTrack", json!({"track": "C2", "locked": true})).unwrap();
+    assert!(s.execute("captions.move", json!({"captions": [cap_a.0], "track": "C2"})).is_err());
+    assert!(s.execute("captions.duplicate", json!({"captions": [cap_a.0], "delta": 0, "trackDelta": 1})).is_err());
+    s.execute("captions.setTrack", json!({"track": "C2", "locked": false})).unwrap();
+
+    // Non-caption or out-of-range track names are refused.
+    assert!(s.execute("captions.move", json!({"captions": [cap_a.0], "track": "V1"})).is_err());
+    assert!(s.execute("captions.move", json!({"captions": [cap_a.0], "track": "C99"})).is_err());
+
+    // Per-caption `moves` moves `cap_a` to C2 and `cap_b` to C1 in one undo step.
+    s.execute("captions.move", json!({"moves": [{"caption": cap_a.0, "track": c2.0, "delta": 0}, {"caption": cap_b.0, "track": "C1", "delta": 0}]})).unwrap();
+    {
+        let q = s.active_sequence().unwrap();
+        q.check().unwrap();
+        assert_eq!(q.find_caption(cap_a).unwrap().0, c2);
+        assert_eq!(q.find_caption(cap_b).unwrap().0, c1);
+    }
+
+    // Alt-duplicating vertically onto C1 with `delta: 0` overwrites what is there and keeps the source.
+    let dup = s.execute("captions.duplicate", json!({"captions": [cap_a.0], "delta": 0, "trackDelta": -1})).unwrap();
+    let copy_id = ClipId(dup["captions"][0].as_u64().unwrap());
+    let q = s.active_sequence().unwrap();
+    q.check().unwrap();
+    assert_ne!(copy_id, cap_a);
+    assert_eq!(q.find_caption(cap_a).unwrap().0, c2, "source stayed on C2");
+    assert_eq!(q.find_caption(copy_id).unwrap().0, c1, "copy landed on C1");
+    assert_eq!(q.find_caption(copy_id).unwrap().1.start, cap_a_start);
+}

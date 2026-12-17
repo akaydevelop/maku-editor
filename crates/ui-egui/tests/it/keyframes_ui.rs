@@ -753,3 +753,116 @@ fn a_zoom_belongs_to_its_clip() {
     d.exec("timeline.select", json!({"clips": [clip.id]}));
     assert!(d.zoomed().1 < 0.6, "the first clip keeps its zoom: {:?}", d.zoomed());
 }
+
+// Mod: Ctrl+C, Ctrl+X and Ctrl+V in Effect Controls act on the keyframes or the effects picked there.
+
+/// The Scale keyframe times of `clip` (media time) and values.
+fn scale_keys_of(d: &mut Driver, clip: u64) -> Vec<(i64, f64)> {
+    d.parameter(&Clip { id: clip }, "motion", "scale").keyframes.iter().map(|k| (k.time.0, k.value.as_f64().unwrap())).collect()
+}
+
+/// Selected keyframes copy with Ctrl+C and paste with Ctrl+V at the playhead, on the clip or on another, as one undo
+/// step each, keeping their spacing and values; Ctrl+X takes them away and Delete removes them, never the effect.
+#[test]
+fn ctrl_c_and_ctrl_v_copy_the_selected_keyframes_in_effect_controls() {
+    let (mut d, clip) = Driver::demo();
+    let keys = lane_keys(&mut d, &clip, &[("scale", 1.0), ("scale", 2.0)]);
+    let clips_before = d.exec("sequence.inspect", json!({}))["video"][0]["items"].as_array().unwrap().len();
+    select_keys(&mut d, &keys);
+    let original = scale_keys_of(&mut d, clip.id);
+    d.ok("ui.set", json!({"focused": "EffectControls"}));
+    d.ok("ui.key", json!({"key": "Cmd+C"}));
+    d.frames(2);
+    d.seek(3.0);
+    let undo = d.undo_len();
+    d.ok("ui.key", json!({"key": "Cmd+V"}));
+    d.frames(2);
+    let pasted = scale_keys_of(&mut d, clip.id);
+    assert_eq!(pasted.len(), original.len() + keys.len(), "the keys land beside the originals: {pasted:?}");
+    assert_eq!(d.undo_len(), undo + 1, "one undo step");
+    let new: Vec<_> = pasted.iter().filter(|k| !original.contains(k)).collect();
+    assert_eq!(new.len(), 2);
+    assert_eq!(new[1].0 - new[0].0, original[original.len() - 1].0 - original[original.len() - 2].0, "the spacing is kept");
+    // the timeline clips are not pasted
+    let clips = d.exec("sequence.inspect", json!({}))["video"][0]["items"].as_array().unwrap().len();
+    assert_eq!(clips, clips_before);
+    // Ctrl+X on keys: they leave, and Ctrl+V puts them back
+    d.ok("ui.set", json!({"keyframeSelection": keys}));
+    d.ok("ui.key", json!({"key": "Cmd+X"}));
+    d.frames(2);
+    assert_eq!(scale_keys_of(&mut d, clip.id).len(), pasted.len() - 2, "cut removes the keys");
+}
+
+/// An effect picked in Effect Controls copies alone with Ctrl+C and pastes alone with Ctrl+V on another clip; the clip
+/// and its other effects stay where they are.
+#[test]
+fn ctrl_c_and_ctrl_v_copy_only_the_selected_effect() {
+    let (mut d, clip) = Driver::demo();
+    for effect in ["gaussian_blur", "tint"] {
+        d.exec("effects.apply", json!({"clips": [clip.id], "effect": effect}));
+    }
+    let seq = d.exec("sequence.inspect", json!({}));
+    let other = seq["video"][0]["items"][1]["clip"].as_u64().unwrap();
+    let clips_before = seq["video"][0]["items"].as_array().unwrap().len();
+    d.exec("effects.select", json!({"clip": clip.id, "effect": "gaussian_blur"}));
+    d.ok("ui.set", json!({"focused": "EffectControls"}));
+    d.ok("ui.key", json!({"key": "Cmd+C"}));
+    d.frames(2);
+    d.exec("timeline.select", json!({"clips": [other]}));
+    d.ok("ui.set", json!({"focused": "EffectControls"}));
+    let undo = d.undo_len();
+    d.ok("ui.key", json!({"key": "Cmd+V"}));
+    d.frames(2);
+    let effects = |d: &mut Driver, c: u64| -> Vec<String> {
+        d.harness.state().session.active_sequence().unwrap().find_item(ClipId(c)).unwrap().1.effects.iter().map(|e| e.effect.clone()).collect()
+    };
+    let on_other = effects(&mut d, other);
+    assert!(on_other.contains(&"gaussian_blur".to_string()), "{on_other:?}");
+    assert!(!on_other.contains(&"tint".to_string()), "only the selected effect is pasted: {on_other:?}");
+    assert_eq!(d.undo_len(), undo + 1);
+    let after = d.exec("sequence.inspect", json!({}))["video"][0]["items"].as_array().unwrap().len();
+    assert_eq!(after, clips_before, "no clip is pasted");
+}
+
+// Mod: keys a razor or a trim kept outside the clip (#1055) can be reached with the navigator and removed with the diamond.
+
+/// The first clip's Scale keyframe times (media time).
+fn scale_times(d: &mut Driver, clip: &Clip) -> Vec<i64> {
+    d.scale(clip).0
+}
+
+#[test]
+fn a_keyframe_past_the_clip_end_is_reached_with_next_and_removed_with_the_diamond() {
+    const NEXT: &str = "effectControls.motion.scale.nextKeyframe";
+    const DIAMOND: &str = "effectControls.motion.scale.addKeyframe";
+    let (mut d, clip) = Driver::demo();
+    let (start, end) = {
+        let it = d.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1.clone();
+        (it.start, it.end())
+    };
+    let frame = d.harness.state().session.sequence_rate().frame_duration();
+    let inside = start + Tick(frame.0 * 8);
+    let past = end + Tick(frame.0 * 30);
+    for (time, value) in [(inside, 120.0), (past, 60.0)] {
+        d.exec("effects.setParam", json!({"clip": clip.id, "effect": "motion", "param": "scale", "value": value, "keyframe": true, "time": time.0}));
+    }
+    let outside_media = d.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1.effect_time_at(past).0;
+    assert_eq!(scale_times(&mut d, &clip).len(), 2);
+    d.seek(start.seconds());
+    d.reveal(NEXT);
+    d.click(NEXT);
+    assert_eq!(d.playhead(), inside.0, "next-keyframe goes to the key inside the clip");
+    d.click(NEXT);
+    assert_eq!(d.playhead(), past.0, "next-keyframe goes to the key past the clip's end");
+    let undo = d.undo_len();
+    d.click(DIAMOND);
+    assert_eq!(
+        scale_times(&mut d, &clip),
+        vec![d.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1.effect_time_at(inside).0]
+    );
+    assert!(!scale_times(&mut d, &clip).contains(&outside_media));
+    assert_eq!(d.undo_len(), undo + 1, "one undo step");
+    d.exec("edit.undo", json!({}));
+    d.frames(2);
+    assert!(scale_times(&mut d, &clip).contains(&outside_media), "undo brings the key back");
+}

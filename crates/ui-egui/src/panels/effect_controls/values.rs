@@ -270,6 +270,21 @@ fn apply(app: &mut FilmcraftApp, target: &ParamTarget, param: &str, events: Edit
         ParamTarget::Effect { clip, idx, .. } => ("effects.setParam", format!("param:{}:{idx}:{param}", clip.0)),
         ParamTarget::Transition { id, .. } => ("sequence.setTransition", format!("transition:{}", id.0)),
     };
+    // Mod: outside the clip an animated value is not edited: it would key the clip's edge without being asked
+    if let ParamTarget::Effect { clip, idx, mask } = target {
+        let ph = app.session.playhead();
+        let animated = app.session.active_sequence().and_then(|q| q.find_item(*clip)).is_some_and(|(_, it)| {
+            (ph < it.start || ph >= it.end())
+                && it.effects.get(*idx).is_some_and(|e| match mask {
+                    Some(m) => e.masks.get(*m).and_then(|m| m.param(param)).is_some_and(|p| p.is_animated()),
+                    None => e.params.get(param).is_some_and(|p| p.is_animated()),
+                })
+        });
+        if animated {
+            app.ui.status = tl!("Move the playhead inside the clip to change an animated value.").to_string();
+            return;
+        }
+    }
     for event in events {
         let value = event.value().cloned().unwrap_or_else(|| before.clone());
         let params = match target {

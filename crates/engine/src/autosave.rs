@@ -253,17 +253,17 @@ impl Default for Preferences {
 #[serde(rename_all = "camelCase", default)]
 pub struct Integrations {
     #[serde(flatten)]
-    pub agents: craft::control::agents::AgentSettings,
+    pub agents: craft_control::agents::AgentSettings,
     /// Without the suite's `AI-MCP` flag, agents may connect: the desktop app serves its agent link
     /// on loopback for plain `filmcraft-cli mcp`, and starts or stops it at once when this changes.
     /// Off by default, also in a file saved before it existed (a saved Control Port alone doesn't
-    /// turn it on); the `legacy` consent of `craft::control::agents::agents_allowed`. With the flag
+    /// turn it on); the `legacy` consent of `craft_control::agents::agents_allowed`. With the flag
     /// the ArtCraft Launcher's switch decides instead.
     pub connect_agents: bool,
 }
 
 impl std::ops::Deref for Integrations {
-    type Target = craft::control::agents::AgentSettings;
+    type Target = craft_control::agents::AgentSettings;
     fn deref(&self) -> &Self::Target {
         &self.agents
     }

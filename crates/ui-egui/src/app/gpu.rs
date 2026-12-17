@@ -71,6 +71,7 @@ impl FilmcraftApp {
                     compositor,
                     texture: None,
                     last_key: None,
+                    pending_picture: None,
                     size: (0, 0),
                     last_ms: 0.0,
                     broken,
@@ -99,6 +100,34 @@ impl FilmcraftApp {
             g.render_state.renderer.write().free_texture(&id);
         }
         self.ui.status = tl!("Graphics problem: switched to software compositing").into();
+    }
+
+    /// Keep the registered texture available to layout while the input pass runs.
+    pub(crate) fn present_program_picture(
+        &mut self,
+        ctx: &egui::Context,
+        key: FrameKey,
+        plan: std::sync::Arc<frames::GpuPlan>,
+        playing: bool,
+    ) -> (Option<egui::TextureId>, Option<FrameKey>) {
+        if super::input_before_render(ctx, playing)
+            && let Some(g) = self.gpu.as_mut()
+            && let Some(id) = g.texture
+            && g.last_key != Some(key)
+        {
+            g.pending_picture = Some((key, plan));
+            return (Some(id), Some(key));
+        }
+        if let Some(g) = self.gpu.as_mut() {
+            g.pending_picture = None;
+        }
+        self.gpu_present(key, &plan).map_or((None, None), |(id, _)| (Some(id), Some(key)))
+    }
+
+    pub(super) fn finish_program_picture(&mut self) {
+        if let Some((key, plan)) = self.gpu.as_mut().and_then(|g| g.pending_picture.take()) {
+            self.gpu_present(key, &plan);
+        }
     }
 
     /// Composite a plan on the GPU and return the egui texture showing it.

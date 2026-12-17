@@ -181,6 +181,9 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
         "linkedMedia": linked_count,
         "offlineMedia": offline,
         "report": report_json(&report),
+        // Mod: each entry with its level and count, as `premiere.import` answers, so the window can say how many
+        // warnings an import of any document had (`app::files::show_import_result`).
+        "reportEntries": crate::premiere::report_entries(&report),
     }))
 }
 

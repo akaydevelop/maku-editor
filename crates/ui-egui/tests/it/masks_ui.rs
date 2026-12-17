@@ -230,6 +230,8 @@ fn marker_dialog_escape_does_not_discard_an_unfinished_pen_mask() {
     let marker_time = filmcraft_time::Tick::from_seconds_f64(2.0).0;
     let marker = d.exec("markers.add", json!({"time": marker_time, "name": "Mask draft"}))["marker"].as_u64().unwrap();
     d.frames(3);
+    // Mod: Maku's DM Sans metrics can push `effectControls.opacity.mask.pen` below the initial viewport.
+    reveal_in_effect_controls(&mut d, PEN, Driver::rect);
     d.ok("ui.click", json!({"id": "effectControls.opacity.mask.pen"}));
     d.frames(2);
     let pic = d.rect("program.picture");
@@ -267,6 +269,8 @@ fn marker_dialog_escape_does_not_discard_an_unfinished_pen_mask() {
     assert_eq!(masks.len(), 1, "the first anchor survived the dialog: {masks:?}");
     assert_eq!(masks[0]["path"]["vertices"].as_array().unwrap().len(), 3);
 
+    // Mod: Maku's DM Sans metrics can push `effectControls.opacity.mask.pen` below the initial viewport.
+    reveal_in_effect_controls(&mut d, PEN, Driver::rect);
     d.ok("ui.click", json!({"id": "effectControls.opacity.mask.pen"}));
     d.frames(2);
     d.ok("ui.click", json!({"x": pic[0] + pic[2] * 0.3, "y": pic[1] + pic[3] * 0.3}));
@@ -299,6 +303,8 @@ fn delete_and_undo_take_back_the_last_pen_point() {
         seq["video"][0]["items"].as_array().unwrap().iter().any(|c| c["clip"].as_u64() == Some(id))
     };
     let undo0 = undo_len(&mut d);
+    // Mod: Maku's DM Sans metrics can push `effectControls.opacity.mask.pen` below the initial viewport.
+    reveal_in_effect_controls(&mut d, PEN, Driver::rect);
     d.ok("ui.click", json!({"id": "effectControls.opacity.mask.pen"}));
     d.frames(2);
     let pic = d.rect("program.picture");

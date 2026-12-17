@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use craft::behavior::IconId;
 use craft::ui::contract::Bind;
-use craft::ui::patterns::form_dialogs::{AboutColumn, AboutDialog, AboutInfo, AboutLayout, AboutLink, Contributor, Credits, ModelCredit};
+use craft::ui::patterns::form_dialogs::{AboutColumn, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLink, Contributor, Credits, ModelCredit};
 
 use crate::FilmcraftApp;
 use crate::links;
@@ -87,6 +87,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> bool {
     open && out.closed.is_none()
 }
 
+const MAKU_MARK_SVG: &[u8] = include_bytes!("../../../../assets/app-icon/maku.svg");
+
 /// The name, version and links the dialog shows: Maku Editor identity, source links, and licence.
 pub(crate) fn info() -> AboutInfo {
     let code = || IconId::new("code");
@@ -95,14 +97,27 @@ pub(crate) fn info() -> AboutInfo {
         tl!("A fast, open-source non-linear video editor in Rust — Maku Editor fork of FilmCraft.").to_owned(),
         format!("v{} (FilmCraft {})", crate::MAKU_VERSION, crate::os_window::display_version()),
     )
+    .mark(AboutImage::svg(crate::os_window::name(), MAKU_MARK_SVG))
     .links([
         AboutLink::new(tl!("Source code on GitHub").to_owned(), links::GITHUB).icon(code()),
         AboutLink::new(tl!("Report an issue").to_owned(), links::ISSUES).icon(code()),
     ])
-    .built_with(tl!("MIT OR Apache-2.0. Fonts: Inter, Noto Serif and JetBrains Mono (SIL OFL 1.1).").to_owned())
+    .built_with(tl!("MIT OR Apache-2.0. Fonts: DM Sans, Inter, Noto Serif and JetBrains Mono (SIL OFL 1.1).").to_owned())
 }
 
 /// The contributor and model credits baked in at build time.
 pub(crate) fn credits() -> &'static Credits {
     &CREDITS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn about_info_carries_maku_svg_mark() {
+        let about = info();
+        let mark = about.mark.expect("AboutInfo must set `mark` (AboutDialog renders `mark`, not `icon`)");
+        assert!(mark.svg.starts_with(b"<svg"), "embedded Maku mark should be valid SVG");
+    }
 }

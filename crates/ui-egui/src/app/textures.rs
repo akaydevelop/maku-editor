@@ -148,7 +148,7 @@ impl FilmcraftApp {
     /// Note that thumbnail texture `name` is used in this pass, and free the least recently used
     /// thumbnails once there are more than [`MAX_THUMB_TEXTURES`]: every frame shown in a timeline
     /// tile or a hover scrub got a texture of its own that was never freed (#1682).
-    fn thumb_touched(&mut self, ctx: &egui::Context, name: &str) {
+    pub(crate) fn thumb_touched(&mut self, ctx: &egui::Context, name: &str) {
         let pass = ctx.cumulative_pass_nr();
         if self.thumb_used.insert(name.to_string(), pass).is_some() || self.thumb_used.len() <= MAX_THUMB_TEXTURES {
             return;

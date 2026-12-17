@@ -47,6 +47,8 @@ fn capture_format_default() -> String {
 pub struct ScratchDisks {
     /// Captured and Generated media: proxies (when no ingest destination is set), Extract Audio.
     pub captured: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub render_in_place: Option<String>,
     /// Video and audio render previews (`<dir>/<project name>`).
     pub video_previews: Option<String>,
     pub audio_previews: Option<String>,

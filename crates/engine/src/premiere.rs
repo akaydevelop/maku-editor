@@ -384,7 +384,7 @@ impl Drop for OwnedDirectory {
 
 /// The import report's entries, in order, as `{level, message, count}` with the lower-case level
 /// names `events.list` entries use (`info`, `warning`); `report` lists the messages alone.
-fn report_entries(report: &filmcraft_interchange::Report) -> Vec<Value> {
+pub(crate) fn report_entries(report: &filmcraft_interchange::Report) -> Vec<Value> {
     let level = |level| match level {
         filmcraft_interchange::Level::Info => "info",
         filmcraft_interchange::Level::Warning => "warning",

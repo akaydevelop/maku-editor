@@ -2,10 +2,9 @@
 //! `crate::drag::DragPayload`.
 
 pub(crate) mod about;
-pub mod anchor;
+pub use maku_ui_panels::{anchor, auto_organize, curves, dialogue_leveler, notebook, quick_tools};
 pub mod assets;
 pub mod audio_fx_editor;
-pub mod auto_organize;
 pub mod caption_export;
 pub mod caption_import;
 pub(crate) mod chooser;
@@ -13,10 +12,8 @@ pub mod clip_dialogs;
 pub mod clip_mismatch;
 pub mod color_dialogs;
 pub(crate) mod command_forms;
-pub mod curves;
 pub mod cutflow;
 pub mod dialogs;
-pub mod dialogue_leveler;
 pub mod downflow;
 pub mod effect_controls;
 pub mod effects;
@@ -29,12 +26,12 @@ pub mod frame_export;
 pub mod fx_palette;
 pub mod graphics;
 pub mod graphics_templates;
-pub mod home;
 pub mod import_mode;
 pub mod info;
 pub(crate) mod info_dialogs;
 pub mod interchange_export;
 pub mod keyboard;
+pub mod label_colors;
 pub(crate) mod labels;
 pub mod lumetri;
 pub mod masks;
@@ -54,7 +51,6 @@ pub mod monitor_view;
 pub mod motion_path;
 pub mod multicam;
 pub(crate) mod new_project;
-pub mod notebook;
 pub mod notes;
 pub mod panel_state;
 pub mod planar_overlay;
@@ -64,7 +60,6 @@ pub mod project_dialogs;
 pub(crate) mod project_forms;
 pub(crate) mod project_settings;
 pub mod project_views;
-pub mod quick_tools;
 pub(crate) mod recovery;
 pub mod reference;
 pub mod remix;
@@ -83,7 +78,7 @@ pub mod time_display;
 pub mod timecode;
 pub mod timeline;
 pub mod timeline_automation;
-pub mod timeline_volume;
+pub use maku_ui_audio::timeline_volume;
 pub mod tools;
 pub(crate) mod track_dialogs;
 pub mod transcript_export;
@@ -96,6 +91,59 @@ pub mod workspaces;
 
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
+
+impl maku_ui_panels::MakuPanelHost for FilmcraftApp {
+    fn session(&self) -> &filmcraft_engine::Session {
+        &self.session
+    }
+
+    fn session_mut(&mut self) -> &mut filmcraft_engine::Session {
+        &mut self.session
+    }
+
+    fn tokens(&self) -> filmcraft_ui_theme::theme::Tokens {
+        self.tokens
+    }
+
+    fn auto_mut(&mut self) -> &mut filmcraft_ui_theme::automation::Registry {
+        &mut self.auto
+    }
+
+    fn set_status(&mut self, status: String) {
+        self.ui.status = status;
+    }
+
+    fn keyframe_selection(&self) -> &[maku_ui_panels::KeyframeRef] {
+        &self.ui.keyframe_selection
+    }
+
+    fn invoke_menu(&mut self, ctx: &egui::Context, id: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+        crate::menus::invoke(self, ctx, id, params)
+    }
+
+    fn open_settings(&mut self, page: &str) {
+        let _ = settings::open(self, page);
+    }
+
+    fn open_url(&mut self, ctx: &egui::Context, url: &str) {
+        crate::links::open(self, ctx, url);
+    }
+
+    fn open_path(&mut self, ctx: &egui::Context, path: &std::path::Path) -> Result<(), String> {
+        menu_dialogs::open_path(self, ctx, &path.to_string_lossy(), false)
+    }
+
+    fn run_heavy_status(
+        &mut self,
+        id: &str,
+        params: serde_json::Value,
+        on_done: Box<dyn FnOnce(&Result<serde_json::Value, String>) -> String>,
+    ) -> Result<serde_json::Value, String> {
+        self.run_heavy(id, params, move |app, r| {
+            app.ui.status = on_done(r);
+        })
+    }
+}
 
 /// A panel's empty state (no sequence, nothing selected): the framework's empty-state notice saying
 /// `message`, filling the room it is shown in, so it stands in the middle of the panel's body as
@@ -240,6 +288,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: egui:
         PanelKind::DialogueLeveler => dialogue_leveler::show(app, ui, rect),
         PanelKind::FrameClipboard => frame_clipboard::show(app, ui, rect),
         PanelKind::Notebook => notebook::show(app, ui, rect),
+        PanelKind::LabelColors => label_colors::show(app, ui, rect),
         PanelKind::Assets => assets::show(app, ui, rect),
         PanelKind::Extension(slot) => show_extension_panel(app, ui, rect, slot),
         other => {

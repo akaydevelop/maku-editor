@@ -11,8 +11,9 @@ use super::command_forms::{self, Accepted, FormOwner};
 use crate::FilmcraftApp;
 
 /// The scratch disks: the key and the translated label.
-fn disks() -> [(&'static str, &'static str); 4] {
+fn disks() -> [(&'static str, &'static str); 5] {
     [
+        ("renderInPlace", tl!("Render in Place")),
         ("captured", tl!("Captured and Generated")),
         ("videoPreviews", tl!("Video Previews")),
         ("audioPreviews", tl!("Audio Previews")),
@@ -53,6 +54,7 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, menu_id: &str) -
         }
     }
     for (key, value) in [
+        ("renderInPlace", &settings.scratch.render_in_place),
         ("captured", &settings.scratch.captured),
         ("videoPreviews", &settings.scratch.video_previews),
         ("audioPreviews", &settings.scratch.audio_previews),
@@ -141,6 +143,19 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, menu_id: &str) -
                 .companions([field]),
             );
             let path = scratch[disk]["path"].as_str().unwrap_or_default();
+            if disk == "renderInPlace" && !path.is_empty() {
+                let folder = std::path::PathBuf::from(path);
+                scratch_rows.push(Param::custom("scratch.renderInPlace.review", "", move |ui, _, _| {
+                    let out = Button::new(tl!("Review files…")).show(ui);
+                    if out.clicked() {
+                        use craft::ui::runtime::open::{OpenRequest, request_open};
+                        if let Some(dir) = folder.ancestors().find(|dir| dir.is_dir()) {
+                            request_open(ui.ctx(), OpenRequest::File(dir.to_owned()));
+                        }
+                    }
+                    out.response
+                }));
+            }
             scratch_rows.push(Param::read_only_text(format!("scratch.{disk}.path"), "", tlf!("Path: {path}", path)).full_width());
         }
         let ingest_rows = vec![
@@ -216,7 +231,7 @@ impl FormOwner for ProjectSettingsForm {
             app.session
                 .execute(
                     "file.projectSettings.scratchDisks",
-                    json!({"captured": path("scratch.captured"), "videoPreviews": path("scratch.videoPreviews"),
+                    json!({"renderInPlace": path("scratch.renderInPlace"), "captured": path("scratch.captured"), "videoPreviews": path("scratch.videoPreviews"),
                 "audioPreviews": path("scratch.audioPreviews"), "autoSave": path("scratch.autoSave")}),
                 )
                 .map_err(|e| e.to_string())?;
@@ -224,7 +239,7 @@ impl FormOwner for ProjectSettingsForm {
                 && let Err(e) = app.session.execute("project.ingestSettings", ingest)
             {
                 if scratch != app.session.project.settings.scratch {
-                    let back = json!({"captured": scratch.captured, "videoPreviews": scratch.video_previews,
+                    let back = json!({"renderInPlace": scratch.render_in_place, "captured": scratch.captured, "videoPreviews": scratch.video_previews,
                         "audioPreviews": scratch.audio_previews, "autoSave": scratch.auto_save});
                     if let Err(undo) = app.session.execute("file.projectSettings.scratchDisks", back) {
                         return Err(format!("{e} (the scratch disks stay changed: {undo})"));

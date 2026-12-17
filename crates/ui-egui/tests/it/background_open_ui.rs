@@ -12,7 +12,7 @@ fn a_project_opened_from_home_loads_off_the_ui_thread_and_shows_edit() {
     let path = dir.path().join("film.fcproj");
     let mut saved = support::demo_session();
     saved.execute("file.saveAs", serde_json::json!({"path": path.to_string_lossy()})).unwrap();
-    let mut h = support::build(support::builder(), FilmcraftApp::new(Session::default()));
+    let mut h = support::build(support::builder(), FilmcraftApp::new(Session::default(), &egui::Context::default()));
     h.step();
     h.state_mut().ui.mode = Mode::Import;
 
@@ -62,7 +62,7 @@ fn background_open_preindexes_active_sequence_media_off_ui_thread() {
     saved.execute("file.newSequence", serde_json::json!({"fromItems": [media_id.0]})).unwrap();
     saved.execute("file.saveAs", serde_json::json!({"path": proj_path.to_string_lossy()})).unwrap();
 
-    let mut h = support::build(support::builder(), FilmcraftApp::new(Session::default()));
+    let mut h = support::build(support::builder(), FilmcraftApp::new(Session::default(), &egui::Context::default()));
     h.step();
     h.state_mut().open_project_in_background(&proj_path.to_string_lossy());
     assert!(h.state().busy());

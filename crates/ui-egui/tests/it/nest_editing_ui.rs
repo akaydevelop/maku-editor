@@ -129,6 +129,39 @@ fn reveal_in_project_scrolls_to_and_selects_a_clip_in_an_open_folder() {
 }
 
 #[test]
+fn render_in_place_and_restore_from_the_nested_clip_menu() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = Driver::demo();
+    let s = &mut d.app().session;
+    s.path = Some(dir.path().join("test.maku").to_string_lossy().into_owned());
+    let original = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    s.state.linked_selection = false;
+    s.execute("timeline.select", json!({"clips":[original.0]})).unwrap();
+    let result = s.execute("clip.nest", json!({"name":"Render test"})).unwrap();
+    let clip = filmcraft_project::ClipId(result["clips"][0].as_u64().unwrap());
+    let nested = s.active_sequence().unwrap().find_item(clip).unwrap().1.item;
+    let inner = std::sync::Arc::make_mut(&mut s.project).sequence_mut(nested).unwrap();
+    inner.settings.width = 128;
+    inner.settings.height = 72;
+    inner.video_tracks[0].items[0].duration = inner.settings.frame_rate.tick_of(4);
+    d.frames(4);
+    let open = |d: &mut Driver| {
+        d.ok("ui.click", json!({"id": format!("timeline.clip.{}", clip.0), "button":"right"}));
+        d.frames(3);
+    };
+    open(&mut d);
+    let point = crate::support::egui_rect(d.expect_rect("timeline.clipMenu.clip.renderInPlace")).center();
+    crate::support::pointer_drag(&mut d, point, point, 0);
+    d.app().wait_for_background();
+    d.frames(4);
+    let rendered = d.app().session.active_sequence().unwrap().find_item(clip).unwrap().1.item;
+    assert_ne!(rendered, nested, "{}", d.app().ui.status);
+    open(&mut d);
+    d.click("timeline.clipMenu.clip.restoreNest");
+    assert_eq!(d.app().session.active_sequence().unwrap().find_item(clip).unwrap().1.item, nested);
+}
+
+#[test]
 fn the_clip_menu_offers_multi_camera_and_reveal_in_project() {
     let mut d = Driver::demo();
     let (clip, item) = {

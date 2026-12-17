@@ -607,6 +607,60 @@ fn new_bin_then_clear_removes_the_bin() {
     assert_eq!(d.app().session.project.items.len(), items0, "clips already in the project stay");
 }
 
+// Mod: Cut / Copy / Paste of items and bins with the Project panel focused
+#[test]
+fn cut_copy_and_paste_keys_organize_items_and_bins_when_the_project_panel_has_focus() {
+    let mut d = project_driver();
+    d.exec("project.view.set", json!({"view": "list"}));
+    let (footage, items) = d.footage();
+    let target = d.exec("file.newBin", json!({"name": "Target"}))["bin"].as_u64().unwrap();
+    d.frames(2);
+    let select = |d: &mut Driver, items: &[u64], bin: Option<u64>| {
+        d.exec("project.select", json!({"items": items}));
+        d.app().ui.project_panel.selected_bin = bin;
+        d.frames(2);
+    };
+    let parent = |d: &mut Driver, id: u64| d.app().session.project.root.parent_of(ItemId(id)).map(|b| b.0);
+
+    // Cut, then Paste with only the bin selected: the items move into it, in one undo step
+    select(&mut d, &[items[0]], None);
+    d.key("Cmd+X");
+    assert_eq!(parent(&mut d, items[0]), Some(footage), "Cut alone moves nothing");
+    select(&mut d, &[], Some(target));
+    let undo = d.app().session.history.undo.len();
+    d.key("Cmd+V");
+    assert_eq!(parent(&mut d, items[0]), Some(target));
+    assert_eq!(d.app().session.history.undo.len(), undo + 1);
+
+    // Copy, then Paste with nothing selected: copies land in the bin the panel shows (the root)
+    select(&mut d, &[items[1]], None);
+    d.key("Cmd+C");
+    select(&mut d, &[], None);
+    let count = d.app().session.project.items.len();
+    d.key("Cmd+V");
+    assert_eq!(d.app().session.project.items.len(), count + 1);
+    assert_eq!(parent(&mut d, items[1]), Some(footage), "the source stays");
+
+    // a copied bin comes with its contents
+    select(&mut d, &[], Some(target));
+    d.key("Cmd+C");
+    let bins = d.app().session.project.root.children.iter().filter(|c| matches!(c, BinEntry::Bin(_))).count();
+    select(&mut d, &[], None);
+    d.key("Cmd+V");
+    let copies: Vec<_> = d.app().session.project.root.children.iter().filter_map(|c| if let BinEntry::Bin(b) = c { Some(b) } else { None }).collect();
+    assert_eq!(copies.len(), bins + 1);
+    assert!(copies.iter().filter(|b| b.name == "Target").all(|b| b.children.len() == 1), "the pasted bin holds the moved clip's copy");
+
+    // with the Timeline focused the keys keep their clip meaning
+    let before = d.app().session.state.project_clipboard.clone();
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.key("Cmd+C");
+    assert!(!d.app().session.state.clipboard.is_empty(), "the clip was copied");
+    assert_eq!(d.app().session.state.project_clipboard, before);
+}
+
 // ------------------------------------------------------------------------------------ Media Browser
 
 fn media_dir(tag: &str) -> std::path::PathBuf {

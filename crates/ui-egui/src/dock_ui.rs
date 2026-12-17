@@ -366,20 +366,8 @@ impl FilmcraftApp {
             .collect()
     }
 
-    pub(crate) fn dock_area(&mut self, ui: &mut egui::Ui, body: Rect) {
-        let ctx = ui.ctx().clone();
-        let open = self.open_sequences();
-        let active = self.session.state.active_sequence.map(|id| id.0);
-        // Mod: one open sequence names the Timeline tab itself, with no sequence strip beside it (Maku before the
-        // craft-ui merge); the strip shows from two open sequences.
-        let timeline_title = (open.len() <= 1).then(|| crate::sequence_tabs::label(&open, active));
-        if self.dock_specs.timeline_title != timeline_title {
-            self.dock_specs.edit(|specs| specs.timeline_title = timeline_title);
-        }
-        let bin_titles = panels::project::bin_titles(self);
-        if self.dock_specs.bin_titles != bin_titles {
-            self.dock_specs.edit(|specs| specs.bin_titles = bin_titles);
-        }
+    // Mod: split out of `dock_area` to keep its cognitive complexity within the clippy limit
+    fn sync_extension_docks(&mut self) {
         // Mod: keep docked CEP extension titles synced and drain extension host events.
         if let Some(host) = &self.extensions {
             let ext_titles: Vec<(u32, String)> = host.panels().into_iter().filter(|p| p.dockable).map(|p| (PanelKind::extension_slot(&p.id), p.name)).collect();
@@ -404,6 +392,23 @@ impl FilmcraftApp {
                 }
             }
         }
+    }
+
+    pub(crate) fn dock_area(&mut self, ui: &mut egui::Ui, body: Rect) {
+        let ctx = ui.ctx().clone();
+        let open = self.open_sequences();
+        let active = self.session.state.active_sequence.map(|id| id.0);
+        // Mod: one open sequence names the Timeline tab itself, with no sequence strip beside it (Maku before the
+        // craft-ui merge); the strip shows from two open sequences.
+        let timeline_title = (open.len() <= 1).then(|| crate::sequence_tabs::label(&open, active));
+        if self.dock_specs.timeline_title != timeline_title {
+            self.dock_specs.edit(|specs| specs.timeline_title = timeline_title);
+        }
+        let bin_titles = panels::project::bin_titles(self);
+        if self.dock_specs.bin_titles != bin_titles {
+            self.dock_specs.edit(|specs| specs.bin_titles = bin_titles);
+        }
+        self.sync_extension_docks();
         let language = crate::i18n::code(crate::i18n::lang());
         if self.dock_specs.language != language {
             self.dock_specs.edit(|specs| specs.language = language.to_owned());
@@ -753,6 +758,8 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         // does not change them mid-drag or mid-edit. Only the sunk tokens and the base under them depend on the amount.
         let amount = panel_dim(ui.ctx(), *panel);
         let app = &mut *self.app;
+        // Mod: each panel body is timed for perf.stats
+        let started = app.clock_start.elapsed();
         craft::ui::runtime::env::with_env(
             &mut child,
             |overrides| {
@@ -767,7 +774,8 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
                 }
                 // Maku's own painting reads the app's colours: the sunk set while this body shows.
                 let env = craft::ui::runtime::env::Env::of(ui);
-                let sunk = crate::theme::Tokens::from_craft(craft::ui::style::StyleCx::of_env(ui.ctx(), &env).tokens);
+                let sunk_tokens = craft::ui::style::StyleCx::of_env(ui.ctx(), &env).tokens;
+                let sunk = crate::theme::Tokens::cached_from_craft(ui.ctx(), sunk_tokens.key(), sunk_tokens);
                 let kept = std::mem::replace(&mut app.tokens, sunk);
                 // The group's base under the body is the unsunk panel surface: the body lays the sunk one first.
                 ui.painter().rect_filled(rect, 0.0, app.tokens.panel_bg);
@@ -775,6 +783,8 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
                 app.tokens = kept;
             },
         );
+        let ms = (app.clock_start.elapsed() - started).as_secs_f64() * 1000.0;
+        app.ui_timings.panel(panel.id(), ms);
         // The body fills its frame; allocating it lets a floated panel take its full size.
         ui.allocate_rect(rect, Sense::hover());
     }
@@ -890,44 +900,6 @@ fn tab_group(layout: &Layout<PanelKind>, panel: PanelKind) -> Option<Vec<PanelKi
         }
     }
     layout.root.as_ref().and_then(|root| find(root, panel))
-}
-
-#[cfg(test)]
-mod tests {
-    use craft::behavior::dock::{Action, DockEdge, Node, SplitSize, Target};
-    use craft::behavior::flow::Axis;
-
-    use super::tab_group;
-    use crate::dock::{Layout, PanelKind};
-
-    /// The Timeline beside a dock column holding Properties and Program, that group minimized or
-    /// the column collapsed to icons as asked.
-    fn beside_dock(minimized: bool, iconic: bool) -> Layout {
-        let group = Node::tabs(vec![PanelKind::Properties, PanelKind::Program], 0);
-        let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![PanelKind::Timeline], 0), group);
-        let mut layout = Layout::new(Some(root), Vec::new());
-        layout.apply(Action::move_group(PanelKind::Program, Target::new_dock(DockEdge::End))).unwrap();
-        if minimized {
-            layout.apply(Action::set_minimized(PanelKind::Program, true)).unwrap();
-        }
-        if iconic {
-            layout.apply(Action::set_iconic(PanelKind::Program, true)).unwrap();
-        }
-        layout
-    }
-
-    /// #3653: Program is fronted only from an expanded group that shows one tab at a time, so a
-    /// Timeline click never expands what the user collapsed.
-    #[test]
-    fn program_is_fronted_only_from_an_expanded_tab_group() {
-        assert_eq!(tab_group(&beside_dock(false, false), PanelKind::Program), Some(vec![PanelKind::Properties, PanelKind::Program]));
-        assert_eq!(tab_group(&beside_dock(true, false), PanelKind::Program), None, "a minimized group");
-        assert_eq!(tab_group(&beside_dock(false, true), PanelKind::Program), None, "an icon-only column");
-        let accordion: Layout = serde_json::from_value(serde_json::json!({"root": {"Stack": {"entries": [
-            {"panel": "Properties", "open": false, "height": null}, {"panel": "Program", "open": false, "height": null}]}}, "floating": []}))
-        .unwrap();
-        assert_eq!(tab_group(&accordion, PanelKind::Program), None, "an accordion");
-    }
 }
 
 /// How far, in percent, the groups away from the focused panel sink towards the window's background.
@@ -1067,4 +1039,42 @@ fn paint_connected_outline(painter: &egui::Painter, frame: Rect, tab: Rect, col:
         pts.push(first);
     }
     painter.add(egui::Shape::line(pts, stroke));
+}
+
+#[cfg(test)]
+mod tests {
+    use craft::behavior::dock::{Action, DockEdge, Node, SplitSize, Target};
+    use craft::behavior::flow::Axis;
+
+    use super::tab_group;
+    use crate::dock::{Layout, PanelKind};
+
+    /// The Timeline beside a dock column holding Properties and Program, that group minimized or
+    /// the column collapsed to icons as asked.
+    fn beside_dock(minimized: bool, iconic: bool) -> Layout {
+        let group = Node::tabs(vec![PanelKind::Properties, PanelKind::Program], 0);
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![PanelKind::Timeline], 0), group);
+        let mut layout = Layout::new(Some(root), Vec::new());
+        layout.apply(Action::move_group(PanelKind::Program, Target::new_dock(DockEdge::End))).unwrap();
+        if minimized {
+            layout.apply(Action::set_minimized(PanelKind::Program, true)).unwrap();
+        }
+        if iconic {
+            layout.apply(Action::set_iconic(PanelKind::Program, true)).unwrap();
+        }
+        layout
+    }
+
+    /// #3653: Program is fronted only from an expanded group that shows one tab at a time, so a
+    /// Timeline click never expands what the user collapsed.
+    #[test]
+    fn program_is_fronted_only_from_an_expanded_tab_group() {
+        assert_eq!(tab_group(&beside_dock(false, false), PanelKind::Program), Some(vec![PanelKind::Properties, PanelKind::Program]));
+        assert_eq!(tab_group(&beside_dock(true, false), PanelKind::Program), None, "a minimized group");
+        assert_eq!(tab_group(&beside_dock(false, true), PanelKind::Program), None, "an icon-only column");
+        let accordion: Layout = serde_json::from_value(serde_json::json!({"root": {"Stack": {"entries": [
+            {"panel": "Properties", "open": false, "height": null}, {"panel": "Program", "open": false, "height": null}]}}, "floating": []}))
+        .unwrap();
+        assert_eq!(tab_group(&accordion, PanelKind::Program), None, "an accordion");
+    }
 }

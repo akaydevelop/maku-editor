@@ -151,7 +151,8 @@ impl FilmcraftApp {
                 | PanelKind::QuickTools
                 | PanelKind::DialogueLeveler
                 | PanelKind::FrameClipboard
-                | PanelKind::Notebook => [PanelKind::EffectControls, PanelKind::Effects, PanelKind::Project]
+                | PanelKind::Notebook
+                | PanelKind::LabelColors => [PanelKind::EffectControls, PanelKind::Effects, PanelKind::Project]
                     .into_iter()
                     .find(|k| self.ui.dock.contains(k))
                     .unwrap_or(PanelKind::Program),

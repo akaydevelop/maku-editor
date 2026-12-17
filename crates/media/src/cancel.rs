@@ -28,7 +28,17 @@ pub use shared::{cancelled, with_cancel};
 thread_local! {
     static CATCH_UP: Cell<Option<Tick>> = const { Cell::new(None) };
     static DRAFT: Cell<bool> = const { Cell::new(false) };
+    static PREVIEW: Cell<bool> = const { Cell::new(false) };
     static BACKGROUND: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Scope the reduced still-image cache to interactive monitor jobs.
+pub fn with_preview<R>(f: impl FnOnce() -> R) -> R {
+    Context { preview: true, ..Context::current() }.run(f)
+}
+
+pub fn preview() -> bool {
+    PREVIEW.with(Cell::get)
 }
 
 /// Run `f` as background work when `on` (restoring the previous hint after): a thumbnail, not a
@@ -90,13 +100,14 @@ pub struct Context {
     cancel: shared::Context,
     catch_up: Option<Tick>,
     draft: bool,
+    preview: bool,
     background: bool,
 }
 
 impl Context {
     /// This thread's hints.
     pub fn current() -> Self {
-        Context { cancel: shared::Context::current(), catch_up: catch_up(), draft: draft(), background: background() }
+        Context { cancel: shared::Context::current(), catch_up: catch_up(), draft: draft(), preview: preview(), background: background() }
     }
 
     /// Run `f` with these hints, restoring this thread's however `f` ends (a pool thread must
@@ -105,18 +116,21 @@ impl Context {
         struct Restore {
             catch_up: Option<Tick>,
             draft: bool,
+            preview: bool,
             background: bool,
         }
         impl Drop for Restore {
             fn drop(&mut self) {
                 CATCH_UP.with(|c| c.set(self.catch_up));
                 DRAFT.with(|c| c.set(self.draft));
+                PREVIEW.with(|c| c.set(self.preview));
                 BACKGROUND.with(|c| c.set(self.background));
             }
         }
         let _restore = Restore {
             catch_up: CATCH_UP.with(|c| c.replace(self.catch_up)),
             draft: DRAFT.with(|c| c.replace(self.draft)),
+            preview: PREVIEW.with(|c| c.replace(self.preview)),
             background: BACKGROUND.with(|c| c.replace(self.background)),
         };
         self.cancel.run(f)

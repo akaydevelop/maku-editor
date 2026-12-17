@@ -64,9 +64,11 @@ static ACTIVE_THUMB_WORKERS: AtomicUsize = AtomicUsize::new(0);
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_THUMB_WORKERS: usize = 2;
 
+type FileStamp = Option<(u64, Option<std::time::SystemTime>)>;
+
 enum SummaryState {
     Loading,
-    Ready(Instant, Arc<ProjectSummary>),
+    Ready(Instant, FileStamp, Arc<ProjectSummary>),
 }
 
 #[derive(Clone, Default)]
@@ -247,14 +249,23 @@ fn summarize_project(proj: &Project, proj_path: &str) -> ProjectSummary {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn file_stamp(path: &str) -> FileStamp {
+    std::fs::metadata(path).ok().map(|m| (m.len(), m.modified().ok()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn project_summary(ctx: &egui::Context, path: &str) -> Arc<ProjectSummary> {
     let cache_id = egui::Id::unique("home.project.summaries");
     let cache = ctx.data_mut(|d| d.get_temp_mut_or_default::<SummaryCache>(cache_id).clone());
     let mut g = cache.entries.lock().unwrap_or_else(|e| e.into_inner());
-    match g.get(path) {
-        Some(SummaryState::Ready(at, s)) if at.elapsed().as_secs() < 5 => return s.clone(),
-        Some(SummaryState::Ready(_, s)) => {
+    match g.get_mut(path) {
+        Some(SummaryState::Ready(at, _, s)) if at.elapsed().as_secs() < 5 => return s.clone(),
+        Some(SummaryState::Ready(at, stamp, s)) => {
             let prev = s.clone();
+            if file_stamp(path) == *stamp {
+                *at = Instant::now();
+                return prev;
+            }
             // Refresh asynchronously in the background while returning the last known summary.
             g.insert(path.to_string(), SummaryState::Loading);
             drop(g);
@@ -278,7 +289,8 @@ fn spawn_summary_worker(entries: Arc<Mutex<HashMap<String, SummaryState>>>, path
     let entries_err = entries.clone();
     let path_err = path.clone();
     let spawned = std::thread::Builder::new().name("filmcraft-home-summary".into()).spawn(move || {
-        let len = std::fs::metadata(&path).map_or(0, |m| m.len());
+        let stamp = file_stamp(&path);
+        let len = stamp.map_or(0, |(len, _)| len);
         let summary = if len > 0 && len <= MAX_SUMMARY_BYTES {
             std::fs::read(&path)
                 .ok()
@@ -289,13 +301,13 @@ fn spawn_summary_worker(entries: Arc<Mutex<HashMap<String, SummaryState>>>, path
             ProjectSummary::default()
         };
         let mut g = entries.lock().unwrap_or_else(|e| e.into_inner());
-        g.insert(path, SummaryState::Ready(Instant::now(), Arc::new(summary)));
+        g.insert(path, SummaryState::Ready(Instant::now(), stamp, Arc::new(summary)));
         drop(g);
         ctx.request_repaint();
     });
     if spawned.is_err() {
         let mut g = entries_err.lock().unwrap_or_else(|e| e.into_inner());
-        g.insert(path_err, SummaryState::Ready(Instant::now(), Arc::new(ProjectSummary::default())));
+        g.insert(path_err, SummaryState::Ready(Instant::now(), None, Arc::new(ProjectSummary::default())));
     }
 }
 

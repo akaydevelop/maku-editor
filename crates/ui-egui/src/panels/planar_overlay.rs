@@ -81,10 +81,18 @@ fn paint_glyph(painter: &egui::Painter, rect: Rect, glyph: PlanarGlyph, color: C
     }
 }
 
-fn draw_icon_button(ui: &mut egui::Ui, id: egui::Id, rect: Rect, glyph: PlanarGlyph, tip: &str, primary: bool, anim_on: bool, t: &Tokens) -> egui::Response {
+fn draw_icon_button(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    rect: Rect,
+    glyph: PlanarGlyph,
+    tip: &str,
+    (primary, anim_on): (bool, bool),
+    t: &Tokens,
+) -> egui::Response {
     let resp = ui.interact(rect, id, Sense::click()).on_hover_text(tip);
     let hover_t = if anim_on {
-        ui.ctx().animate_bool_with_time(id.with("hov"), resp.hovered(), 0.12)
+        ui.ctx().animate_bool_with_time(id.with("hov"), resp.hovered(), 0.06)
     } else if resp.hovered() {
         1.0
     } else {
@@ -112,7 +120,7 @@ fn draw_icon_button(ui: &mut egui::Ui, id: egui::Id, rect: Rect, glyph: PlanarGl
 /// The Planar Tracker's transport button, shared with Roto Matte so both trackers look and act alike.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn transport_button(ui: &mut egui::Ui, id: egui::Id, rect: Rect, icon: Icon, tip: &str, primary: bool, anim_on: bool, t: &Tokens) -> egui::Response {
-    draw_icon_button(ui, id, rect, PlanarGlyph::Std(icon), tip, primary, anim_on, t)
+    draw_icon_button(ui, id, rect, PlanarGlyph::Std(icon), tip, (primary, anim_on), t)
 }
 
 /// The transport's button size and gap.
@@ -216,7 +224,7 @@ pub(crate) fn effect_controls_rows(
         let mut bx = vx;
         for (i, (glyph, tip, dir, frames)) in buttons.into_iter().enumerate() {
             let br = Rect::from_min_size(pos2(bx, r1.center().y - BTN_H * 0.5), vec2(BTN_W, BTN_H));
-            let resp = draw_icon_button(ui, egui::Id::unique(("planar-trk", clip.0, idx, i)), br, glyph, tip, i == 3, anim_on, &t);
+            let resp = draw_icon_button(ui, egui::Id::unique(("planar-trk", clip.0, idx, i)), br, glyph, tip, (i == 3, anim_on), &t);
             if resp.clicked() {
                 let mut payload = json!({"clip": clip.0, "effect": idx, "direction": dir});
                 if let Some(f) = frames {
@@ -242,8 +250,7 @@ pub(crate) fn effect_controls_rows(
         mask_r,
         PlanarGlyph::SearchMask,
         tl!("Add polygon search spline to Planar Tracker"),
-        false,
-        anim_on,
+        (false, anim_on),
         &t,
     )
     .clicked()
@@ -263,8 +270,7 @@ pub(crate) fn effect_controls_rows(
         cp_r,
         PlanarGlyph::CornerPin,
         tl!("Bake planar track to Corner Pin keyframes"),
-        false,
-        anim_on,
+        (false, anim_on),
         &t,
     );
     bake_target_popup(app, &cp_resp, clip, idx, "cornerPin", tl!("Apply Corner Pin to…"), actions);
@@ -277,8 +283,7 @@ pub(crate) fn effect_controls_rows(
         mot_r,
         PlanarGlyph::Motion,
         tl!("Bake planar track to Transform effect (keeps Motion free to reposition)"),
-        false,
-        anim_on,
+        (false, anim_on),
         &t,
     );
     bake_target_popup(app, &mot_resp, clip, idx, "transform", tl!("Apply Transform to…"), actions);

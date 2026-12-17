@@ -38,6 +38,11 @@ impl Driver {
     fn answer(&mut self, picked: Picked) {
         assert!(self.files.answer(picked).is_some());
         self.frames(3);
+        // Mod: Maku runs file opens and imports on a background worker (`app::heavy`).
+        if self.app().busy() {
+            self.app().wait_for_background();
+            self.frames(1);
+        }
     }
 
     fn close(&mut self) {
@@ -204,6 +209,9 @@ fn open(d: &mut Driver) {
     d.frames(2);
     assert_eq!(d.files.requests().last().unwrap().kind, PickKind::Open);
     d.answer(Picked::Paths(vec![path.clone()]));
+    // Mod: Maku opens projects via background worker (`app::heavy`).
+    d.app().wait_for_background();
+    d.frames(1);
     assert_eq!(d.app().session.path.as_deref(), Some(s(&path).as_str()));
     d.frames(3);
     assert_eq!(d.files.requests().len(), 1);

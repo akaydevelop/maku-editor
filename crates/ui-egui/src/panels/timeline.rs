@@ -29,7 +29,7 @@ pub(super) mod model;
 mod preview;
 mod probe;
 pub(crate) mod replay;
-mod sweep;
+use maku_ui_timeline as sweep;
 mod toolbar;
 mod waveforms;
 
@@ -71,8 +71,6 @@ pub struct TlState {
     pub sweep: sweep::Sweep,
     /// Mod: the last drawing, which passes during playback repeat with the playhead moved (`replay`).
     pub replay: replay::Replay,
-    /// Mod: how far each transition's cut can roll, kept per project revision.
-    pub rolls: model::RollReach,
     /// The image sequence length of the numbered still being dragged.
     pub(crate) sequence_probe: Option<drops::SequenceProbe>,
     /// The OS files of the current drag whose older probe was dropped, so each is probed anew.
@@ -89,7 +87,6 @@ impl TlState {
         self.duplicates.clear();
         self.thumbs.clear();
         self.replay.clear();
-        self.rolls = model::RollReach::default();
     }
 
     /// Whether the cached rows, axis and zones lay out `sequence`: after a switch to another sequence
@@ -99,14 +96,17 @@ impl TlState {
     }
 }
 
-/// Each native viewport begins its own pass. Claim header gestures in the viewport
+/// Each native viewport begins its own pass. Claim header/lane Shift+wheel gestures in the viewport
 /// that drew the rows, before the framework routes them to the scrolling panes.
+/// Mod: Shift+wheel over headers resizes only that track; over lanes resizes that half's kind.
 #[derive(Default)]
 pub(crate) struct HeaderWheel {
     last: Option<(egui::ViewportId, u64, egui::LayerId, ItemId)>,
-    headers: Vec<(Rect, craft::timeline::TrackKind)>,
+    area: Option<Rect>,
+    headers: Vec<(Rect, filmcraft_project::TrackId, craft::timeline::TrackKind)>,
+    lanes: Vec<(Rect, craft::timeline::TrackKind)>,
     pointer: Option<egui::Pos2>,
-    pending: Vec<(craft::timeline::TrackKind, f32)>,
+    pending: Vec<(Option<filmcraft_project::TrackId>, craft::timeline::TrackKind, f32)>,
 }
 
 impl egui::Plugin for HeaderWheel {
@@ -128,6 +128,7 @@ impl egui::Plugin for HeaderWheel {
             return;
         }
         let mut pointer = self.pointer;
+        let mut consumed = false;
         let mut events = ctx.input_mut(|i| std::mem::take(&mut i.raw.events));
         events.retain(|event| {
             let (unit, delta) = match event {
@@ -144,7 +145,6 @@ impl egui::Plugin for HeaderWheel {
             };
 
             let Some(p) = pointer.filter(|p| ctx.layer_id_at(*p) == Some(layer)) else { return true };
-            let Some(&(_, kind)) = self.headers.iter().find(|(r, _)| r.contains(p)) else { return true };
             // Some devices deliver Shift + a vertical wheel as a horizontal delta.
             let amount = if delta.y != 0.0 { delta.y } else { delta.x };
             let lines = match unit {
@@ -155,30 +155,59 @@ impl egui::Plugin for HeaderWheel {
             if !lines.is_finite() || lines == 0.0 {
                 return true;
             }
-
-            self.pending.push((kind, lines));
-            false
+            if let Some(&(_, track, kind)) = self.headers.iter().find(|(r, _, _)| r.contains(p)) {
+                self.pending.push((Some(track), kind, lines));
+                consumed = true;
+                return false;
+            }
+            if let Some(&(_, kind)) = self.lanes.iter().find(|(r, _)| r.contains(p)) {
+                self.pending.push((None, kind, lines));
+                consumed = true;
+                return false;
+            }
+            if self.area.is_some_and(|area| area.contains(p))
+                && let Some(&(_, kind)) = self.lanes.iter().min_by(|(a, _), (b, _)| (a.center().y - p.y).abs().total_cmp(&(b.center().y - p.y).abs()))
+            {
+                self.pending.push((None, kind, lines));
+                consumed = true;
+                return false;
+            }
+            true
         });
-        ctx.input_mut(|i| i.raw.events = events);
+        ctx.input_mut(|i| {
+            i.raw.events = events;
+            if consumed {
+                i.events.retain(|e| !matches!(e, Event::MouseWheel { modifiers, .. } if modifiers.shift_only()));
+                i.smooth_scroll_delta = egui::Vec2::ZERO;
+            }
+        });
     }
 }
 
 impl HeaderWheel {
-    fn apply(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, seq: ItemId) {
-        use super::keyboard::{HEIGHT_STEP, MAX_TRACK_H, MIN_TRACK_H};
-        if !self.last.is_some_and(|(v, _, _, id)| v == ctx.viewport_id() && id == seq) || app.control_input_only {
-            return;
+    fn apply(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, seq_id: ItemId, seq: &Sequence) -> bool {
+        use super::keyboard::HEIGHT_STEP;
+        use filmcraft_project::TrackKind;
+        if !self.last.is_some_and(|(v, _, _, id)| v == ctx.viewport_id() && id == seq_id) || app.control_input_only {
+            return false;
         }
-        for (kind, lines) in self.pending.drain(..) {
-            let view = &mut app.ui.timeline;
-            let height = match kind {
-                craft::timeline::TrackKind::Video => &mut view.video_track_h,
-                craft::timeline::TrackKind::Audio => &mut view.audio_track_h,
-                _ => continue,
-            };
-            *height = (*height + HEIGHT_STEP * lines).clamp(MIN_TRACK_H, MAX_TRACK_H);
+        let kind_of = |k: craft::timeline::TrackKind| match k {
+            craft::timeline::TrackKind::Video => Some(TrackKind::Video),
+            craft::timeline::TrackKind::Audio => Some(TrackKind::Audio),
+            _ => None,
+        };
+        let mut applied = false;
+        for (track, ckind, lines) in self.pending.drain(..) {
+            let Some(kind) = kind_of(ckind) else { continue };
+            let delta = HEIGHT_STEP * lines;
+            match track {
+                Some(tid) => app.ui.timeline.adjust_track_height(tid, kind, delta),
+                None => app.ui.timeline.adjust_kind_heights(seq, kind, delta),
+            }
+            applied = true;
             ctx.request_repaint();
         }
+        applied
     }
 }
 
@@ -260,35 +289,6 @@ fn render_bar(app: &mut FilmcraftApp, seq: ItemId) -> Vec<RenderSpan> {
         .collect()
 }
 
-/// Mod: Ctrl + wheel over the Timeline scrolls it sideways like the plain wheel (craft's time
-/// scroll would move the tracks up and down with Ctrl held): the wheel reaches the Timeline
-/// without Ctrl. A Ctrl + wheel the platform reports as a pinch still zooms.
-fn ctrl_wheel_moves_time(ui: &egui::Ui, rect: Rect) {
-    if !ui.rect_contains_pointer(rect) {
-        return;
-    }
-    ui.ctx().input_mut(|input| {
-        let mut changed = false;
-        for event in &mut input.events {
-            if let egui::Event::MouseWheel { modifiers, .. } = event
-                && modifiers.command
-                && !modifiers.alt
-            {
-                modifiers.ctrl = false;
-                modifiers.command = false;
-                modifiers.mac_cmd = false;
-                changed = true;
-            }
-        }
-        // the wheel code may read the frame's modifiers rather than the event's
-        if changed {
-            input.modifiers.ctrl = false;
-            input.modifiers.command = false;
-            input.modifiers.mac_cmd = false;
-        }
-    });
-}
-
 /// Mod: Shift + wheel resizes tracks (the wheel is taken from craft, which would scroll with it): over a track header
 /// only that track, over the lanes every video or every audio track, by the half under the pointer.
 fn shift_wheel_resizes_tracks(app: &mut FilmcraftApp, ui: &egui::Ui, rect: Rect, seq: &Sequence) {
@@ -356,9 +356,13 @@ fn shift_wheel_resizes_tracks(app: &mut FilmcraftApp, ui: &egui::Ui, rect: Rect,
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let ctx = ui.ctx().clone();
     // Mod: during playback, the last drawing with the playhead moved, when nothing else can have changed.
+    // Mod: counted for perf.stats
+    app.ui_timings.accesskit = ctx.accesskit_node_builder(ui.scope_id(), |_| ()).is_some();
     if replay::try_replay(app, ui, rect) {
+        app.ui_timings.timeline_replays += 1;
         return;
     }
+    app.ui_timings.timeline_full += 1;
     clips::pump(app, &ctx);
     drops::pump_probes(app, &ctx);
     // The project snapshot is an `Arc` clone: the sequence stays readable while commands mutate the session.
@@ -369,10 +373,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         return;
     };
     let wheel_input = ctx.plugin_or_default::<HeaderWheel>();
-    wheel_input.lock().apply(app, &ctx, seq_id);
+    let wheel_handled = wheel_input.lock().apply(app, &ctx, seq_id, seq);
     refit_after_first_clip(&mut app.ui.timeline, seq.duration().seconds() <= 0.0);
-    shift_wheel_resizes_tracks(app, ui, rect, seq);
-    ctrl_wheel_moves_time(ui, rect);
+    if !wheel_handled {
+        shift_wheel_resizes_tracks(app, ui, rect, seq);
+    }
     let recording = replay::record(ui);
     let tip = app.tl.preview.tip();
     let palette = label_palette(app);
@@ -380,6 +385,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let storage = model::Storage::new(app, seq);
     let (output, (view, v_scroll, a_scroll)) = {
         let shared: &FilmcraftApp = app;
+        let duplicates = shared.tl.duplicates.markers(shared, &ctx);
+        let paint_shared = clips::PaintShared { palette: &palette, duplicates: &duplicates };
         let mut model = model::SequenceModel::new(shared, seq, &storage);
         let tv = &shared.ui.timeline;
         let prefs = &shared.session.prefs;
@@ -389,18 +396,20 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             "smoothScroll" => FollowMode::Center,
             _ => FollowMode::Page,
         };
-        // Mod: the wheel and Ctrl + wheel move the Timeline sideways, Alt + wheel zooms (see `ctrl_wheel_moves_time`).
-        let wheel = WheelScroll::Time;
+        // Mod: the wheel and Ctrl + wheel move the Timeline sideways, Alt + wheel zooms.
+        let wheel = WheelScroll::TimeAndCmd;
         let mut split = UiSplitMarks::default();
         (split.video_in, split.video_out) = (seq.split.video_in, seq.split.video_out);
         (split.audio_in, split.audio_out) = (seq.split.audio_in, seq.split.audio_out);
         let nest_on = !shared.session.state.sequences_as_clips;
+        let caption_count = seq.caption_tracks.len();
+        let show_captions = tv.show_captions;
         // A sequence with no saved view is fitted when it is first shown.
         let fit = tv.fit_requested;
         let output = craft::ui::runtime::env::with_env(
             ui,
             |scope| {
-                scope.values.set(palette);
+                scope.values.set(palette.clone());
                 // Tracks scrolled under the ruler or over the Mix row show a thin line and the slightest shade at that
                 // edge, so the clips there stay clear.
                 scope.values.set(craft::ui::style::ScrollFades::Slight);
@@ -418,9 +427,15 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     .follow(follow, shared.playback.playing)
                     .header_width(ColumnWidth::Fixed(tv.header_w))
                     .divider(tv.split)
-                    .content(move |cx, face, visible, info| clips::paint(shared, cx, face, visible, info))
+                    .content(move |cx, face, visible, info| clips::paint(shared, cx, face, visible, info, &paint_shared))
                     .wheel_scroll(wheel)
-                    .toolbar_lead(move |ui: &mut egui::Ui| vec![toolbar::nest(ui, nest_on)])
+                    .toolbar_lead(move |ui: &mut egui::Ui| {
+                        let mut lead = vec![toolbar::nest(ui, nest_on)];
+                        if caption_count > 0 {
+                            lead.push(toolbar::captions(ui, show_captions, caption_count));
+                        }
+                        lead
+                    })
                     .split_marks(split)
                     .render_bar(&render_bar)
                     .work_area_tooltip(work_area_tip(seq))
@@ -451,16 +466,26 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         wheel.pending.clear();
         wheel.last = (!app.control_input_only).then_some((ctx.viewport_id(), ctx.cumulative_frame_nr(), ui.layer_id(), seq_id));
         wheel.pointer = ctx.pointer_hover_pos();
-        wheel.headers.clear();
         let clip = rect.intersect(ui.clip_rect());
-        wheel.headers.extend(output.rows.iter().filter_map(|row| {
+        wheel.area = clip.is_positive().then_some(clip);
+        wheel.headers.clear();
+        wheel.lanes.clear();
+        for row in &output.rows {
             if !matches!(row.kind, craft::timeline::TrackKind::Video | craft::timeline::TrackKind::Audio) {
-                return None;
+                continue;
             }
-            let mut header = row.visible.intersect(clip);
+            let vis = row.visible.intersect(clip);
+            let mut header = vis;
             header.max.x = header.max.x.min(row.lane_left);
-            header.is_positive().then_some((header, row.kind))
-        }));
+            if header.is_positive() {
+                wheel.headers.push((header, filmcraft_project::TrackId(row.track.0), row.kind));
+            }
+            let mut lane = vis;
+            lane.min.x = lane.min.x.max(row.lane_left);
+            if lane.is_positive() {
+                wheel.lanes.push((lane, row.kind));
+            }
+        }
         app.tl.rows = output.rows;
         app.tl.axis = output.axis;
         app.tl.zones = Some(output.zones);
@@ -476,7 +501,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     edits::apply(app, &ctx, output.edits);
     // Mod: craft starts a marquee only on a track row; a drag from the empty room sweeps one too.
     let sweeps = !matches!(app.ui.tool, Tool::Razor | Tool::Hand | Tool::Zoom | Tool::Pen | Tool::TrackSelectForward | Tool::TrackSelectBackward);
-    let selection: Vec<u64> = app.session.state.selection.iter().map(|c| c.0).collect();
+    let needs_selection = sweeps && ctx.input(|i| i.pointer.primary_pressed());
+    let selection: Vec<u64> = if needs_selection { app.session.state.selection.iter().map(|c| c.0).collect() } else { Vec::new() };
     let tl = &mut app.tl;
     if let Some(change) = sweep::run(&mut tl.sweep, ui, rect, seq, (&tl.rows, tl.axis.as_ref()), &selection, sweeps) {
         edits::select(app, &change, false);
@@ -492,6 +518,36 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     replay::finish(app, ui, rect, recording, format);
 }
 
+fn draw_clip_outline(
+    ui: &egui::Ui,
+    rect: Rect,
+    axis: &craft::timeline::ui::TimeAxis,
+    row: &craft::timeline::ui::TimelineRow,
+    span: TimeRange,
+    stroke: egui::Stroke,
+    (square_start, square_end): (bool, bool),
+) {
+    let lane = Rect::from_min_max(egui::pos2(row.lane_left, row.rect.top()), row.rect.max);
+    let (x0, x1) = (axis.x_of(span.start, row.lane_left), axis.x_of(span.end(), row.lane_left));
+    let body = Rect::from_min_max(egui::pos2(x0, lane.top()), egui::pos2(x1, lane.bottom())).intersect(lane);
+    if body.width() > 0.0 {
+        // Mod: the outline traces the body craft paints, inside its 1 px breathing gap and 3 px corners, so it never
+        // squares off a rounded clip. The gap is at a clip's end only: its start stays flush. A side that meets another
+        // clip or the lane's edge is square.
+        let corners = craft::timeline::ui::clip_corners(square_start || body.left() <= lane.left() + 0.5, square_end || body.right() >= lane.right() - 0.5);
+        let paint = |v: f32, lo: f32, hi: f32, plus: bool| -> f32 {
+            let inward = if plus { v > lo + 0.5 } else { v < hi - 0.5 };
+            if inward { v + if plus { craft::timeline::ui::CLIP_INSET } else { -craft::timeline::ui::CLIP_INSET } } else { v }
+        };
+        let body = Rect::from_min_max(
+            egui::pos2(body.left(), paint(body.top(), lane.top(), lane.bottom(), true)),
+            egui::pos2(paint(body.right(), lane.left(), lane.right(), false), paint(body.bottom(), lane.top(), lane.bottom(), false)),
+        );
+        let painter = ui.painter().with_clip_rect(row.visible.intersect(rect).intersect(lane));
+        painter.rect_stroke(body, corners, stroke, egui::StrokeKind::Inside);
+    }
+}
+
 /// Mod: a selected clip outlined in near-white, as Maku always drew it: craft's video look strokes it in
 /// `text.on_strong`, which Maku sets to the dark ink on its pink, so the outline is painted over again, inside the
 /// clip's edge at the same width.
@@ -500,27 +556,44 @@ fn selected_outlines(app: &FilmcraftApp, ui: &egui::Ui, rect: Rect, seq: &Sequen
     if selection.is_empty() {
         return;
     }
+    let rows_by_track: std::collections::HashMap<u64, &craft::timeline::ui::TimelineRow> =
+        app.tl.rows.iter().filter(|row| row.visible.height() > 0.0).map(|row| (row.track.0, row)).collect();
+    if rows_by_track.is_empty() {
+        return;
+    }
+    let selected: std::collections::HashSet<filmcraft_project::ClipId> = selection.iter().copied().collect();
     let env = craft::ui::runtime::env::Env::of(ui);
     let tokens = env.tokens.tokens();
     // Maku's selected clip: a near-white frame (craft's `text.on_strong` is Maku's dark ink on the pink).
     let stroke = egui::Stroke::new(tokens.stroke.thick, egui::Color32::from_gray(0xeb));
     let preview = &app.tl.preview;
-    for &clip in selection {
-        let Some((home, item)) = seq.find_item(clip) else { continue };
-        // Where a running gesture shows the clip; a trim's delta reshapes it in ways only craft knows, so its outline
-        // stays craft's until the gesture ends.
-        let (start, duration, track) = match preview.span(clip) {
-            Some((start, duration, track)) => (start, duration, track.unwrap_or(home)),
-            None if preview.is_running() && preview.delta(clip).is_some() => continue,
-            None => (item.start, item.duration, home),
-        };
-        for row in app.tl.rows.iter().filter(|row| row.track.0 == track.0 && row.visible.height() > 0.0) {
-            let lane = Rect::from_min_max(egui::pos2(row.lane_left, row.rect.top()), row.rect.max);
-            let (x0, x1) = (axis.x_of(start, row.lane_left), axis.x_of(start + duration, row.lane_left));
-            let body = Rect::from_min_max(egui::pos2(x0, lane.top()), egui::pos2(x1, lane.bottom())).intersect(lane);
-            if body.width() > 0.0 {
-                let painter = ui.painter().with_clip_rect(row.visible.intersect(rect).intersect(lane));
-                painter.rect_stroke(body, 0.0, stroke, egui::StrokeKind::Inside);
+    let running = preview.is_running();
+    for tr in seq.all_tracks() {
+        if !running && !rows_by_track.contains_key(&tr.id.0) {
+            continue;
+        }
+        for item in &tr.items {
+            if !selected.contains(&item.id) {
+                continue;
+            }
+            // Where a running gesture shows the clip; a trim's delta reshapes it in ways only craft knows, so its outline
+            // stays craft's until the gesture ends.
+            let (start, duration, track) = match preview.span(item.id) {
+                Some((start, duration, track)) => (start, duration, track.unwrap_or(tr.id)),
+                None if running && preview.delta(item.id).is_some() => continue,
+                None => (item.start, item.duration, tr.id),
+            };
+            if let Some(row) = rows_by_track.get(&track.0) {
+                // Mod: square on a side that meets another clip, as craft paints the clip under the outline.
+                let span = TimeRange::new(start, duration);
+                let others = seq.all_tracks().filter(|other| other.id == track).flat_map(|other| other.items.iter()).filter(|o| o.id != item.id);
+                let (mut square_start, mut square_end) = (false, false);
+                for other in others {
+                    let other = TimeRange::new(other.start, other.duration);
+                    square_start |= other.end() == span.start;
+                    square_end |= other.start == span.end();
+                }
+                draw_clip_outline(ui, rect, axis, row, span, stroke, (square_start, square_end));
             }
         }
     }

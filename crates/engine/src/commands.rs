@@ -1,6 +1,7 @@
 //! The command registry. Ids follow Premiere's menu structure; every menu item, panel button,
 //! shortcut and timeline gesture maps to exactly one of these.
 
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use filmcraft_edit as edit;
@@ -213,6 +214,12 @@ fn has_previews(s: &Session) -> std::result::Result<(), String> {
 pub(crate) fn has_project_selection(s: &Session) -> std::result::Result<(), String> {
     if s.state.project_selection.is_empty() { Err("select an item in the Project panel".into()) } else { Ok(()) }
 }
+/// Mod: whether `effects.copyKeyframes` has keys to paste.
+fn has_keyframe_clipboard(s: &Session) -> std::result::Result<(), String> {
+    has_seq(s)?;
+    if s.state.keyframe_clipboard.is_none() { Err("no keyframes copied yet".into()) } else { Ok(()) }
+}
+
 fn has_clipboard(s: &Session) -> std::result::Result<(), String> {
     has_seq(s)?;
     if s.state.clipboard.is_empty() && s.state.caption_clipboard.is_empty() { Err("clipboard is empty".into()) } else { Ok(()) }
@@ -991,13 +998,90 @@ pub fn trim_delta(s: &Session, clip: ClipId, edge: Edge, mode: TrimMode, delta: 
 /// [`trim_delta`] for a trim that, with `linked` false (Alt held), leaves the clip's linked
 /// partners alone (#3300).
 pub fn trim_delta_linked(s: &Session, clip: ClipId, edge: Edge, mode: TrimMode, delta: Tick, linked: bool) -> Result<Tick> {
+    let clips = if linked { with_links(s, &[clip]) } else { vec![clip] };
+    trim_delta_for(s, &clips, edge, mode, delta)
+}
+
+/// The members and shared delta for a regular edge drag. The grabbed item must be
+/// unlocked. Other locked members are skipped, and Alt limits the drag to the grabbed item.
+pub struct RegularTrim<'a> {
+    pub items: Vec<&'a filmcraft_project::TrackItem>,
+    pub captions: Vec<&'a filmcraft_project::Caption>,
+    pub delta: Tick,
+}
+
+pub fn regular_trim(s: &Session, clip: ClipId, edge: Edge, delta: Tick, linked: bool) -> Result<RegularTrim<'_>> {
+    let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let selected = linked && (s.state.selection.contains(&clip) || s.state.caption_selection.contains(&clip));
+    let ids: HashSet<_> = if selected { s.state.selection.iter().chain(&s.state.caption_selection).copied().collect() } else { HashSet::from([clip]) };
+    let links: HashSet<_> = if linked && s.state.linked_selection {
+        q.all_tracks().flat_map(|track| &track.items).filter(|item| ids.contains(&item.id)).filter_map(|item| item.link).collect()
+    } else {
+        HashSet::new()
+    };
+
+    let durations = |id: ItemId| crate::media_duration(&s.project, &s.media, id);
+    let starts = |id: ItemId| crate::media_start(&s.project, id);
+    let mut next_id = s.project.next_id;
+    let ctx = edit::EditCtx { next_id: &mut next_id, media_duration: &durations, media_start: &starts, min_duration: q.frame_rate().frame_duration() };
+    let mut plan = RegularTrim { items: Vec::new(), captions: Vec::new(), delta: Tick::ZERO };
+    let mut grabbed = false;
+    let mut lo = delta.min(Tick::ZERO);
+    let mut hi = delta.max(Tick::ZERO);
+    let mut limit = |(min, max)| {
+        lo = lo.max(min);
+        hi = hi.min(max);
+    };
+    for track in q.all_tracks() {
+        for (i, item) in track.items.iter().enumerate() {
+            if !ids.contains(&item.id) && !item.link.is_some_and(|link| links.contains(&link)) {
+                continue;
+            }
+            if track.locked {
+                if item.id == clip {
+                    return Err(edit::EditError::Locked.into());
+                }
+                continue;
+            }
+            grabbed |= item.id == clip;
+            let prev = i.checked_sub(1).map_or(Tick::ZERO, |prev| track.items[prev].end());
+            let next = track.items.get(i + 1).map_or(Tick::MAX, |next| next.start);
+            limit(edit::trim_bounds(item, edge, TrimMode::Regular, (prev, next), &ctx));
+            plan.items.push(item);
+        }
+    }
+    for track in &q.caption_tracks {
+        for (i, caption) in track.captions.iter().enumerate().filter(|(_, c)| ids.contains(&c.id)) {
+            if track.locked {
+                if caption.id == clip {
+                    return Err(edit::EditError::Locked.into());
+                }
+                continue;
+            }
+            grabbed |= caption.id == clip;
+            let prev = i.checked_sub(1).map_or(Tick::ZERO, |prev| track.captions[prev].end());
+            let next = track.captions.get(i + 1).map_or(Tick::MAX, |next| next.start);
+            limit(edit::captions::trim_bounds(caption, edge, (prev, next), ctx.min_duration));
+            plan.captions.push(caption);
+        }
+    }
+    if !grabbed {
+        return Err(edit::EditError::NoItem(clip).into());
+    }
+    // Existing sub-frame clips may impose a bound that rules out the requested direction.
+    if lo <= hi {
+        plan.delta = delta.clamp(lo, hi);
+    }
+    Ok(plan)
+}
+
+fn trim_delta_for(s: &Session, clips: &[ClipId], edge: Edge, mode: TrimMode, delta: Tick) -> Result<Tick> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let durations = |id: ItemId| crate::media_duration(&s.project, &s.media, id);
     let starts = |id: ItemId| crate::media_start(&s.project, id);
     let mut next = s.project.next_id;
     let ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: q.settings.frame_rate.frame_duration() };
-    let clips = if linked { with_links(s, &[clip]) } else { vec![clip] };
-    clamp_trim_linked(q, &clips, edge, mode, delta, &ctx)
+    clamp_trim_linked(q, clips, edge, mode, delta, &ctx)
 }
 
 /// `clip` and, unless `p` has `"linked": false` (Alt held), its linked partners.
@@ -1210,6 +1294,23 @@ fn import_paths(
                     reports.push(r);
                 }
                 Err(e) => errors.push(e.to_string()),
+            }
+            continue;
+        }
+        // Mod: a Premiere project asked for with the Premiere importer's own options (a
+        // destination, link/copy mode, sequence or frame rate) goes through that importer, which
+        // reads `bin` and those options from these parameters. A project is never a numbered
+        // still, so `imageSequence` does not apply to it. Without them it imports as any
+        // interchange document does, below.
+        if crate::premiere::is_project(&path) && ["destination", "mediaMode", "sequence", "frameRate"].iter().any(|k| p.get(*k).is_some()) {
+            let mut options = p.clone();
+            options["path"] = json!(path);
+            match crate::premiere::import(s, &options) {
+                Ok(r) => {
+                    sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
+                    reports.push(r);
+                }
+                Err(e) => errors.push(format!("{path}: {e}")),
             }
             continue;
         }
@@ -3559,7 +3660,7 @@ fn build() -> Vec<CommandSpec> {
             "Trim Edit",
             [],
             None,
-            r#"{"clip":id,"edge":"in|out","mode":"regular|ripple","delta":ticks|"deltaFrames":i64,"linked":bool?}"#,
+            r#"{"clip":id,"edge":"in|out","mode":"regular|ripple","delta":ticks|"deltaFrames":i64,"linked":bool?,"selection":bool?}"#,
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("timeline.trim", "need `clip`"))?;
@@ -3571,6 +3672,18 @@ fn build() -> Vec<CommandSpec> {
                     .map(Tick)
                     .or_else(|| p.get("deltaFrames").and_then(Value::as_i64).map(|f| s.sequence_rate().tick_of(f)))
                     .unwrap_or_default();
+                if mode == TrimMode::Regular && bool_p(p, "selection").unwrap_or(false) {
+                    let plan = regular_trim(s, c, edge, d, bool_p(p, "linked").unwrap_or(true))?;
+                    let delta = plan.delta;
+                    if delta != Tick::ZERO {
+                        let targets = plan.items.iter().map(|item| item.id).chain(plan.captions.iter().map(|caption| caption.id)).collect();
+                        s.edit_sequence("Trim", |q, _, _| {
+                            edit::apply_regular_trim(q, &targets, edge, delta);
+                            Ok(())
+                        })?;
+                    }
+                    return Ok(json!({"delta": delta.0}));
+                }
                 let clips = with_links_p(s, p, c);
                 // a ripple trim's step records the ripple id, whichever command runs it
                 let outer = s.command_origin.clone();
@@ -4259,6 +4372,34 @@ fn build() -> Vec<CommandSpec> {
             r#"{"clip":id,"effect":str|index,"param":str,"mediaTime":ticks,"to":ticks,"value":any?,"merge":bool?,"begin":bool?}"#,
             has_seq,
             |s, p| keyframe_op(s, p, "move")
+        ),
+        // Mod: keyframe clipboard (Effect Controls' Copy, Cut and Paste on selected keys)
+        cmd!(
+            "effects.copyKeyframes",
+            "Copy Keyframes",
+            [],
+            None,
+            r#"{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"time":mediaTicks}]}"#,
+            has_seq,
+            crate::keyframe_move::copy_many
+        ),
+        cmd!(
+            "effects.cutKeyframes",
+            "Cut Keyframes",
+            [],
+            None,
+            r#"{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"time":mediaTicks}]}"#,
+            has_seq,
+            crate::keyframe_move::cut_many
+        ),
+        cmd!(
+            "effects.pasteKeyframes",
+            "Paste Keyframes",
+            [],
+            None,
+            r#"{"clips":[id]?,"time":ticks? (where the earliest copied key goes; default the playhead)}"#,
+            has_keyframe_clipboard,
+            crate::keyframe_move::paste_many
         ),
         cmd!(
             "effects.moveKeyframes",
@@ -5113,12 +5254,13 @@ fn nest(s: &mut Session, p: &Value) -> Result<Value> {
     let video_only = !video_tracks.is_empty() && (audio_tracks.len() > 1 || audio_tracks.first().is_some_and(|ai| sound_blocked(*ai)));
     let (lowest_v, lowest_a) = (video_tracks.first().copied(), audio_tracks.first().copied().filter(|_| !video_only));
     // In the nest, picture tracks keep their positions (V1 up to the highest one used). Sound
-    // tracks do not: A1 is always there, and the other tracks used follow it in order
-    // (A1 + A3 become A1, A2; A3 alone becomes an empty A1 and A2).
-    let nv = video_tracks.last().map_or(1, |i| i + 1);
+    // tracks do not: A1 is reserved when sound is present, then the other used tracks follow
+    // (A1 + A3 become A1, A2; A3 alone becomes an empty A1 and A2). A nest of one medium gets no track of the
+    // other: nesting picture alone has no empty sound track, and sound alone has no empty V1.
+    let nv = video_tracks.last().map_or(0, |i| i + 1);
     let audio_at: std::collections::HashMap<usize, usize> =
         audio_tracks.iter().filter(|i| **i != 0).enumerate().map(|(n, i)| (*i, n + 1)).chain(std::iter::once((0, 0))).collect();
-    let na = audio_at.values().max().map_or(1, |i| i + 1);
+    let na = if audio_tracks.is_empty() { 0 } else { audio_at.values().max().map_or(1, |i| i + 1) };
     let nested_track = |k: TrackKind, ti: usize| if k == TrackKind::Audio { audio_at.get(&ti).copied().unwrap_or(ti) } else { ti };
     // what leaves this sequence: everything nested, less the sound that stays behind
     let removed: Vec<ClipId> = items.iter().filter(|i| !(video_only && i.0 == TrackKind::Audio)).map(|i| i.2.id).collect();
@@ -5166,12 +5308,22 @@ fn nest(s: &mut Session, p: &Value) -> Result<Value> {
         let rate = q.settings.frame_rate;
         // the nest shows its sequence from the beginning, for the length of what was nested
         let whole = TimeRange::new(Tick::ZERO, span.duration);
-        let mut v =
-            pr.make_track_item(nid, TrackKind::Video, start, whole, rate).ok_or_else(|| EngineError::Other("cannot place the nested sequence".into()))?;
-        for e in &mut v.effects {
-            resolve_auto_points(e, (q.settings.width, q.settings.height), (q.settings.width, q.settings.height));
-        }
-        let a = pr.make_track_item(nid, TrackKind::Audio, start, whole, rate).ok_or_else(|| EngineError::Other("cannot place the nested sequence".into()))?;
+        // one medium only: the nest is picture alone or sound alone, and gets no clip for the other
+        let v = if lowest_v.is_some() {
+            let mut v =
+                pr.make_track_item(nid, TrackKind::Video, start, whole, rate).ok_or_else(|| EngineError::Other("cannot place the nested sequence".into()))?;
+            for e in &mut v.effects {
+                resolve_auto_points(e, (q.settings.width, q.settings.height), (q.settings.width, q.settings.height));
+            }
+            Some(v)
+        } else {
+            None
+        };
+        let a = if lowest_a.is_some() {
+            Some(pr.make_track_item(nid, TrackKind::Audio, start, whole, rate).ok_or_else(|| EngineError::Other("cannot place the nested sequence".into()))?)
+        } else {
+            None
+        };
         let (link, new_video, new_audio) = (pr.alloc_id(), pr.alloc_id(), pr.alloc_id());
         let seq = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
         edit::delete_items(seq, &removed);
@@ -5196,8 +5348,8 @@ fn nest(s: &mut Session, p: &Value) -> Result<Value> {
         // first free track).
         let highest_sound = audio_tracks.last().map_or(0, |i| i + 1);
         let mut ids = Vec::new();
-        for (kind, lowest, mut clip, new_track) in [(TrackKind::Video, lowest_v, v, new_video), (TrackKind::Audio, lowest_a, a, new_audio)] {
-            let Some(lowest) = lowest else { continue };
+        for (kind, lowest, clip, new_track) in [(TrackKind::Video, lowest_v, v, new_video), (TrackKind::Audio, lowest_a, a, new_audio)] {
+            let (Some(lowest), Some(mut clip)) = (lowest, clip) else { continue };
             let tracks = seq.tracks_mut(kind);
             let clear = |i: usize| tracks.get(i).is_some_and(|t| !t.locked && edit::track_range_empty(t, span));
             let selection_clear = |t: usize| kind != TrackKind::Video || video_tracks.iter().filter(|i| **i >= t && **i + 1 < highest_sound).all(|i| clear(*i));

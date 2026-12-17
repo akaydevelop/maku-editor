@@ -2,7 +2,7 @@
 //! `TimelineModel` over the active sequence, the live gesture preview and the saved view values.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, OnceLock, Weak};
 
 use craft::timeline as ct;
@@ -23,14 +23,8 @@ use crate::panels::labels::marker_color;
 /// The track action of an audio track's header that opens its keyframes menu.
 pub(super) const KEYFRAMES: ct::ActionId = ct::ActionId::new("keyframes");
 
-/// The name the header of `track` shows: `V<n>` for a video track, `A<n>` for an audio track,
-/// counted from 1; `None` for a track the sequence has not.
-pub(crate) fn track_label(seq: &Sequence, track: TrackId) -> Option<String> {
-    if let Some(i) = seq.video_tracks.iter().position(|t| t.id == track) {
-        return Some(format!("V{}", i + 1));
-    }
-    seq.audio_tracks.iter().position(|t| t.id == track).map(|i| format!("A{}", i + 1))
-}
+pub(crate) use maku_ui_timeline::model::track_label;
+use maku_ui_timeline::model::{candidates, media_span, prefix_ends};
 
 /// How far a transition end or a cut is probed to find the range it may move in.
 const FAR: Tick = Tick(TICKS_PER_SECOND * 360_000);
@@ -48,6 +42,7 @@ struct Row {
 /// `TrackInfo`/`ValueLineInfo` slices that borrow them.
 pub(super) struct Storage {
     selection: Vec<ct::ClipId>,
+    selection_set: HashSet<ct::ClipId>,
     markers: Vec<ct::Marker>,
     rows: Vec<Row>,
     keyframes_label: String,
@@ -76,33 +71,6 @@ pub(super) struct ClipIndex {
     track_lines: HashMap<u64, LineData>,
     audio: HashMap<u64, AudioSlot>,
     ends: HashMap<TrackId, Vec<Tick>>,
-}
-
-// Loaded tracks can be out of order. Index only sorted tracks, retaining long overlaps
-// even when a shorter clip that starts after it has already ended.
-fn prefix_ends(items: &[TrackItem]) -> Option<Vec<Tick>> {
-    if !items.is_sorted_by_key(|item| item.start) {
-        return None;
-    }
-    let mut latest = Tick(i64::MIN);
-    Some(
-        items
-            .iter()
-            .map(|it| {
-                latest = latest.max(it.end());
-                latest
-            })
-            .collect(),
-    )
-}
-
-// A gesture can move an off-screen clip into view. With no valid index
-// the caller checks each clip's displayed range, preserving file order.
-fn candidates<'a>(items: &'a [TrackItem], ends: Option<&[Tick]>, visible: TimeRange) -> &'a [TrackItem] {
-    let Some(ends) = ends else { return items };
-    let end = items.partition_point(|it| it.start < visible.end());
-    let start = ends.partition_point(|t| *t <= visible.start).min(end);
-    &items[start..end]
 }
 
 impl ClipIndex {
@@ -145,7 +113,8 @@ impl Storage {
     /// Gathers the per-pass data of `seq` from `app`.
     pub(super) fn new(app: &FilmcraftApp, seq: &Sequence) -> Self {
         let state = &app.session.state;
-        let selection = state.selection.iter().chain(&state.caption_selection).map(|c| ct::ClipId(c.0)).collect();
+        let selection: Vec<ct::ClipId> = state.selection.iter().chain(&state.caption_selection).map(|c| ct::ClipId(c.0)).collect();
+        let selection_set = if selection.len() > 8 { selection.iter().copied().collect() } else { HashSet::new() };
         let prefs = &app.session.prefs.labels;
         let markers = seq
             .markers
@@ -165,14 +134,17 @@ impl Storage {
             .collect();
         let named = |tr: &Track, name: &str| (!tr.name.is_empty() && tr.name != name).then(|| tr.name.clone());
         let mut rows = Vec::new();
-        for (i, tr) in seq.caption_tracks.iter().enumerate() {
-            rows.push(Row {
-                id: ct::TrackId(tr.id.0),
-                kind: CKind::Caption,
-                name: format!("C{}", i + 1),
-                detail: Some(format!("{} · {}", tr.name, tr.format.label())),
-                voiceover: None,
-            });
+        // Mod (`5B`): toolbar `CC (N)` toggle hides caption tracks completely (`0 px`) when turned off.
+        if app.ui.timeline.show_captions {
+            for (i, tr) in seq.caption_tracks.iter().enumerate() {
+                rows.push(Row {
+                    id: ct::TrackId(tr.id.0),
+                    kind: CKind::Caption,
+                    name: format!("C{}", i + 1),
+                    detail: Some(format!("{} · {}", tr.name, tr.format.label())),
+                    voiceover: None,
+                });
+            }
         }
         for (i, tr) in seq.video_tracks.iter().enumerate().rev() {
             let name = format!("V{}", i + 1);
@@ -187,6 +159,7 @@ impl Storage {
         let tg = app.session.targeting();
         Storage {
             selection,
+            selection_set,
             markers,
             rows,
             keyframes_label: tl!("Show Keyframes").to_string(),
@@ -287,7 +260,9 @@ impl<'a> SequenceModel<'a> {
             return clips;
         }
         let points = |t: Tick| t.seconds() * pps;
-        let selected = |c: &ClipInfo<'_>| self.storage.selection.contains(&c.id);
+        let selected = |c: &ClipInfo<'_>| {
+            if self.storage.selection_set.is_empty() { self.storage.selection.contains(&c.id) } else { self.storage.selection_set.contains(&c.id) }
+        };
         let mut out: Vec<ClipInfo<'b>> = Vec::with_capacity(clips.len());
         let mut run: Option<ClipInfo<'b>> = None;
         for clip in clips {
@@ -311,7 +286,12 @@ impl<'a> SequenceModel<'a> {
 
     /// The whole media under `it`, on the timeline, when it is shown at `start`.
     fn media_span(&self, it: &TrackItem, start: Tick) -> Option<TimeRange> {
-        media_span(it, self.app.session.project.item(it.item)?.duration(), start)
+        // Mod: a still's initial placement duration is not a source boundary.
+        let item = self.app.session.project.item(it.item)?;
+        if item.as_media().is_some_and(|m| m.info.kind == filmcraft_media::MediaKind::Still) {
+            return None;
+        }
+        media_span(it, item.duration(), start)
     }
 
     /// `it` as `track` shows it; `copy`: the ghost of the copy a copying drag makes of it, where the copy lands. While
@@ -483,23 +463,7 @@ impl ct::TimelineModel for SequenceModel<'_> {
                 out.sort_by_key(|info| preview.span(ClipId(info.id.0)).is_some());
             }
         } else if let Some(tr) = self.seq.caption_tracks.iter().find(|t| t.id == pid) {
-            for c in &tr.captions {
-                let range = TimeRange::new(c.start, c.duration);
-                if range.overlaps(&visible) {
-                    out.push(ClipInfo {
-                        id: ct::ClipId(c.id.0),
-                        track,
-                        range,
-                        name: c.text.lines().next().unwrap_or_default(),
-                        label: None,
-                        // A caption stays enabled when its track's output is off: production kept the caption's fill
-                        // and its editing and dimmed only its text, which the lane does from the track's output.
-                        enabled: true,
-                        source: None,
-                        ..Default::default()
-                    });
-                }
-            }
+            self.caption_clips(tr, track, visible, &mut out);
         }
         let preview = &self.app.tl.preview;
         if preview.is_running() || preview.copying() { out } else { self.merge_slivers(out) }
@@ -637,15 +601,26 @@ impl ct::TimelineModel for SequenceModel<'_> {
     }
 
     fn allows(&self, edit: &ClipEdit) -> bool {
-        let locked = |t: TrackId| self.seq.track(t).is_some_and(|t| t.locked);
-        let home_locked = |c: ClipId| self.seq.find_item(c).is_some_and(|(t, _)| locked(t));
+        let locked = |t: TrackId| self.seq.track(t).is_some_and(|t| t.locked) || self.seq.caption_track(t).is_some_and(|t| t.locked);
+        let track_of = |c: ClipId| self.seq.find_item(c).map(|(t, _)| t).or_else(|| self.seq.find_caption(c).map(|(t, _)| t));
+        let home_locked = |c: ClipId| track_of(c).is_some_and(locked);
         match edit {
             ClipEdit::Move { clips, track_delta, .. } => {
                 let ids: Vec<ClipId> = clips.iter().map(|c| ClipId(c.0)).collect();
                 let all = filmcraft_engine::commands::with_links(&self.app.session, &ids);
-                let dest_locked = |c: &ClipId| self.seq.find_item(*c).and_then(|(t, _)| shift_track(self.seq, t, *track_delta)).is_some_and(locked);
+                let has_media = ids.iter().any(|c| self.seq.find_item(*c).is_some());
+                let dest_locked = |c: &ClipId| {
+                    if let Some((t, _)) = self.seq.find_item(*c) {
+                        shift_track(self.seq, t, *track_delta).is_some_and(locked)
+                    } else if !has_media {
+                        self.seq.find_caption(*c).and_then(|(t, _)| shift_track(self.seq, t, *track_delta)).is_some_and(locked)
+                    } else {
+                        false
+                    }
+                };
                 !all.iter().any(|c| home_locked(*c)) && !ids.iter().any(dest_locked)
             }
+            ClipEdit::Trim { clip, kind: ct::TrimKind::Trim, .. } => !home_locked(ClipId(clip.0)),
             ClipEdit::Trim { clip, linked, .. } => {
                 let ids = if *linked { filmcraft_engine::commands::with_links(&self.app.session, &[ClipId(clip.0)]) } else { vec![ClipId(clip.0)] };
                 !ids.iter().any(|c| home_locked(*c))
@@ -655,117 +630,65 @@ impl ct::TimelineModel for SequenceModel<'_> {
     }
 }
 
-/// The whole media (`media` long) under `it`, on the timeline, when it is shown at `start`. The media before the clip's
-/// first frame is its head: the media before `source_in`, or for a reversed clip, which plays from its source out
-/// down to its source in, the media after `source_out`.
-fn media_span(it: &TrackItem, media: Tick, start: Tick) -> Option<TimeRange> {
-    let speed = it.speed.abs();
-    if !(speed.is_finite() && speed > 0.0) {
-        return None;
-    }
-    let scale = |t: Tick| Tick((t.0 as f64 / speed) as i64);
-    let head = if it.reverse { Tick(media.0.saturating_sub(it.source_out().0)) } else { it.source_in };
-    Some(TimeRange::new(Tick(start.0.saturating_sub(scale(head).0)), scale(media)))
-}
-
-/// How far each transition's cut can roll either way, kept while the project stays as it was.
-///
-/// Working that out clones the whole sequence for every probe (`roll_delta`), so a view with many transitions spent over
-/// 100 ms of every Timeline pass on it, and playback dropped most of its frames whenever a full pass ran.
-#[derive(Default)]
-pub struct RollReach {
-    state: std::sync::Mutex<RollReachState>,
-}
-
-#[derive(Default)]
-struct RollReachState {
-    /// The project revision and the linked-selection setting the entries were worked out for.
-    key: Option<(u64, bool)>,
-    reach: std::collections::HashMap<(ClipId, ClipId), (Tick, Tick)>,
-}
-
-impl RollReach {
-    /// The `(backward, forward)` roll of the cut between `left` and `right`, from `probe` the first time it is asked.
-    fn reach(&self, session: &filmcraft_engine::Session, left: ClipId, right: ClipId, probe: impl FnOnce() -> (Tick, Tick)) -> (Tick, Tick) {
-        let key = (session.revision, session.state.linked_selection);
-        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.key != Some(key) {
-            state.reach.clear();
-            state.key = Some(key);
+impl SequenceModel<'_> {
+    fn caption_clips<'s>(&'s self, tr: &'s filmcraft_project::CaptionTrack, track: ct::TrackId, visible: TimeRange, out: &mut Vec<ClipInfo<'s>>) {
+        let pid = tr.id;
+        let preview = &self.app.tl.preview;
+        let copying = preview.copying();
+        let running = preview.is_running() || copying;
+        let push_caption = |out: &mut Vec<ClipInfo<'s>>, c: &'s filmcraft_project::Caption, start: Tick, duration: Tick, copy: bool| {
+            let range = TimeRange::new(start, duration);
+            if range.overlaps(&visible) {
+                out.push(ClipInfo {
+                    id: ct::ClipId(c.id.0),
+                    track,
+                    range,
+                    name: c.text.lines().next().unwrap_or_default(),
+                    label: None,
+                    // A caption stays enabled when its track's output is off: production kept the caption's fill
+                    // and its editing and dimmed only its text, which the lane does from the track's output.
+                    enabled: true,
+                    source: None,
+                    copy,
+                });
+            }
+        };
+        for c in &tr.captions {
+            if running && !copying && preview.span(c.id).is_some_and(|(_, _, dest)| dest.is_some_and(|d| d != pid)) {
+                continue;
+            }
+            let (start, duration) =
+                if copying { (c.start, c.duration) } else { preview.span(c.id).map_or((c.start, c.duration), |(start, duration, _)| (start, duration)) };
+            push_caption(out, c, start, duration, false);
         }
-        *state.reach.entry((left, right)).or_insert_with(probe)
+        if copying {
+            for other in &self.seq.caption_tracks {
+                for c in &other.captions {
+                    if let Some((start, duration, dest)) = preview.span(c.id)
+                        && dest.unwrap_or(other.id) == pid
+                    {
+                        push_caption(out, c, start, duration, true);
+                    }
+                }
+            }
+        } else if running {
+            for other in self.seq.caption_tracks.iter().filter(|t| t.id != pid) {
+                for c in &other.captions {
+                    if let Some((start, duration, Some(dest))) = preview.span(c.id)
+                        && dest == pid
+                    {
+                        push_caption(out, c, start, duration, false);
+                    }
+                }
+            }
+            out.sort_by_key(|info| preview.span(ClipId(info.id.0)).is_some());
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use filmcraft_project::{ItemId, Label};
-
-    fn clip(speed: f64, reverse: bool) -> TrackItem {
-        TrackItem {
-            custom_label_color: None,
-            id: ClipId(1),
-            item: ItemId(1),
-            name: String::new(),
-            label: Label::Iris,
-            start: Tick(10_000),
-            duration: Tick(4_000),
-            source_in: Tick(1_000),
-            speed,
-            reverse,
-            enabled: true,
-            link: None,
-            group: None,
-            effects: Vec::new(),
-            markers: Vec::new(),
-            gain_db: 0.0,
-            frame_hold: None,
-            scale_to_frame: false,
-            essential: None,
-            multicam: None,
-            time_interpolation: Default::default(),
-            maintain_pitch: false,
-            hold_filters: false,
-            field_options: None,
-            source_channels: Vec::new(),
-            audio_stream: 0,
-            graphic: None,
-        }
-    }
-
-    #[test]
-    fn stationary_query_keeps_visible_clips_on_unsorted_tracks() {
-        let items = [(60, 10), (80, 10), (0, 40)].map(|(start, duration)| {
-            let mut item = clip(1.0, false);
-            item.start = Tick(start);
-            item.duration = Tick(duration);
-            item
-        });
-        let visible = TimeRange::new(Tick(20), Tick(10));
-        let ends = prefix_ends(&items);
-        let shown = candidates(&items, ends.as_deref(), visible)
-            .iter()
-            .filter(|it| TimeRange::new(it.start, it.duration).overlaps(&visible))
-            .map(|it| it.start)
-            .collect::<Vec<_>>();
-        assert_eq!(shown, [Tick(0)]);
-    }
-
-    #[test]
-    fn visible_range_keeps_long_overlaps_and_skips_an_expired_prefix() {
-        let mut items = Vec::new();
-        for (start, duration) in [(0, 100), (5, 5), (10, 3), (110, 10)] {
-            let mut item = clip(1.0, false);
-            item.start = Tick(start);
-            item.duration = Tick(duration);
-            items.push(item);
-        }
-        let ends = prefix_ends(&items).expect("sorted track");
-        assert_eq!(ends.partition_point(|t| *t <= Tick(50)), 0);
-        assert_eq!(ends.partition_point(|t| *t <= Tick(100)), 3);
-    }
-
     #[test]
     fn a_dense_timeline_samples_only_requested_lines_and_reuses_them_until_an_edit() {
         use ct::TimelineModel as _;
@@ -775,8 +698,15 @@ mod tests {
         let id = s.state.active_sequence.unwrap();
         let track = &mut Arc::make_mut(&mut s.project).sequence_mut(id).unwrap().audio_tracks[0];
         let track_id = ct::TrackId(track.id.0);
+        let mut demo = filmcraft_engine::Session::default();
+        demo.execute("file.openDemoProject", json!({})).unwrap();
+        let template = &demo.active_sequence().unwrap().video_tracks[0].items[0];
         for n in 0..2000 {
-            let mut it = clip(1.0, false);
+            let mut it = template.clone();
+            it.duration = Tick(4000);
+            it.source_in = Tick(1000);
+            it.speed = 1.0;
+            it.reverse = false;
             it.id = ClipId(10_000 + n);
             it.start = Tick(n as i64 * 4000);
             it.effects = filmcraft_project::effect::intrinsic_audio();
@@ -841,42 +771,5 @@ mod tests {
             assert_eq!(of_kind.len(), 4, "a transition on every cut: {of_kind:?}");
             assert!(of_kind.iter().all(|t| t.roll.start < t.cut && t.cut < t.roll.end()), "every cut has room to roll: {of_kind:?}");
         }
-    }
-
-    /// The media span's head is the media the clip's first frame is preceded by: before `source_in` forward, after
-    /// `source_out` reversed (a reversed clip plays its source out first).
-    #[test]
-    fn media_span_head_follows_the_play_direction() {
-        let media = Tick(20_000);
-        // Forward at 100 %: 1 000 of media before the clip (source 1 000..5 000).
-        let forward = media_span(&clip(1.0, false), media, Tick(10_000)).unwrap();
-        assert_eq!((forward.start, forward.duration), (Tick(9_000), Tick(20_000)));
-        // Reversed: the clip starts on source out (5 000), so the 15 000 after it come first.
-        let reversed = media_span(&clip(1.0, true), media, Tick(10_000)).unwrap();
-        assert_eq!((reversed.start, reversed.duration), (Tick(-5_000), Tick(20_000)));
-        // At 200 % the clip uses 8 000 of media (source 1 000..9 000) and the media is half as long on the timeline.
-        let fast = media_span(&clip(2.0, true), media, Tick(10_000)).unwrap();
-        assert_eq!((fast.start, fast.duration), (Tick(4_500), Tick(10_000)));
-        // Either way the clip lies inside its media.
-        for span in [forward, reversed, fast] {
-            assert!(span.start <= Tick(10_000) && span.start + span.duration >= Tick(14_000));
-        }
-        assert!(media_span(&clip(f64::NAN, true), media, Tick(10_000)).is_none());
-    }
-
-    #[test]
-    fn a_cuts_roll_reach_is_worked_out_once_per_project_revision() {
-        let reach = RollReach::default();
-        let mut session = filmcraft_engine::Session::default();
-        let calls = std::cell::Cell::new(0);
-        let probe = || {
-            calls.set(calls.get() + 1);
-            (Tick(calls.get()), Tick(2 * calls.get()))
-        };
-        let first = reach.reach(&session, ClipId(1), ClipId(2), probe);
-        assert_eq!(reach.reach(&session, ClipId(1), ClipId(2), probe), first);
-        assert_eq!(calls.get(), 1, "the second ask is answered from what was kept");
-        session.revision += 1;
-        assert_ne!(reach.reach(&session, ClipId(1), ClipId(2), probe), first, "an edit makes it work the reach out again");
     }
 }

@@ -69,6 +69,17 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
             if src_in < Tick::ZERO {
                 return Err(EngineError::Other("not enough media before the Source monitor playhead to match the frame".into()));
             }
+            // Mod: keyframes are stored in media time; when the In point moves, shift them by the same
+            // amount so every key keeps its place in the sequence (a still replaced from the bin used to
+            // reset its In to 0 and push its keys past the clip's end)
+            if src_in != it.source_in {
+                let from = it.clone();
+                let mut to = it.clone();
+                to.source_in = src_in;
+                for e in &mut it.effects {
+                    super::common::retime_effect(e, &from, &to, false);
+                }
+            }
             it.item = new_item;
             it.name = pi.name.clone();
             it.label = pi.label;

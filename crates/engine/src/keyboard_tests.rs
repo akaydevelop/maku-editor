@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::shortcut_presets as presets;
-use craft::keymap::Chord;
+use craft_keymap::Chord;
 use filmcraft_project::ParamValue;
 use serde_json::json;
 

@@ -656,6 +656,9 @@ pub fn merge_into(target: &mut Project, fragment: Imported, bin: Option<BinId>) 
     for (old, mut it) in frag.items {
         it.id = ids.item(target, old);
         it.created = it.id.0;
+        if let Some(source) = it.rendered_nest_source() {
+            it.set_rendered_nest_source(ids.item(target, source));
+        }
         if let Some(stack) = it.metadata.get_mut(filmcraft_project::FREEFORM_STACK)
             && let Ok(old) = stack.parse()
         {
@@ -893,7 +896,10 @@ FCM: NON-DROP FRAME
 ";
 
     fn caption(id: u64, start: Tick, duration: Tick) -> Caption {
-        Caption { id: ClipId(id), start, duration, text: "c".into(), speaker: None, cue_id: None, settings: String::new() }
+        Caption {
+            id: ClipId(id), start, duration, text: "c".into(), speaker: None, cue_id: None,
+            settings: String::new(), style_override: None, word_times: Vec::new(),
+        }
     }
 
     /// The repairs besides leaving out a clip that starts past the range (the FCPXML integration

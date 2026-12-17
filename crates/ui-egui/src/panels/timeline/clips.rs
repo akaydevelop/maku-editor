@@ -57,12 +57,15 @@ pub struct ThumbWants {
     /// What the last pump found for each tile wanted before it: the texture, or `None` while the frame is decoded
     /// (the frame server repaints when it arrives).
     shown: HashMap<ThumbKey, Option<egui::TextureId>>,
+    /// Jobs count from [`FrameServer::stats`] at the last [`pump`] pass, so permanently missing/offline
+    /// thumbnails only block replay while decodes are actually running or freshly completed.
+    jobs_at_pump: u64,
 }
 
 impl ThumbWants {
-    /// Mod: whether a tile on show still waits for its texture (`replay` then draws in full, so it appears).
-    pub(super) fn pending(&self) -> bool {
-        self.shown.values().any(Option::is_none)
+    /// Mod: whether a tile on show is still actively decoding, deferred, or just finished and awaits upload by [`pump`].
+    pub(super) fn pending(&self, frames: &crate::frames::FrameServer) -> bool {
+        self.shown.values().any(Option::is_none) && (frames.pending_jobs() > 0 || frames.thumbnail_wait().is_some() || frames.stats().jobs != self.jobs_at_pump)
     }
 
     /// Drops the wants and the textures found; ids repeat across projects.
@@ -170,6 +173,8 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
         app.frames.defer_thumbnails();
     }
     app.tl.thumbs.seen.get_mut().clear();
+    // Sample job count before uploading so any decode that completes mid-loop invalidates `jobs_at_pump`.
+    app.tl.thumbs.jobs_at_pump = app.frames.stats().jobs;
     let mut wanted = app.tl.thumbs.wanted.take();
     let mut shown = std::mem::take(&mut app.tl.thumbs.shown);
     shown.clear();
@@ -334,10 +339,16 @@ fn fx_badge_ink(tokens: &craft::theme::Tokens, standard: bool, fill: craft::them
     ensure_contrast(ink, fill, text_contrast_min(contrast))
 }
 
+/// Per-pass data hoisted once for all clips painted in a Timeline frame.
+pub(super) struct PaintShared<'a> {
+    pub palette: &'a craft::timeline::ui::LabelPalette,
+    pub duplicates: &'a DuplicateMarkers,
+}
+
 /// Paints what a clip carries over the fill and name its lane draws: `face` is the lane's split of the body, `visible`
 /// the part of the body inside the lane and `info` the clip as the model lists it. The clip is read from the previewed
 /// item while a gesture changes it, so a waveform stays on its media.
-pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, info: &ClipInfo<'_>) {
+pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, info: &ClipInfo<'_>, shared: &PaintShared<'_>) {
     let Some(seq) = app.session.active_sequence() else { return };
     let id = ClipId(info.id.0);
     // The lane already supplies the track and start. A live trim or move
@@ -373,7 +384,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         // fx badge at the end of the name band: the warning tone for standard effects, quieter for changed intrinsics
         if (it.has_standard_effects() || it.has_modified_intrinsics()) && w > 40.0 {
             // The badge stands on the clip's label fill, as the lane paints it.
-            let palette = super::label_palette(app).0;
+            let palette = shared.palette.0;
             let fill = palette[usize::from(info.label.unwrap_or_default().0) % palette.len()];
             let tone = fx_badge_ink(tokens, it.has_standard_effects(), fill.into(), sx.contrast());
             let room = Rect::from_min_max(face.name_band.min, pos2(face.name_band.max.x - tokens.space.pad.control, face.name_band.max.y));
@@ -382,7 +393,8 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
             });
         }
         // corner triangles where the clip reaches the media's first/last frame (no handles)
-        let media_dur = app.session.project.item(it.item).map(|i| i.duration());
+        let media_dur =
+            app.session.project.item(it.item).filter(|i| !i.as_media().is_some_and(|m| m.info.kind == filmcraft_media::MediaKind::Still)).map(|i| i.duration());
         let no_head = it.source_in <= Tick::ZERO;
         let no_tail = media_dur.is_some_and(|d| d.0 > 0 && it.source_out() >= d - rate.frame_duration());
         let tri = tokens.stroke.heavy;
@@ -408,7 +420,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         // Show Duplicate Frame Markers: a stripe along the bottom under each repeated frame, in the colour of the
         // clip's master clip, kept inside the clip while a trim drag shortens it
         if let Some(axis) = &axis
-            && let Some(d) = app.tl.duplicates.markers(app, cx.painter.ctx()).get(&it.id)
+            && let Some(d) = shared.duplicates.get(&it.id)
         {
             let col = DUPLICATE_FRAME_COLORS.get(d.color).or(DUPLICATE_FRAME_COLORS.last()).copied().unwrap_or(Color32::WHITE);
             for (x0, x1) in stripe_spans(&d.ranges, info.range.start - it.start, axis, body, (visible.min.x, visible.max.x)) {

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use craft::host::{PickRequest, Picked};
 use craft::quit::{CloseAnswer, CloseGuard, CloseScope, GuardStep};
-use craft::ui::dialog::{DialogId, HostedUnsavedChangesDialog, UnsavedChangesDialog};
+use craft::ui::dialog::{DialogId, HostedUnsavedChangesDialog};
 use serde_json::{Value, json};
 
 use crate::panels::new_project;
@@ -72,17 +72,7 @@ fn open(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, guard: CloseG
         After::Start(command) => command.trim_start_matches("file."),
         After::Create(_) => "newProject.save",
     };
-    let mut dialog = UnsavedChangesDialog::new(scope, &name).automation_key(key);
-    if scope != CloseScope::Revert {
-        // Production's Save Project stood 360 points across, less its margins.
-        dialog = dialog
-            .title(tl!("Save Project"))
-            .message(tlf!("Save changes to “{name}” before closing?", name))
-            .box_width(craft::ui::contract::LeastWidth::Points(344));
-    }
-    if let Some(reason) = reason {
-        dialog = dialog.reason(reason);
-    }
+    let dialog = maku_ui_dialogs::save_prompts::dialog(scope, &name, key, reason);
     let host = super::dialogs::host(ctx);
     if let Some(old) = app.save_prompt.take() {
         host.with(|h| {
@@ -90,7 +80,7 @@ fn open(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, guard: CloseG
             h.take_by_id::<HostedUnsavedChangesDialog>(old.id);
         });
     }
-    let id = host.with(|h| h.open(HostedUnsavedChangesDialog::new(dialog)));
+    let id = host.with(|h| h.open(dialog));
     app.save_prompt = Some(SavePrompt { guard, after, id, saved: false });
 }
 

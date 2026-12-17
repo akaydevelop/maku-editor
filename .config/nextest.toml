@@ -23,3 +23,7 @@ threads-required = "num-test-threads"
 [[profile.default.overrides]]
 filter = "package(filmcraft-ui-egui) and binary(play_ahead)"
 threads-required = "num-test-threads"
+
+[profile.maku]
+# Fast feedback loop for Maku-specific UI tests (`cargo nextest run --profile maku`).
+default-filter = "package(filmcraft-ui-egui) and binary(maku)"

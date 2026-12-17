@@ -110,6 +110,29 @@ fn dragging_an_out_edge_inward_trims_the_clip() {
     assert_eq!(d.undo_steps(), undo0 + 1, "one undo step");
 }
 
+#[test]
+fn dragging_a_selected_out_edge_trims_both_selected_clips() {
+    let mut d = Driver::demo_snap_off();
+    let (city, dunes) = (d.v1_clip(CITY), d.v1_clip(DUNES));
+    d.exec("timeline.select", json!({"clips": [city, dunes]}));
+    d.frames(2);
+    let (_, cut, y) = d.edges(city);
+    let (city_before, dunes_before, undo) = (d.span(city), d.span(dunes), d.undo_steps());
+
+    d.drag(pos2(cut - 3.0, y), pos2(cut - 33.0, y), 30);
+
+    let (city_after, dunes_after) = (d.span(city), d.span(dunes));
+    let movement = city_after.1 - city_before.1;
+    assert!(movement < 0);
+    assert_eq!(dunes_after.1 - dunes_before.1, movement);
+    assert_eq!(city_after.0, city_before.0);
+    assert_eq!(dunes_after.0, dunes_before.0);
+    assert_eq!(d.undo_steps(), undo + 1);
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.span(city), city_before);
+    assert_eq!(d.span(dunes), dunes_before);
+}
+
 /// Just right of a cut the clip on the right is grabbed: its In edge trims, and the clip on the
 /// left stays as it was. The left clip's Out edge used to claim both sides of the cut.
 #[test]
@@ -224,8 +247,13 @@ fn cursor_hit_test_and_press_agree_at_a_cut() {
         let lower_case = d.ok("ui.timeline.locate", json!({"clip": clip, "edge": edge.to_ascii_lowercase()}));
         assert_eq!(round_trip, lower_case, "locate accepts the edge returned by hit");
         let h = hit(&mut d, x, json!({"command": true}));
-        assert_eq!(h["kind"], "ripple", "Cmd at x {x}: {h}");
+        // Mod: Ctrl/Cmd within the cut's roll zone under the Selection tool activates Rolling Edit.
+        assert_eq!(h["kind"], "roll", "Cmd at cut x {x}: {h}");
     }
+    let tail = d.app().session.active_sequence().unwrap().video_tracks[0].items.last().unwrap().id.0;
+    let (_, tail_x, tail_y) = d.edges(tail);
+    let open_edge = d.ok("ui.timeline.hit", json!({"x": tail_x - 3.0, "y": tail_y, "modifiers": {"command": true}}));
+    assert_eq!(open_edge["kind"], "ripple", "Cmd on an unshared clip edge still ripples: {open_edge}");
     let mid = (x0 + cut) / 2.0;
     d.hover(pos2(mid, y));
     assert_eq!(d.cursor(), CursorIcon::Default, "no edge cursor mid-clip");
@@ -686,4 +714,27 @@ fn double_click_on_a_clip_edge_opens_its_source() {
     assert_eq!(d.app().session.state.source_item, None);
     d.drag(at, at, 1);
     assert_eq!(d.app().session.state.source_item, Some(source));
+}
+
+/// With Selection tool active, hovering or dragging the shared cut between two adjacent clips with
+/// Ctrl held uses Rolling Edit (`ResizeColumn` cursor, rolling both adjacent clips together).
+#[test]
+fn ctrl_drag_on_shared_cut_under_selection_tool_rolls() {
+    let mut d = Driver::demo_snap_off();
+    let (city, dunes) = (d.v1_clip(CITY), d.v1_clip(DUNES));
+    let (s0_city, e0_city) = d.span(city);
+    let (s0_dunes, e0_dunes) = d.span(dunes);
+    let (cut, _, y) = d.edges(dunes);
+    // Hover the cut while holding Ctrl: expect the Roll cursor (`ResizeColumn`).
+    d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::CTRL));
+    d.hover(pos2(cut, y));
+    assert_eq!(d.cursor(), CursorIcon::ResizeColumn, "Ctrl over shared cut should show Roll cursor");
+    // Drag left by ~36 px with Ctrl held: rolls the cut instead of rippling.
+    d.ok("ui.drag", json!({"from": {"x": cut, "y": y}, "to": {"x": cut - 36.0, "y": y}, "steps": 12, "modifiers": {"ctrl": true}}));
+    d.frames(2);
+    let (s1_city, e1_city) = d.span(city);
+    let (s1_dunes, e1_dunes) = d.span(dunes);
+    assert_eq!(s1_city, s0_city, "rolling keeps outgoing clip start");
+    assert_eq!(e1_dunes, e0_dunes, "rolling keeps incoming clip end (no ripple shift)");
+    assert!(e1_city < e0_city && e1_city == s1_dunes, "both sides of cut moved together: city={e0_city}->{e1_city}, dunes={s0_dunes}->{s1_dunes}");
 }

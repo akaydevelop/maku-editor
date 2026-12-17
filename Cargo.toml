@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
-default-members = ["crates/*", "apps/*", "xtask"]
+default-members = ["apps/filmcraft", "apps/filmcraft-cli"]
 
 [workspace.package]
 version = "0.21.1"
@@ -11,12 +11,12 @@ rust-version = "1.95"
 repository = "https://github.com/storytold/filmcraft"
 
 [workspace.dependencies]
-craft-preview-policy = { git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-craft-psd = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
+craft-preview-policy = { path = "../craft-libs/crates/preview-policy" }
+craft-psd = { version = "0.1.0", path = "../craft-libs/crates/psd" }
 # Shared bounded classic TIFF directory traversal.
-craft-tiff = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
+craft-tiff = { version = "0.1.0", path = "../craft-libs/crates/tiff" }
 # The YCbCr codec for stills; the same craft-tiff revision that DNG and craft-raw use.
-craft-tiff-ycbcr = { package = "craft-tiff", version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
+craft-tiff-ycbcr = { package = "craft-tiff", version = "0.1.0", path = "../craft-libs/crates/tiff" }
 # internal
 filmcraft-time = { path = "crates/time" }
 filmcraft-geom = { path = "crates/geom" }
@@ -44,6 +44,13 @@ filmcraft-scopes = { path = "crates/scopes" }
 filmcraft-export = { path = "crates/export" }
 filmcraft-format = { path = "crates/format" }
 filmcraft-engine = { path = "crates/engine" }
+filmcraft-ui-theme = { path = "crates/ui-theme" }
+maku-ui-panels = { path = "crates/maku-ui-panels" }
+maku-ui-widgets = { path = "crates/maku-ui-widgets" }
+maku-ui-dialogs = { path = "crates/maku-ui-dialogs" }
+maku-ui-audio = { path = "crates/maku-ui-audio" }
+maku-ui-timeline = { path = "crates/maku-ui-timeline" }
+maku-ui-color = { path = "crates/maku-ui-color" }
 filmcraft-ui-egui = { path = "crates/ui-egui" }
 filmcraft-automation = { path = "crates/automation" }
 filmcraft-platform = { path = "crates/platform" }
@@ -62,57 +69,62 @@ exr = { version = "1.74", default-features = false, features = ["rayon"] }
 proptest = "1"
 roxmltree = "0.21"
 # Shared OpenEXR ZIP chunk compression and inflation.
-craft-exr = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
+craft-exr = { version = "0.1.0", path = "../craft-libs/crates/exr" }
 # DPX still reader, on the same commit as craft-media.
-craft-dpx = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
+craft-dpx = { version = "0.1.0", path = "../craft-libs/crates/dpx" }
 # Shared YUV4MPEG2 parser and frame index.
-craft-fcproj-format = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-craft-font-catalog = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2", default-features = false }
-craft-fonts-build = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-craft-y4m = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
+craft-fcproj-format = { version = "0.1.0", path = "../craft-libs/crates/fcproj-format" }
+craft-font-catalog = { version = "0.1.0", path = "../craft-libs/crates/font-catalog", default-features = false }
+craft-fonts-build = { version = "0.1.0", path = "../craft-libs/crates/fonts-build" }
+craft-y4m = { version = "0.1.0", path = "../craft-libs/crates/y4m" }
 # Shared lossless JPEG decoding for DNG.
-craft-raw = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2", default-features = false }
+craft-raw = { version = "0.1.0", path = "../craft-libs/crates/raw", default-features = false }
 # Shared Radiance HDR reader with bounded direct RGBA output.
-craft-hdr = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-craft-tga = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-craft-sniff = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-craft-doc = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-craft-cms = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-craft-image-codecs = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2", default-features = false }
+craft-hdr = { version = "0.1.0", path = "../craft-libs/crates/hdr" }
+craft-tga = { version = "0.1.0", path = "../craft-libs/crates/tga" }
+craft-sniff = { version = "0.1.0", path = "../craft-libs/crates/sniff" }
+craft-doc = { version = "0.1.0", path = "../craft-libs/crates/doc" }
+craft-cms = { version = "0.1.0", path = "../craft-libs/crates/cms" }
+craft-image-codecs = { version = "0.1.0", path = "../craft-libs/crates/image-codecs", default-features = false }
 # Shared OMF Bento container; its object model stays in FilmCraft.
-craft-aaf = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-craft-cfb = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-craft-docpath = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
+craft-aaf = { version = "0.1.0", path = "../craft-libs/crates/aaf" }
+craft-cfb = { version = "0.1.0", path = "../craft-libs/crates/cfb" }
+craft-docpath = { version = "0.1.0", path = "../craft-libs/crates/docpath" }
 # Transcript export: Word documents, and the package of Hangul ones.
-craft-docx = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-craft-wordmodel = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-craft-xml = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-craft-zip = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
+craft-docx = { version = "0.1.0", path = "../craft-libs/crates/docx" }
+craft-wordmodel = { version = "0.1.0", path = "../craft-libs/crates/wordmodel" }
+craft-xml = { version = "0.1.0", path = "../craft-libs/crates/xml" }
+craft-zip = { version = "0.1.0", path = "../craft-libs/crates/zip" }
 # The audio codecs (AAC, AC-3, FLAC, MP1/MP2, Opus) and the containers come from craft-libs. Both
 # are on one commit, so the types they share (CodecParams, ByteSource) are the same.
-craft-media = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2", default-features = false }
-craft-media-source = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-craft-audio = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2", default-features = false, features = ["aac-decode", "aac-encode", "rayon", "ac3-decode", "mpa-decode", "mp3-decode", "decode-native", "symphonia", "opus-decode", "flac-decode", "flac-encode", "mp3-encode"] }
+craft-media = { version = "0.1.0", path = "../craft-libs/crates/media", default-features = false }
+craft-media-source = { version = "0.1.0", path = "../craft-libs/crates/media-source" }
+craft-audio = { version = "0.1.0", path = "../craft-libs/crates/audio", default-features = false, features = ["aac-decode", "aac-encode", "rayon", "ac3-decode", "mpa-decode", "mp3-decode", "decode-native", "symphonia", "opus-decode", "flac-decode", "flac-encode", "mp3-encode"] }
 # The video codecs (including H.264 encode, APV encode, ProRes, DNxHD / DNxHR and decoders), on the same commit as craft-media.
-craft-video = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2", features = ["h264-decode", "h264-encode", "hevc-decode", "vp9-decode", "av1-decode", "vp8-decode", "mpeg2", "apv", "prores", "dnx", "threads"] }
+craft-video = { version = "0.1.0", path = "../craft-libs/crates/video", features = ["h264-decode", "h264-encode", "hevc-decode", "vp9-decode", "av1-decode", "vp8-decode", "mpeg2", "apv", "prores", "dnx", "threads"] }
 # Exact time, EDL / ALE and the interchange report; serde for the project file's time fields.
-craft-timeline = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-craft-time = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
+craft-timeline = { version = "0.1.0", path = "../craft-libs/crates/timeline" }
+craft-time = { version = "0.1.0", path = "../craft-libs/crates/time" }
 # Premiere project reader, onto craft-timeline's shared project.
-craft-prproj = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
+craft-prproj = { version = "0.1.0", path = "../craft-libs/crates/prproj" }
 # Speech-to-text (Whisper transcription, the model catalogue and its consent-gated downloads).
-craft-asr = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-craft-captions = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-craft-color = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
+craft-asr = { version = "0.1.0", path = "../craft-libs/crates/asr" }
+craft-captions = { version = "0.1.0", path = "../craft-libs/crates/captions" }
+craft-color = { version = "0.1.0", path = "../craft-libs/crates/color" }
 # The HLG → SDR conversion (the BT.2100 OOTF at an SDR display's system gamma) and its reference values.
-craft-color-transform = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
+craft-color-transform = { version = "0.1.0", path = "../craft-libs/crates/color-transform" }
 
 # ui
 # Shared frontend components; keep this dependency above the engine boundary.
-craft = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2", default-features = false }
-craft-ui = { version = "0.1.0", git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-craft-behavior = { git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-craft-theme = { git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
+craft = { version = "0.1.0", path = "../craft-libs/crates/craft", default-features = false }
+craft-keymap = { version = "0.1.0", path = "../craft-libs/crates/keymap" }
+craft-control = { version = "0.1.0", path = "../craft-libs/crates/control" }
+craft-automation = { version = "0.1.0", path = "../craft-libs/crates/automation" }
+craft-jsonrpc = { version = "0.1.0", path = "../craft-libs/crates/jsonrpc" }
+craft-ui = { version = "0.1.0", path = "../craft-libs/crates/ui" }
+craft-behavior = { path = "../craft-libs/crates/behavior" }
+craft-theme = { path = "../craft-libs/crates/theme" }
+craft-i18n = { version = "0.1.0", path = "../craft-libs/crates/i18n" }
 # egui 0.37: bundled fonts are opt-in, and the monochrome symbol/emoji faces moved to their own
 # feature. FilmCraft paints ✔ ✓ ✖ ⚡ ⚠ ⚙ ♪ ☑ in panel chrome, so both features are part of the
 # production font policy (system_fonts stays off).
@@ -122,7 +134,7 @@ egui_extras = { version = "0.37", default-features = false }
 eframe = { version = "0.37", default-features = false }
 egui_kittest = "0.37"
 # craft-update: app-specific pretend versions apply to startup and manual checks.
-craft-update = { git = "file:///F:/ArtCraftOpenSource/craft-libs", version = "=0.1.0", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2", features = ["ui"] }
+craft-update = { path = "../craft-libs/crates/update", features = ["ui"] }
 rfd = "0.17"
 
 [workspace.lints.rust]
@@ -144,11 +156,17 @@ opt-level = 2
 debug = false
 
 [profile.dev]
-opt-level = 1
+opt-level = 0
 debug = "line-tables-only"
 
-# Codec hot loops: debug-build tests (RFC/oracle vectors) are minutes slower below opt-level 3.
+# Codec and render hot loops: debug-build tests (RFC/oracle vectors) are minutes slower below opt-level 3.
 [profile.dev.package.filmcraft-dng]
+opt-level = 3
+
+[profile.dev.package.filmcraft-codecs]
+opt-level = 3
+
+[profile.dev.package.filmcraft-render]
 opt-level = 3
 
 [profile.dev.package.craft-audio]
@@ -177,16 +195,16 @@ incremental = true
 # Keep the complete egui family and native event bridge on reviewed fork commits.
 [patch.crates-io]
 # BEGIN port-kit framework overrides
-krilla = { git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-hayro = { git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-hayro-interpret = { git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-hayro-syntax = { git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-hayro-jbig2 = { git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-hayro-cmap = { git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-hayro-postscript = { git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-linesweeper = { git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-vello_common = { git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
-vello_cpu = { git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
+krilla = { path = "../craft-libs/vendor/krilla" }
+hayro = { path = "../craft-libs/vendor/hayro" }
+hayro-interpret = { path = "../craft-libs/vendor/hayro-interpret" }
+hayro-syntax = { path = "../craft-libs/vendor/hayro-syntax" }
+hayro-jbig2 = { path = "../craft-libs/vendor/hayro-jbig2" }
+hayro-cmap = { path = "../craft-libs/vendor/hayro-cmap" }
+hayro-postscript = { path = "../craft-libs/vendor/hayro-postscript" }
+linesweeper = { path = "../craft-libs/vendor/linesweeper" }
+vello_common = { path = "../craft-libs/vendor/vello_common" }
+vello_cpu = { path = "../craft-libs/vendor/vello_cpu" }
 ecolor = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 emath = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 epaint = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
@@ -222,7 +240,7 @@ winit = { git = "https://github.com/storytold/winit.git", rev = "3fd7ae64762f82a
 # cl's app mode (craft-libs docs/development.md, "App workspaces"): every command selects these packages,
 # so egui, eframe and the craft crates resolve to one feature set and build once per target dir.
 [workspace.metadata.cl]
-selection = ["filmcraft", "filmcraft-audio-dsp", "filmcraft-automation", "filmcraft-bitstream", "filmcraft-captions", "filmcraft-cfb", "filmcraft-cli", "filmcraft-codecs", "filmcraft-color", "filmcraft-dng", "filmcraft-edit", "filmcraft-engine", "filmcraft-export", "filmcraft-format", "filmcraft-frame", "filmcraft-geom", "filmcraft-golden", "filmcraft-gpu", "filmcraft-interchange", "filmcraft-isobmff", "filmcraft-matroska", "filmcraft-media", "filmcraft-platform", "filmcraft-project", "filmcraft-render", "filmcraft-scopes", "filmcraft-segment", "filmcraft-testkit", "filmcraft-text", "filmcraft-time", "filmcraft-tts", "filmcraft-tts-text", "filmcraft-ui-egui", "filmcraft-web"]
+selection = ["filmcraft", "filmcraft-audio-dsp", "filmcraft-automation", "filmcraft-bitstream", "filmcraft-captions", "filmcraft-cfb", "filmcraft-cli", "filmcraft-codecs", "filmcraft-color", "filmcraft-dng", "filmcraft-edit", "filmcraft-engine", "filmcraft-export", "filmcraft-format", "filmcraft-frame", "filmcraft-geom", "filmcraft-golden", "filmcraft-gpu", "filmcraft-interchange", "filmcraft-isobmff", "filmcraft-matroska", "filmcraft-media", "filmcraft-platform", "filmcraft-project", "filmcraft-render", "filmcraft-scopes", "filmcraft-segment", "filmcraft-testkit", "filmcraft-text", "filmcraft-time", "filmcraft-tts", "filmcraft-tts-text", "filmcraft-ui-egui", "filmcraft-ui-theme", "filmcraft-web", "maku-ui-color", "maku-ui-timeline", "maku-ui-audio", "maku-ui-panels", "maku-ui-widgets", "maku-ui-dialogs"]
 tracked = ["egui", "eframe", "craft-ui", "craft-update", "craft-i18n", "craft-media", "craft-audio", "craft-video", "craft-timeline"]
 # Build scripts track these (the app's Windows resources, the fonts directory): a value in one command and
 # not the next rebuilds everything above them.

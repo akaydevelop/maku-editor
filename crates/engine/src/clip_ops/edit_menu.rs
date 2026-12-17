@@ -1,5 +1,8 @@
 use super::common::{is_removable, remove_items, retime_effect, used_items};
-use super::{BTreeMap, BTreeSet, ClipId, EngineError, ItemId, ItemKind, Label, MediaRef, Result, Session, TrackKind, Value, bool_p, clips_p, json, with_links};
+use super::{
+    BTreeMap, BTreeSet, ClipId, EngineError, ItemId, ItemKind, Label, MediaRef, Result, Session, TrackKind, Value, bool_p, clips_p, json, u64_p, with_links,
+};
+use crate::commands::bad;
 
 // ---------------------------------------------------------------------------------------------
 // Edit
@@ -102,7 +105,7 @@ pub(super) fn consolidate_duplicates(s: &mut Session, _: &Value) -> Result<Value
                 None
             };
             let shape = (m.info.video.is_some(), m.info.has_audio(), m.info.duration, generator_rate);
-            let key = serde_json::to_string(&(&m.media, &m.interpret, m.offline, shape)).unwrap_or_default();
+            let key = serde_json::to_string(&(&m.media, &m.interpret, m.offline, shape, it.rendered_nest_source())).unwrap_or_default();
             groups.entry(key).or_default().push(it.id);
         }
     }
@@ -252,6 +255,76 @@ pub(super) fn paste_attributes(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(n)
     })?;
     Ok(json!({"clips": n}))
+}
+
+/// `effects.copy`: the effects clipboard takes one effect of a clip (`index`), the one selected in
+/// Effect Controls, or (`all`) every effect the clip has.
+pub(super) fn copy_effects(s: &mut Session, p: &Value) -> Result<Value> {
+    let clip = p
+        .get("clip")
+        .and_then(Value::as_u64)
+        .map(ClipId)
+        .or_else(|| s.state.selected_effect.as_ref().map(|e| e.clip))
+        .or_else(|| s.state.selection.first().copied())
+        .ok_or_else(|| bad("effects.copy", "select a clip or one of its effects first"))?;
+    let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let (_, it) = q.find_item(clip).ok_or_else(|| bad("effects.copy", "that clip is not in the active sequence"))?;
+    let all = bool_p(p, "all").unwrap_or(false);
+    let index = match (all, u64_p(p, "index")) {
+        (true, _) => None,
+        (false, Some(i)) => Some(i as usize),
+        (false, None) => s.state.selected_effect.as_ref().filter(|e| e.clip == clip).and_then(|e| e.index(&it.effects)),
+    };
+    let effects: Vec<filmcraft_project::EffectInstance> = match index {
+        Some(i) => vec![it.effects.get(i).cloned().ok_or_else(|| bad("effects.copy", "no such effect on that clip"))?],
+        None => it.effects.clone(),
+    };
+    if effects.is_empty() {
+        return Err(bad("effects.copy", "that clip has no effects to copy"));
+    }
+    let (n, from) = (effects.len(), it.clone());
+    s.state.effect_clipboard = Some(crate::EffectsClipboard { from, effects });
+    // Mod: the last thing copied is what a paste in Effect Controls puts back
+    s.state.keyframe_clipboard = None;
+    Ok(json!({"copied": n, "clip": clip.0}))
+}
+
+/// `effects.paste`: the copied effects onto the selected clips, keyframe times rebased from the clip
+/// they were copied from. An effect only lands on a clip of its own kind (picture effects on video,
+/// sound effects on audio), and an intrinsic one replaces the target's instance.
+pub(super) fn paste_effects(s: &mut Session, p: &Value) -> Result<Value> {
+    let Some(cb) = s.state.effect_clipboard.clone() else {
+        return Err(bad("effects.paste", "nothing copied yet: copy an effect first"));
+    };
+    let targets = clips_p(s, p);
+    if targets.is_empty() {
+        return Err(bad("effects.paste", "select the clips to paste the effects on"));
+    }
+    let n = s.edit_sequence("Paste Effects", |q, _, _| {
+        let mut n = 0;
+        for c in &targets {
+            let Some((tid, _)) = q.find_item(*c) else { continue };
+            let audio = q.track(tid).map(|t| t.kind == TrackKind::Audio).unwrap_or(false);
+            let Some((_, dst)) = q.find_item_mut(*c) else { continue };
+            let before = dst.clone();
+            let mut effects = Vec::new();
+            for e in &cb.effects {
+                let applies = e.def().is_none_or(|d| (d.kind == filmcraft_project::EffectKind::Audio) == audio);
+                if !applies {
+                    continue;
+                }
+                let mut e = e.clone();
+                retime_effect(&mut e, &cb.from, dst, false);
+                effects.push(e);
+            }
+            crate::presets::put_effects(dst, effects);
+            if *dst != before {
+                n += 1;
+            }
+        }
+        Ok(n)
+    })?;
+    Ok(json!({"clips": n, "effects": cb.effects.len()}))
 }
 
 pub(super) fn remove_attributes(s: &mut Session, p: &Value) -> Result<Value> {

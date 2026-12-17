@@ -563,3 +563,78 @@ fn a_subclip_of_a_subclip_shows_its_media_cells_in_the_project_panel() {
         assert_eq!(cell(nested, column), cell(media, column), "{column} follows the chain to the media");
     }
 }
+
+// Mod: Project panel Cut / Copy / Paste
+
+/// Cut then Paste moves items and bins into the bin as one undo step; the clipboard is used up.
+#[test]
+fn cut_and_paste_move_items_and_bins_in_one_undo_step() {
+    let mut s = demo();
+    let ids = media(&s);
+    let target = s.execute("file.newBin", json!({"name": "Target"})).unwrap()["bin"].as_u64().unwrap();
+    let other = s.execute("file.newBin", json!({"name": "Other"})).unwrap()["bin"].as_u64().unwrap();
+    assert!(s.execute("project.paste", json!({"bin": target})).is_err(), "nothing was cut yet");
+    s.execute("project.cut", json!({"items": [ids[0].0, other]})).unwrap();
+    assert_eq!(bin_of(&s, ids[0]), s.project.root.parent_of(ids[1]).unwrap().0, "cutting alone moves nothing");
+    let undo = s.history.undo.len();
+    s.execute("project.paste", json!({"bin": target})).unwrap();
+    assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
+    assert_eq!(bin_of(&s, ids[0]), target);
+    assert!(s.project.root.find_bin(filmcraft_project::BinId(target)).unwrap().find_bin(filmcraft_project::BinId(other)).is_some(), "the bin moved too");
+    assert!(s.execute("project.paste", json!({"bin": target})).is_err(), "a cut pastes once");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_ne!(bin_of(&s, ids[0]), target);
+}
+
+/// Copy then Paste duplicates: a sequence becomes a new sequence, a clip a new master clip on the
+/// same media, a bin keeps its contents; the sources stay and one undo takes the copies away.
+#[test]
+fn copy_and_paste_duplicate_items_and_bins_with_their_contents() {
+    let mut s = demo();
+    let ids = media(&s);
+    let seq = s.state.active_sequence.unwrap();
+    let bin = s.execute("file.newBin", json!({"name": "Day 1"})).unwrap()["bin"].as_u64().unwrap();
+    s.execute("project.moveToBin", json!({"items": [ids[0].0], "bin": bin})).unwrap();
+    let target = s.execute("file.newBin", json!({"name": "Target"})).unwrap()["bin"].as_u64().unwrap();
+    let (items, undo) = (s.project.items.len(), s.history.undo.len());
+    s.execute("project.copy", json!({"items": [ids[1].0, seq.0, bin]})).unwrap();
+    // pasting twice makes two sets of copies: a copy is not used up
+    for _ in 0..2 {
+        s.execute("project.paste", json!({"bin": target})).unwrap();
+    }
+    assert_eq!(s.history.undo.len(), undo + 2, "one undo step per paste");
+    assert_eq!(s.project.items.len(), items + 6, "clip, sequence and the bin's clip, twice");
+    let pasted: Vec<_> = s.project.root.find_bin(filmcraft_project::BinId(target)).unwrap().children.clone();
+    assert_eq!(pasted.len(), 6);
+    let clones: Vec<_> = pasted
+        .iter()
+        .filter_map(|e| if let BinEntry::Item(i) = e { s.project.item(*i) } else { None })
+        .filter(|i| i.id != ids[1] && i.as_media().is_some())
+        .collect();
+    assert_eq!(clones.len(), 2);
+    assert_eq!(clones[0].as_media().unwrap().media, s.project.item(ids[1]).unwrap().as_media().unwrap().media, "the same media");
+    let seq_copies: Vec<_> = pasted.iter().filter_map(|e| if let BinEntry::Item(i) = e { s.project.sequence(*i).map(|q| (*i, q)) } else { None }).collect();
+    assert_eq!(seq_copies.len(), 2);
+    assert_ne!(seq_copies[0].0, seq);
+    assert_ne!(s.project.item(seq_copies[0].0).unwrap().name, s.project.item(seq).unwrap().name);
+    let copied_bins: Vec<_> = pasted.iter().filter_map(|e| if let BinEntry::Bin(b) = e { Some(b) } else { None }).collect();
+    assert_eq!(copied_bins.len(), 2);
+    assert!(copied_bins.iter().all(|b| b.id.0 != bin && b.name == "Day 1" && b.children.len() == 1));
+    assert_eq!(bin_of(&s, ids[1]), bin_of(&s, ids[2]), "the sources stay where they were");
+    assert_eq!(s.project.root.parent_of(ids[0]), Some(filmcraft_project::BinId(bin)));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.items.len(), items + 3);
+}
+
+/// With no `items`, Cut and Copy take the Project panel selection.
+#[test]
+fn copy_takes_the_project_selection_and_refuses_an_empty_one() {
+    let mut s = demo();
+    let ids = media(&s);
+    assert!(s.execute("project.copy", json!({})).is_err());
+    s.execute("project.select", json!({"items": [ids[0].0]})).unwrap();
+    let items = s.project.items.len();
+    s.execute("project.copy", json!({})).unwrap();
+    s.execute("project.paste", json!({})).unwrap();
+    assert_eq!(s.project.items.len(), items + 1);
+}

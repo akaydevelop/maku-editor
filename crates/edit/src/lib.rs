@@ -775,9 +775,14 @@ pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delt
     let (_, it) = seq.find_item(clip).ok_or(EditError::NoItem(clip))?;
     let tr = seq.track(tid).ok_or(EditError::NoTrack(tid))?;
     let (prev_end, next_start) = neighbours(tr, clip);
+    let (lo, hi) = trim_bounds(it, edge, mode, (prev_end, next_start), ctx);
+    Ok(delta.clamp(lo, hi))
+}
+
+/// Bounds for an item's edge given its immediate neighbours.
+pub fn trim_bounds(it: &TrackItem, edge: Edge, mode: TrimMode, (prev_end, next_start): (Tick, Tick), ctx: &EditCtx) -> (Tick, Tick) {
     let media = media_len(ctx, it);
     let speed = it.speed.abs().max(1e-9);
-    let mut d = delta;
     match edge {
         Edge::In => {
             // extending left (d<0) needs media before source_in; shortening needs min duration
@@ -796,7 +801,7 @@ pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delt
                 (true, _) => Tick::MIN,
                 (false, _) => lo,
             };
-            d = d.clamp(lo, hi);
+            (lo, hi.max(lo))
         }
         Edge::Out => {
             let lo = -(it.duration - ctx.min_duration);
@@ -808,10 +813,46 @@ pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delt
                 let remain = Tick(((m - it.source_out()).0 as f64 / speed).floor() as i64);
                 hi = hi.min(remain);
             }
-            d = d.clamp(lo, hi.max(lo));
+            (lo, hi.max(lo))
         }
     }
-    Ok(d)
+}
+
+/// Applies a common regular trim that was clamped against every target before editing.
+pub fn apply_regular_trim(seq: &mut Sequence, targets: &HashSet<ClipId>, edge: Edge, delta: Tick) {
+    let frame = seq.settings.frame_rate.frame_duration();
+    for track in seq.all_tracks_mut().filter(|track| !track.locked) {
+        let mut changed = false;
+        for item in track.items.iter_mut().filter(|item| targets.contains(&item.id)) {
+            move_edge(item, edge, delta, true);
+            changed = true;
+        }
+        if !changed || track.transitions.is_empty() {
+            continue;
+        }
+        let items: HashMap<_, _> = track.items.iter().map(|item| (item.id, item)).collect();
+        for tr in &mut track.transitions {
+            if let Some(id) = fade_clip(tr) {
+                if targets.contains(&id)
+                    && let Some(item) = items.get(&id)
+                {
+                    let fade = FadeEdge { range: item.range(), keep_duration: track.kind == TrackKind::Audio && item.multicam.is_some() };
+                    place_edge_fade(tr, &fade);
+                }
+            } else if let (Some(from), Some(to)) = (tr.from, tr.to)
+                && (targets.contains(&from) || targets.contains(&to))
+                && let (Some(f), Some(t)) = (items.get(&from), items.get(&to))
+                && f.start < t.end()
+            {
+                keep_within_clips(tr, (f.start, t.start, t.end()), frame);
+            }
+        }
+    }
+    for track in seq.caption_tracks.iter_mut().filter(|track| !track.locked) {
+        for caption in track.captions.iter_mut().filter(|caption| targets.contains(&caption.id)) {
+            captions::move_edge(caption, edge, delta);
+        }
+    }
 }
 
 /// What moving one edge by `d` (already clamped) does to the item itself: its length, the media

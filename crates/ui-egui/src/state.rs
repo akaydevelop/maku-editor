@@ -217,6 +217,9 @@ pub struct TimelineView {
     pub show_video_names: bool,
     #[serde(default = "yes")]
     pub show_audio_names: bool,
+    /// Mod (`5B`): whether caption tracks are shown in the Timeline (toolbar `CC (N)` full-hide toggle).
+    #[serde(default = "yes")]
+    pub show_captions: bool,
     /// Follow during playback (page scroll).
     pub follow: bool,
     /// Audio tracks showing track keyframes instead of clip keyframes: track id → lane
@@ -291,6 +294,7 @@ impl Default for TimelineView {
             show_waveforms: true,
             show_video_names: true,
             show_audio_names: true,
+            show_captions: true,
             follow: true,
             track_lanes: Default::default(),
             track_heights: Default::default(),
@@ -492,18 +496,7 @@ pub struct Eyedropper {
     pub mask: Option<usize>,
 }
 
-/// A keyframe selected in the Effect Controls keyframe lane: clip, effect index, parameter (of an
-/// effect mask when `mask` is set) and the keyframe's media time. The panel drops references that
-/// no longer match a keyframe (deleted, moved, another clip selected).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KeyframeRef {
-    pub clip: u64,
-    pub effect: usize,
-    pub param: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mask: Option<usize>,
-    pub time: filmcraft_time::Tick,
-}
+pub use maku_ui_panels::KeyframeRef;
 
 /// The Color Grading panel's session state, never saved.
 #[derive(Clone, Debug)]
@@ -638,9 +631,6 @@ pub struct UiState {
     /// share of the panel). Dragging the divider sets it (#643).
     #[serde(default)]
     pub effect_controls_split: f32,
-    /// Mod: the zoom, scroll and Pin to Clip of Effect Controls' keyframe lane.
-    #[serde(default)]
-    pub ec_view: EcView,
     /// Native FX Palette floating popup (`Ctrl+Space`, open when Some).
     #[serde(default)]
     pub fx_palette: Option<crate::panels::fx_palette::FxPaletteState>,
@@ -683,6 +673,10 @@ pub struct UiState {
     /// Effect Controls: the selected keyframes, highlighted in the keyframe lane (a click selects one).
     #[serde(default)]
     pub keyframe_selection: Vec<KeyframeRef>,
+    /// Mod: Effect Controls: whether the keyframes were picked after the effect, so Copy, Cut, Paste and Delete act on
+    /// them; a press on an effect's row picks the effect instead.
+    #[serde(skip)]
+    pub keys_picked: bool,
     /// Essential Sound sub-tab: "Edit" or "Browse".
     #[serde(default)]
     pub essential_sound_tab: String,
@@ -892,7 +886,6 @@ impl Default for UiState {
             collapsed_fx: vec![],
             essential_sound_presets: Default::default(),
             effect_controls_split: 0.0,
-            ec_view: EcView::default(),
             fx_palette: None,
             show_menu_bar: true,
             show_header: true,
@@ -904,6 +897,7 @@ impl Default for UiState {
             caption_export_warnings: None,
             eyedropper: None,
             keyframe_selection: Vec::new(),
+            keys_picked: false,
             essential_sound_tab: "Edit".into(),
             tts: Default::default(),
             export: Default::default(),
@@ -945,74 +939,6 @@ impl Default for UiState {
             cinema_was_fullscreen: false,
             cinema_prev_focus: None,
         }
-    }
-}
-
-/// Mod: what Effect Controls' keyframe lane shows. Positions are fractions of the shown clip (0 at
-/// its start, 1 at its end), so the view survives moving between clips of other lengths.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct EcView {
-    /// 1 = the clip fits the lane (with Pin to Clip off, the clip and a margin either side).
-    pub zoom: f64,
-    /// The clip fraction at the lane's left edge.
-    pub offset: f64,
-    /// Pin to Clip: the lane shows only the clip; off, the sequence around it too.
-    pub pinned: bool,
-    /// The clip the offset was set for (another clip starts at its default view).
-    #[serde(skip)]
-    pub clip: u64,
-    /// Mod: the lane's zoom and scroll on the craft time view (Alt + wheel, pinch, the ruler's
-    /// wheel), for `clip`; `None` fits the clip. Fitted again when another clip shows.
-    #[serde(skip)]
-    pub time: Option<(u64, craft::timeline::TimeView)>,
-}
-
-impl Default for EcView {
-    fn default() -> Self {
-        Self { zoom: 1.0, offset: 0.0, pinned: true, clip: 0, time: None }
-    }
-}
-
-/// Mod: the margin either side of the clip with Pin to Clip off, as a fraction of the clip.
-pub const EC_MARGIN: f64 = 0.25;
-/// Mod: the closest Effect Controls zoom (the clip this many times the lane).
-pub const EC_MAX_ZOOM: f64 = 400.0;
-
-impl EcView {
-    fn bounds(&self, start: f64, dur: f64, seq: f64) -> ((f64, f64), f64) {
-        let dur = dur.max(1e-6);
-        if self.pinned {
-            ((0.0, 1.0), 1.0)
-        } else {
-            let (a, b) = ((-start / dur).min(-EC_MARGIN), ((seq - start) / dur).max(1.0 + EC_MARGIN));
-            ((a, b), 1.0 + 2.0 * EC_MARGIN)
-        }
-    }
-
-    pub fn window(&mut self, clip: u64, start: f64, dur: f64, seq: f64) -> (f64, f64) {
-        let ((a, b), fit) = self.bounds(start, dur, seq);
-        if self.clip != clip {
-            self.clip = clip;
-            self.offset = if self.pinned { 0.0 } else { -EC_MARGIN };
-        }
-        let min_zoom = if self.pinned { 1.0 } else { fit / (b - a) };
-        self.zoom = if self.zoom.is_finite() { self.zoom.clamp(min_zoom, EC_MAX_ZOOM) } else { 1.0 };
-        let span = fit / self.zoom;
-        self.offset = if self.offset.is_finite() { self.offset.clamp(a, (b - span).max(a)) } else { a };
-        (self.offset, span)
-    }
-
-    pub fn zoom_about(&mut self, f: f64, at: f64, start: f64, dur: f64, seq: f64) {
-        let (left, span) = self.window(self.clip, start, dur, seq);
-        let k = if span > 0.0 { (at - left) / span } else { 0.5 };
-        self.zoom *= f;
-        let (_, span) = self.window(self.clip, start, dur, seq);
-        self.offset = at - k * span;
-        self.window(self.clip, start, dur, seq);
-    }
-
-    pub fn range(&self, start: f64, dur: f64, seq: f64) -> (f64, f64) {
-        self.bounds(start, dur, seq).0
     }
 }
 

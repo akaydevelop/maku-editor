@@ -1,7 +1,7 @@
 //! Keyboard shortcuts as data: the active key bindings, the saved sets and the `shortcuts.*`
 //! commands (Edit ▸ Keyboard Shortcuts…, and the same operations for agents over MCP).
 //!
-//! The model is `craft::keymap`: a [`Keymap`] over the command catalog, the user's changes as
+//! The model is `craft_keymap`: a [`Keymap`] over the command catalog, the user's changes as
 //! [`Overrides`], the saved sets as [`Profiles`] (one file, `Keyboard Shortcuts/profiles.json`), and
 //! undo and redo as steps that keep the overrides with the set they belong to. A binding is a trigger in a scope: application-wide or for
 //! one panel (panel shortcuts apply while that panel has focus and override application ones).
@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use craft::keymap::{
+use craft_keymap::{
     Active, Binding, Chord, CommandDef, CommandRef, ConflictKind, Keymap, Lookup, Overrides, Platform, Policy, Profiles, Scope, Scopes, Trigger,
 };
 use serde::{Deserialize, Serialize};
@@ -535,7 +535,7 @@ impl Shortcuts {
 
     /// The keymap, the profiles and the built-in sets, for the shortcuts dialog to edit; it calls
     /// [`Self::notify_changed`] when it changes them.
-    pub fn edit(&mut self) -> (&mut Keymap, &mut Profiles, &craft::keymap::Builtins<'static>) {
+    pub fn edit(&mut self) -> (&mut Keymap, &mut Profiles, &craft_keymap::Builtins<'static>) {
         let keymap = match &mut self.before_preview {
             Some(committed) => committed,
             None => &mut self.keymap,
@@ -1198,7 +1198,7 @@ impl Shortcuts {
         let family = family(command);
         let home = Scope::app();
         let ctx = scope.clone().unwrap_or_else(Scope::app);
-        let taken = self.edit_keys(|k| -> std::result::Result<Vec<craft::keymap::Holder>, String> {
+        let taken = self.edit_keys(|k| -> std::result::Result<Vec<craft_keymap::Holder>, String> {
             let before: Vec<Binding> = family.iter().flat_map(|c| k.bindings(c)).collect();
             let assigned = k.assign(&cmd, bound.clone(), policy).map_err(|e| format!("{e:?}"))?;
             if !add {
@@ -1559,7 +1559,7 @@ pub fn commands() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod naming_tests {
-    use craft::keymap::{CommandRef, Keymap, Platform, Scope};
+    use craft_keymap::{CommandRef, Keymap, Platform, Scope};
 
     use super::{CommandInfo, LegacyBinding, PresetFile, Shortcuts, check_panel, scopes};
 

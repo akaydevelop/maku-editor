@@ -71,6 +71,8 @@ fn effect_controls_show_the_audio_of_a_video_clip() {
     let (mut d, pair) = Driver::demo(&["EffectControls"]);
     d.exec("timeline.select", json!({"clips": [pair.video]}));
     let motion = d.rect("effectControls.effect.motion");
+    // Mod: Maku's DM Sans metrics can push `volume` below the initial Effect Controls viewport.
+    reveal_in_effect_controls(&mut d, "effectControls.effect.volume", Driver::rect);
     let volume = d.rect("effectControls.effect.volume");
     assert!(volume[1] > motion[1], "Audio comes after Video: {volume:?} {motion:?}");
     // The port lays out only the rows in view (production registered every row): scroll to them.

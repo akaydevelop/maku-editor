@@ -189,14 +189,25 @@ pub fn trim_caption(seq: &mut Sequence, id: ClipId, edge: Edge, delta: Tick, ctx
     let tr = track_mut(seq, tid)?;
     let (prev, next) = neighbours(tr, id);
     let c = tr.caption_mut(id).ok_or(EditError::NoItem(id))?;
-    let d = match edge {
-        // bounds never cross: a caption already shorter than the minimum cannot shrink
-        Edge::In => delta.clamp((prev - c.start).min(Tick::ZERO), (c.duration - ctx.min_duration).max(Tick::ZERO)),
-        Edge::Out => delta.clamp((ctx.min_duration - c.duration).min(Tick::ZERO), (next - c.end()).max(Tick::ZERO)),
-    };
+    let (lo, hi) = trim_bounds(c, edge, (prev, next), ctx.min_duration);
+    let d = delta.clamp(lo, hi);
     if d == Tick::ZERO {
         return Err(EditError::Nothing);
     }
+    move_edge(c, edge, d);
+    Ok(d)
+}
+
+/// Bounds for a caption edge given its immediate neighbours.
+pub fn trim_bounds(c: &Caption, edge: Edge, (prev, next): (Tick, Tick), min_duration: Tick) -> (Tick, Tick) {
+    match edge {
+        // Bounds never cross. A caption already shorter than the minimum cannot shrink.
+        Edge::In => ((prev - c.start).min(Tick::ZERO), (c.duration - min_duration).max(Tick::ZERO)),
+        Edge::Out => ((min_duration - c.duration).min(Tick::ZERO), (next - c.end()).max(Tick::ZERO)),
+    }
+}
+
+pub(crate) fn move_edge(c: &mut Caption, edge: Edge, d: Tick) {
     match edge {
         Edge::In => {
             c.rebase_word_times(-d);
@@ -205,7 +216,6 @@ pub fn trim_caption(seq: &mut Sequence, id: ClipId, edge: Edge, delta: Tick, ctx
         }
         Edge::Out => c.duration += d,
     }
-    Ok(d)
 }
 
 /// Move captions by `delta`, clamped so they stay at or after zero and do not overlap captions
@@ -249,6 +259,84 @@ pub fn move_captions(seq: &mut Sequence, ids: &[ClipId], delta: Tick) -> Result<
         tr.sort();
     }
     Ok(d)
+}
+
+/// Move captions to specific destination tracks and start times `(id, dest_track, new_start)`.
+///
+/// Validates source/destination existence, track locks, time bounds, and non-overlap invariants
+/// before mutating `seq`. Returns `EditError::Nothing` if no caption changes track or start time.
+pub fn move_captions_to(seq: &mut Sequence, moves: &[(ClipId, TrackId, Tick)]) -> Result<()> {
+    if moves.is_empty() {
+        return Err(EditError::Nothing);
+    }
+    let mut seen = std::collections::HashSet::with_capacity(moves.len());
+    let mut resolved: Vec<(TrackId, TrackId, Caption)> = Vec::with_capacity(moves.len());
+    let mut any_change = false;
+    for &(id, dest, start) in moves {
+        if !seen.insert(id) {
+            return Err(EditError::Other("caption listed more than once".into()));
+        }
+        let src = owner(seq, id)?;
+        let src_track = seq.caption_track(src).ok_or(EditError::NoTrack(src))?;
+        if src_track.locked {
+            return Err(EditError::Locked);
+        }
+        let dest_track = seq.caption_track(dest).ok_or(EditError::NoTrack(dest))?;
+        if dest_track.locked {
+            return Err(EditError::Locked);
+        }
+        let orig = src_track.caption(id).ok_or(EditError::NoItem(id))?;
+        if start < Tick::ZERO || !filmcraft_project::bounded_time_range(start, orig.duration) {
+            return Err(EditError::Other("caption is outside supported time bounds".into()));
+        }
+        if src != dest || start != orig.start {
+            any_change = true;
+        }
+        let mut moved = orig.clone();
+        moved.start = start;
+        resolved.push((src, dest, moved));
+    }
+    if !any_change {
+        return Err(EditError::Nothing);
+    }
+
+    let mut dest_tracks: Vec<TrackId> = Vec::new();
+    for &(_, dest, _) in &resolved {
+        if !dest_tracks.contains(&dest) {
+            dest_tracks.push(dest);
+        }
+    }
+    for &tid in &dest_tracks {
+        let tr = seq.caption_track(tid).ok_or(EditError::NoTrack(tid))?;
+        let mut spans: Vec<(Tick, Tick)> =
+            tr.captions.iter().filter(|c| !seen.contains(&c.id)).map(|c| (c.start, c.end())).collect();
+        for (_, dest, moved) in &resolved {
+            if *dest == tid {
+                spans.push((moved.start, moved.end()));
+            }
+        }
+        spans.sort_by_key(|&(s, e)| (s, e));
+        if spans.windows(2).any(|w| w[0].1 > w[1].0) {
+            return Err(EditError::Other("captions would overlap".into()));
+        }
+    }
+
+    for (src, _, moved) in &resolved {
+        if let Some(tr) = seq.caption_track_mut(*src) {
+            tr.captions.retain(|c| c.id != moved.id);
+        }
+    }
+    for (_, dest, moved) in resolved {
+        if let Some(tr) = seq.caption_track_mut(dest) {
+            tr.captions.push(moved);
+        }
+    }
+    for tr in &mut seq.caption_tracks {
+        if dest_tracks.contains(&tr.id) {
+            tr.sort();
+        }
+    }
+    Ok(())
 }
 
 /// Place copies of `captions` on `track`, overwriting what lies under them (captions there are cut

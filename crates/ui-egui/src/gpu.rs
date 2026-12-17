@@ -36,6 +36,7 @@ mod gpu_fallback_tests {
         let layer = |w, h| PlanLayer {
             frame: frame(w, h),
             matrix: filmcraft_geom::Affine::IDENTITY,
+            motion_samples: Vec::new(),
             opacity: 1.0,
             blend: filmcraft_render::Blend::Normal,
             fx: None,

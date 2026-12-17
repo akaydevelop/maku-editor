@@ -11,9 +11,9 @@ workspace = true
 
 [dependencies]
 craft-audio = { workspace = true }
-craft-jpeg = { git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
+craft-jpeg = { path = "../../../craft-libs/crates/jpeg" }
 craft-exr = { workspace = true }
-craft-png = { git = "file:///F:/ArtCraftOpenSource/craft-libs", rev = "c6351b3f785a8ec3dc50b4b19319965f76d1d6a2" }
+craft-png = { path = "../../../craft-libs/crates/png" }
 craft-tga = { workspace = true }
 craft-tiff = { workspace = true, features = ["plain-rgba16"] }
 craft-dpx = { workspace = true }

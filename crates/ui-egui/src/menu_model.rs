@@ -126,7 +126,8 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
         rows.push(hint(row));
     }
     for c in UI_COMMANDS.iter().chain(crate::panels::keyboard::COMMANDS) {
-        if c.menu.is_empty() || own(c.menu, c.id) {
+        // Mod: Effects Palette is placed after Effect Controls with the panel rows below.
+        if c.menu.is_empty() || own(c.menu, c.id) || c.id == "window.fxPalette" {
             continue;
         }
         rows.push(hint(Row::new(c.menu, c.id, translate(c.label)).english(c.label)));
@@ -145,9 +146,17 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
     // plain commands whose check state is the command's (`menus::state_of`: open or not).
     let mut panels = PanelKind::ALL;
     panels.sort_by_key(|&p| menus::panel_menu_rank(p));
+    // Mod: Window lists the main panels, Effects Palette, then Maku's panels in submenus, between separators.
+    rows.push(Row::separator(&["Window"]));
     for p in panels {
         let label = menus::panel_menu_label(p);
         rows.push(Row::new(menus::panel_menu_path(p), menus::panel_command_id(p).as_str(), translate(label)).english(label));
+        if p == PanelKind::EffectControls {
+            if let Some(c) = UI_COMMANDS.iter().find(|c| c.id == "window.fxPalette") {
+                rows.push(hint(Row::new(c.menu, c.id, translate(c.label)).english(c.label)));
+            }
+            rows.push(Row::separator(&["Window"]));
+        }
     }
     // Mod: Window ▸ Extensions lists the CEP extension panels the host found.
     if let Some(host) = &app.extensions {
@@ -261,23 +270,41 @@ fn theme_rows() -> Vec<ThemeRow> {
         .collect()
 }
 
-type BarKey = (u64, usize, PanelKind, std::mem::Discriminant<crate::state::Tool>, bool);
+type BarKey = (u64, usize, PanelKind, std::mem::Discriminant<crate::state::Tool>, bool, u64, u64);
 
 /// How long playback lets the bar stand as laid out: laying out and stating its few hundred rows takes over a
 /// millisecond of a frame, and what only the moving playhead changes in them is not worth that sixty times a second.
 const PLAYING_REFRESH: f64 = 0.25;
 
-/// Whether this pass lays the menu bar out again. Stopped, every pass does. Playing, only a pass with input, a change of
-/// the project, the selection, the focus, the tool or the text-editing gate, or the first one `PLAYING_REFRESH` after the
-/// last does: the rows the playhead alone moves (what is under it) follow within that.
+/// Mod: what Window ▸ Workspaces lists (the saved names and the current one), so saving or switching a workspace lays the
+/// bar out on that very pass and not only at the next periodic refresh.
+fn workspaces_key(app: &FilmcraftApp) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    crate::dock::names(&app.workspaces).hash(&mut hash);
+    app.ui.workspace.hash(&mut hash);
+    hash.finish()
+}
+
+/// Whether this pass lays the menu bar out again. Rebuilds immediately on discrete state/key/click changes and
+/// periodically while idle/playing, skipping pure pointer motion frames so hovering/dragging stays fast.
 fn bar_due(app: &FilmcraftApp, ctx: &egui::Context, editing: bool) -> bool {
     let id = egui::Id::unique("maku-menu-bar-laid-out");
-    let key: BarKey = (app.session.revision, app.session.state.selection.len(), app.ui.focused, std::mem::discriminant(&app.ui.tool), editing);
+    let key: BarKey = (
+        app.session.revision,
+        app.session.state.selection.len(),
+        app.ui.focused,
+        std::mem::discriminant(&app.ui.tool),
+        editing,
+        menus::catalog_generation(app),
+        workspaces_key(app),
+    );
     let now = ctx.input(|i| i.time);
     let last = ctx.data(|d| d.get_temp::<(f64, BarKey)>(id));
-    let due = !app.playback.playing
-        || ctx.input(|i| !i.events.is_empty())
-        || last.is_none_or(|(at, was)| was != key || !(0.0..PLAYING_REFRESH).contains(&(now - at)));
+    let action_event = ctx.input(|i| i.events.iter().any(|e| !matches!(e, egui::Event::PointerMoved(_) | egui::Event::MouseMoved(_))));
+    // Mod: only playback reuses the bar; at rest it is laid out each pass, so a state a panel changed after the bar
+    // was built (a marker colour filter, a workspace) shows on the next pass
+    let due = !app.playback.playing || action_event || last.is_none_or(|(at, was)| was != key || !(0.0..PLAYING_REFRESH).contains(&(now - at)));
     if due {
         ctx.data_mut(|d| d.insert_temp(id, (now, key)));
     }

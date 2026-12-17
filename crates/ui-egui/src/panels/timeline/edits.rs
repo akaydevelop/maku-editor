@@ -65,7 +65,7 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
             MarkerEdit::Delete(id) => exec(app, "markers.delete", json!({"marker": id.0})),
             _ => {}
         },
-        TimelineEdit::Switch { track, switch, value, exclusive, .. } => switch_track(app, *track, *switch, *value, *exclusive),
+        TimelineEdit::Switch { track, switch, value, exclusive, .. } => switch_track(app, ctx, *track, *switch, *value, *exclusive),
         TimelineEdit::Label { track, label, .. } => {
             // A `MarkerColor` is an index into `Label::ALL`.
             let name = label.and_then(|c| filmcraft_project::Label::ALL.get(c.0 as usize).map(|l| l.name())).unwrap_or("");
@@ -203,7 +203,12 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
             if moves.is_empty() {
                 if !captions.is_empty() {
                     let command = if copying { "captions.duplicate" } else { "captions.move" };
-                    exec(app, command, json!({"captions": captions, "delta": delta.0}));
+                    let params = if *track_delta == 0 {
+                        json!({"captions": captions, "delta": delta.0})
+                    } else {
+                        json!({"captions": captions, "delta": delta.0, "trackDelta": *track_delta})
+                    };
+                    exec(app, command, params);
                 }
                 return;
             }
@@ -215,13 +220,15 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
                 return;
             }
             let caption = app.session.active_sequence().is_some_and(|seq| is_caption(seq, clip.0));
-            if caption {
+            if caption && *kind != TrimKind::Trim {
                 exec(app, "captions.trim", json!({"caption": clip.0, "edge": edge_name(*edge), "delta": delta.0}));
                 return;
             }
             let edge = edge_name(*edge);
             match kind {
-                TrimKind::Trim => exec(app, "timeline.trim", json!({"clip": clip.0, "edge": edge, "mode": "regular", "delta": delta.0, "linked": linked})),
+                TrimKind::Trim => {
+                    exec(app, "timeline.trim", json!({"clip": clip.0, "edge": edge, "mode": "regular", "delta": delta.0, "linked": linked, "selection": true}))
+                }
                 TrimKind::Ripple => exec(app, "timeline.trim", json!({"clip": clip.0, "edge": edge, "mode": "ripple", "delta": delta.0, "linked": linked})),
                 TrimKind::Stretch => exec(app, "timeline.rateStretch", json!({"clip": clip.0, "edge": edge, "delta": delta.0, "linked": linked})),
                 TrimKind::Remix => {
@@ -392,8 +399,18 @@ fn transition(app: &mut FilmcraftApp, event: &EditEvent<TransitionEdit>) {
     }
 }
 
-fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch: TrackSwitch, value: bool, exclusive: bool) {
+fn switch_track(app: &mut FilmcraftApp, ctx: &egui::Context, track: craft::timeline::TrackId, switch: TrackSwitch, value: bool, exclusive: bool) {
     let Some(seq) = app.session.active_sequence() else { return };
+    // Mod: Shift-click on a track target switches every target of that kind on, or all off when all are on
+    if switch == TrackSwitch::Targeted && ctx.input(|i| i.modifiers.shift) {
+        let command = match seq.track(TrackId(track.0)).map(|t| t.kind) {
+            Some(filmcraft_project::TrackKind::Video) => "timeline.toggleAllVideoTargets",
+            Some(filmcraft_project::TrackKind::Audio) => "timeline.toggleAllAudioTargets",
+            None => return,
+        };
+        exec(app, command, json!({}));
+        return;
+    }
     if seq.caption_tracks.iter().any(|t| t.id.0 == track.0) {
         let key = match switch {
             TrackSwitch::Locked => "locked",

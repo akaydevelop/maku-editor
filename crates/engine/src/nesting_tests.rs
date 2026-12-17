@@ -329,6 +329,21 @@ fn track_index(s: &Session, kind: TrackKind, clip: ClipId) -> usize {
 }
 
 #[test]
+fn nesting_one_medium_keeps_the_other_out_of_the_nest() {
+    for kind in [TrackKind::Video, TrackKind::Audio] {
+        let mut s = demo();
+        s.state.linked_selection = false;
+        let id = s.active_sequence().unwrap().tracks(kind)[0].items[0].id;
+        let (nested, placed) = nest_of(&mut s, &[id], "Single medium");
+        assert_eq!(placed.len(), 1);
+        assert_eq!(track_index(&s, kind, placed[0]), 0);
+        let item = s.project.item(nested).unwrap();
+        assert_eq!(item.has_video(), kind == TrackKind::Video);
+        assert_eq!(item.has_audio(), kind == TrackKind::Audio);
+    }
+}
+
+#[test]
 fn clips_on_two_video_tracks_with_their_sound_on_one_track_nest_as_a_linked_pair() {
     let mut s = demo();
     // two neighbouring V1 clips with their sound on A1; the second one's picture goes up to V2

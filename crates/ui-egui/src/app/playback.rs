@@ -6,6 +6,10 @@ use crate::state;
 use filmcraft_engine::Session;
 use filmcraft_project::marked_end;
 
+/// Longest the first frames are buffered before playback starts anyway (seconds): Space must feel immediate,
+/// so a decoder that is not ready yet loses the race rather than holding the whole transport.
+const PREROLL_GRACE_S: f64 = 0.04;
+
 impl FilmcraftApp {
     // ---------------------------------------------------------------- playback
 
@@ -284,12 +288,16 @@ impl FilmcraftApp {
         if let Some(since) = self.playback.preroll {
             let since = if since < 0.0 { now } else { since };
             self.playback.preroll = Some(since);
-            if self.playback.preroll_ready || now - since >= self.session.prefs.playback.start_wait() {
+            // Mod: the first frames are buffered for a blink, not for the whole start wait: Space starts the
+            // clock (and sound) within a frame or two even when a decoder is slow, so playback never feels
+            // like it has a cooldown before it begins.
+            let grace = self.session.prefs.playback.start_wait().min(PREROLL_GRACE_S);
+            if self.playback.preroll_ready || now - since >= grace {
                 self.end_preroll(now);
             } else {
                 // Native frame workers wake egui. Keep only a timeout wake
                 // while the first picture is pending. Web workers need a pump.
-                let remaining = (self.session.prefs.playback.start_wait() - (now - since)).clamp(0.0, 0.1);
+                let remaining = (grace - (now - since)).clamp(0.0, 1.0 / 60.0);
                 let wait = if cfg!(target_arch = "wasm32") { remaining.min(0.016) } else { remaining };
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
                 return;
@@ -482,7 +490,9 @@ mod preroll_tests {
             }
             assert!(app.playback.preroll.is_none(), "the clock never started");
             let waited = f64::from(frames - 1) / 60.0;
-            assert!(waited >= cap && waited < cap + 2.0 / 60.0, "cap {cap}, waited {waited:.3} s");
+            // Mod: the wait is the start wait capped at `PREROLL_GRACE_S`, so Space never feels held back.
+            let wait = f64::min(cap, PREROLL_GRACE_S);
+            assert!(waited >= wait && waited < wait + 2.0 / 60.0, "cap {cap}, waited {waited:.3} s");
         }
     }
 }

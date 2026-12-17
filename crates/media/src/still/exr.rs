@@ -22,7 +22,6 @@
 mod inflate;
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
 use craft_exr::channels::{ColorLayout, main_picture, part_channel_name};
 use craft_exr::decode::{self as cx, Limits, PartInfo, SampleType, Window};
@@ -104,7 +103,7 @@ pub fn still(name: &str, bytes: &[u8]) -> Result<StillSource> {
         drop_frame_timecode: false,
         file_size: Some(bytes.len() as u64),
     };
-    Ok(StillSource { info, frame: Arc::new(d.frame), orientation: Orientation::NoTransforms })
+    Ok(StillSource::new(info, d.frame))
 }
 
 /// What a file may ask the header reader for: our pixel cap and `craft-exr`'s other defaults, but no

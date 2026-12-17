@@ -6,8 +6,14 @@ use super::{FilmcraftApp, dock, i18n, state};
 impl FilmcraftApp {
     fn apply_tooltips(&self, ctx: &egui::Context) {
         // Settings ▸ General ▸ Show Tool Tips
-        let delay = if self.session.prefs.general.show_tool_tips { 0.5 } else { 1.0e9 };
-        ctx.global_style_mut(|s| s.interaction.tooltip_delay = delay);
+        // Mod: snappy tooltip dwell (0.30 s) and responsive egui hover/toggle animation (0.06 s).
+        let delay = if self.session.prefs.general.show_tool_tips { 0.30 } else { 1.0e9 };
+        ctx.global_style_mut(|s| {
+            s.interaction.tooltip_delay = delay;
+            if s.animation_time > 0.0 {
+                s.animation_time = 0.06;
+            }
+        });
     }
 
     /// Settings ▸ Appearance ▸ UI Scale: a fixed scale makes a point that many physical pixels,

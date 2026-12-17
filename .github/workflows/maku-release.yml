@@ -53,7 +53,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Build
-        run: cargo build --release --locked -p filmcraft -p filmcraft-cli
+        run: cargo build --release --locked --features whisper -p filmcraft -p filmcraft-cli
       - name: Package (portable zip)
         shell: pwsh
         run: |
@@ -84,7 +84,7 @@ jobs:
             libgtk-3-dev libxdo-dev
       - uses: dtolnay/rust-toolchain@stable
       - name: Build
-        run: cargo build --release --locked -p filmcraft -p filmcraft-cli
+        run: cargo build --release --locked --features whisper -p filmcraft -p filmcraft-cli
       - name: Package (tar.gz)
         run: |
           v="${{ needs.version.outputs.version }}"

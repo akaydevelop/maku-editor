@@ -75,26 +75,101 @@ fn key(app: &FilmcraftApp, ui: &egui::Ui, rect: Rect) -> u64 {
     for v in [rect.min.x, rect.min.y, rect.max.x, rect.max.y, ctx.pixels_per_point()] {
         v.to_bits().hash(&mut h);
     }
-    // The look: the style is rebuilt every pass, so its contents count, not its address.
-    format!("{:?}", ctx.global_style().visuals).hash(&mut h);
+    // The look: craft's resolved token set key and egui's style visuals, hashed directly.
+    craft::ui::runtime::env::Env::of(ui).tokens.key().hash(&mut h);
+    let style = ctx.global_style();
+    let v = &style.visuals;
+    (
+        v.dark_mode,
+        v.override_text_color,
+        v.weak_text_alpha.to_bits(),
+        v.weak_text_color,
+        v.hyperlink_color,
+        v.faint_bg_color,
+        v.extreme_bg_color,
+        v.window_fill,
+        v.panel_fill,
+    )
+        .hash(&mut h);
+    (
+        v.selection.bg_fill,
+        v.selection.stroke.color,
+        v.selection.stroke.width.to_bits(),
+        v.text_cursor.stroke.color,
+        v.text_cursor.stroke.width.to_bits(),
+        v.widgets.noninteractive.bg_fill,
+        v.widgets.noninteractive.fg_stroke.color,
+        v.widgets.inactive.bg_fill,
+        v.widgets.active.bg_fill,
+    )
+        .hash(&mut h);
     // The panel's own colours, which a focus change fades (the dock's dimming of unfocused panels).
-    format!("{:?}", app.tokens).hash(&mut h);
+    app.tokens.hash_into(&mut h);
     // Render bars and waveform caches: a render in progress shows its own, a finished one adds previews,
     // and newly arrived overview peaks or zoomed detail PCM windows redraw the clips right away.
-    format!("{:?}", app.holds.render_bar).hash(&mut h);
+    match &app.holds.render_bar {
+        None => 0usize.hash(&mut h),
+        Some(spans) => {
+            1u8.hash(&mut h);
+            spans.len().hash(&mut h);
+            for span in spans {
+                (span.start.0, span.end.0, std::mem::discriminant(&span.state)).hash(&mut h);
+            }
+        }
+    }
     app.session.previews.count().hash(&mut h);
     app.tl.peaks.revision().hash(&mut h);
     (Arc::as_ptr(&app.session.project) as usize).hash(&mut h);
     app.session.revision.hash(&mut h);
     app.session.state.active_sequence.map(|id| id.0).hash(&mut h);
+    app.session.state.selection.len().hash(&mut h);
     for clip in &app.session.state.selection {
         clip.0.hash(&mut h);
     }
-    (app.session.state.snapping, app.session.state.linked_selection, app.session.state.sequences_as_clips).hash(&mut h);
-    app.session.state.show_duplicate_frame_markers.hash(&mut h);
+    app.session.state.caption_selection.len().hash(&mut h);
+    for clip in &app.session.state.caption_selection {
+        clip.0.hash(&mut h);
+    }
+    app.session.state.transition_selection.len().hash(&mut h);
+    for trn in &app.session.state.transition_selection {
+        trn.0.hash(&mut h);
+    }
+    app.session.state.edit_points.len().hash(&mut h);
+    for ep in &app.session.state.edit_points {
+        (ep.clip.0, ep.out, std::mem::discriminant(&ep.kind)).hash(&mut h);
+    }
+    app.session.state.gap_selection.map(|g| (g.track.0, g.range.start.0, g.range.duration.0)).hash(&mut h);
+    (
+        app.session.state.snapping,
+        app.session.state.linked_selection,
+        app.session.state.sequences_as_clips,
+        app.session.state.show_duplicate_frame_markers,
+        app.session.state.show_through_edits,
+        app.ui.extras.dynamic_waveforms,
+        app.session.prefs.timeline.auto_scroll.as_str(),
+        app.session.prefs.trim.selection_tool_roll_ripple,
+    )
+        .hash(&mut h);
     std::mem::discriminant(&app.ui.tool).hash(&mut h);
     // The view, the track heights and the header width, as the session saves them.
-    serde_json::to_string(&app.ui.timeline).unwrap_or_default().hash(&mut h);
+    let tv = &app.ui.timeline;
+    (
+        tv.time.start.0,
+        tv.time.points_per_second.to_bits(),
+        tv.v_scroll.to_bits(),
+        tv.a_scroll.to_bits(),
+        tv.split.to_bits(),
+        tv.video_track_h.to_bits(),
+        tv.audio_track_h.to_bits(),
+        tv.header_w.to_bits(),
+    )
+        .hash(&mut h);
+    (tv.show_thumbnails, tv.thumbnail_mode, tv.show_waveforms, tv.show_video_names, tv.show_audio_names, tv.follow).hash(&mut h);
+    tv.track_lanes.hash(&mut h);
+    tv.track_heights.len().hash(&mut h);
+    for (k, v) in &tv.track_heights {
+        (k, v.to_bits()).hash(&mut h);
+    }
     // The tessellated text reads the font atlas at its size then.
     ctx.fonts(|fonts| fonts.font_image_size()).hash(&mut h);
     h.finish()
@@ -121,7 +196,7 @@ fn quiet(app: &FilmcraftApp, ui: &egui::Ui, rect: Rect) -> bool {
         && app.tl.preview.new_tracks().is_empty()
         && !app.tl.menus.is_open()
         && !app.tl.sweep.active()
-        && !app.tl.thumbs.pending()
+        && !app.tl.thumbs.pending(&app.frames)
         && !app.tl.peaks.busy()
         && !app.tl.duplicates.busy()
         // An open accessibility tree is built every pass: replaying would drop the Timeline's nodes from it.

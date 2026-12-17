@@ -1,0 +1,16 @@
+[package]
+name = "filmcraft-ui-theme"
+description = "Maku / FilmCraft UI foundation: design tokens, vector icons, branding, frosted backdrop, legacy dropdown, and automation registry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-theme = { workspace = true }
+egui = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde = { workspace = true }

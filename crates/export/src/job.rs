@@ -540,7 +540,11 @@ impl Exporter {
         let mut opts = WriterOptions::new(self.brand);
         opts.metadata = self.settings.metadata.udta();
         let mut mux = Mp4Writer::new(file, opts).map_err(|e| ExportError::Io(e.to_string()))?;
-        let mut vcfg = TrackConfig::new(self.venc.sample_entry(), self.venc.timescale());
+        let mut entry = self.venc.sample_entry();
+        if let (Some(video), Some(par)) = (&mut entry.video, self.settings.pixel_aspect) {
+            video.pixel_aspect = Some(filmcraft_project::sane_par(par));
+        }
+        let mut vcfg = TrackConfig::new(entry, self.venc.timescale());
         vcfg.media_start = self.venc.media_start();
         self.vt = mux.add_track(vcfg).map_err(|e| ExportError::Io(e.to_string()))?;
         if self.settings.timecode_track {

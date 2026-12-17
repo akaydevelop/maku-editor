@@ -7,6 +7,12 @@
 // blend modes (`fs_blend`) read the accumulator under the layer from a copy (`backdrop`) and write
 // the composited result, with the math of `filmcraft_render::blend::composite`.
 
+struct MotionSample {
+    m0: vec4<f32>,    // inverse a b c d
+    m1: vec4<f32>,    // inverse e f, footprint, taps
+    rect: vec4<f32>,  // integer bounds x0 y0 x1 y1
+};
+
 struct U {
     m0: vec4<f32>,   // a b c d
     m1: vec4<f32>,   // e f out_w out_h
@@ -22,7 +28,8 @@ struct U {
     q3: vec4<f32>,   // gamut matrix row 1, tone-mapping source peak cd/m²
     q4: vec4<f32>,   // gamut matrix row 2, tone-mapping target peak cd/m²
     q5: vec4<f32>,   // desaturation luma weights, desaturation on
-    q6: vec4<f32>,   // HLG OOTF exponent (system gamma − 1), unused
+    q6: vec4<f32>,   // HLG OOTF exponent (system gamma − 1), motion sample count, unused, unused
+    motion: array<MotionSample, 32>,
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -43,7 +50,7 @@ struct VOut {
 fn vs(@builtin(vertex_index) vi: u32) -> VOut {
     var corners = array<vec2<f32>, 6>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0));
     let c = corners[vi];
-    let s = c * u.src.xy;
+    let s = select(c * u.src.xy, c, u.q6.y > 0.0);
     let o = vec2(u.m0.x * s.x + u.m0.z * s.y + u.m1.x, u.m0.y * s.x + u.m0.w * s.y + u.m1.y);
     var out: VOut;
     out.pos = vec4(o.x / u.m1.z * 2.0 - 1.0, 1.0 - o.y / u.m1.w * 2.0, 0.0, 1.0);
@@ -231,17 +238,47 @@ fn sample(p: vec2<f32>) -> vec4<f32> {
 }
 
 // The layer's premultiplied linear colour at this pixel, opacity applied.
-fn layer_color(sp: vec2<f32>) -> vec4<f32> {
-    let n = max(u32(u.p0.z), 1u);
-    let fp = u.p2.w;
+fn filtered_color(sp: vec2<f32>, n: u32, fp: f32, clear_edges: bool) -> vec4<f32> {
     var acc = vec4(0.0);
     for (var j = 0u; j < n; j++) {
         for (var i = 0u; i < n; i++) {
             let off = (vec2(f32(i), f32(j)) + 0.5) / f32(n) - 0.5;
-            acc += sample(sp + off * fp);
+            let p = sp + off * fp;
+            var coverage = 1.0;
+            if clear_edges {
+                // Bilinear filtering against transparent pixels outside the picture.
+                let edge = clamp(min(p + 0.5, u.src.xy + 0.5 - p), vec2(0.0), vec2(1.0));
+                coverage = edge.x * edge.y;
+            }
+            if coverage > 0.0 {
+                acc += sample(p) * coverage;
+            }
         }
     }
-    return acc / f32(n * n) * u.p0.x;
+    return acc / f32(n * n);
+}
+
+fn layer_color(sp: vec2<f32>) -> vec4<f32> {
+    return filtered_color(sp, max(u32(u.p0.z), 1u), u.p2.w, false) * u.p0.x;
+}
+
+fn placed_color(in: VOut) -> vec4<f32> {
+    let count = u32(u.q6.y);
+    if count == 0u {
+        return layer_color(in.sp);
+    }
+    let p = in.pos.xy;
+    var acc = vec4(0.0);
+    for (var i = 0u; i < count; i++) {
+        let tap = u.motion[i];
+        if any(p < tap.rect.xy) || any(p >= tap.rect.zw) {
+            continue;
+        }
+        let sp = vec2(dot(p, tap.m0.xz), dot(p, tap.m0.yw)) + tap.m1.xy;
+        acc += filtered_color(sp, u32(tap.m1.w), tap.m1.z, true);
+    }
+    // Taps outside their picture contribute transparent black to the full exposure.
+    return acc * (u.p0.x / f32(count));
 }
 
 // ---- Dissolve: the CPU's 64-bit pixel hash (`blend::hash2`), on 32-bit halves (lo, hi).
@@ -276,7 +313,7 @@ fn hash2(x: u32, y: u32) -> f32 {
 // Normal and Dissolve (fixed-function premultiplied "over").
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-    let c = layer_color(in.sp);
+    let c = placed_color(in);
     if u32(u.p3.x) == 1u {
         // Dissolve: keep the pixel with probability alpha, then draw it opaque.
         let sa = c.a;
@@ -414,7 +451,7 @@ fn fs_fx_source(in: VOut) -> @location(0) vec4<f32> {
 // Blend modes that need the destination: written without fixed-function blending.
 @fragment
 fn fs_blend(in: VOut) -> @location(0) vec4<f32> {
-    let sp = layer_color(in.sp);
+    let sp = placed_color(in);
     let sa = sp.a;
     if sa <= 0.0 {
         discard;

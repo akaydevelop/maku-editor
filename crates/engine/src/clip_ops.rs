@@ -68,7 +68,10 @@ use audio_options::{breakout_to_mono, extract_audio};
 pub use common::{SourceView, source_view};
 pub(crate) use common::{collapse_history, collect_ids};
 pub use edit_menu::is_attribute_effect;
-use edit_menu::{apply_label, consolidate_duplicates, paste_attributes, remove_attributes, remove_unused, select_all_matching, select_label_group};
+use edit_menu::{
+    apply_label, consolidate_duplicates, copy_effects, paste_attributes, paste_effects, remove_attributes, remove_unused, select_all_matching,
+    select_label_group,
+};
 use enabled::{
     can_label, can_make_subclip, can_paste_attributes, can_replace_from_bin, can_replace_from_source, has_audio_items, has_audio_target, has_clip_items,
     has_extractable, has_media_selection, has_project_items, has_subclip,
@@ -126,6 +129,18 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             has_selection,
             remove_attributes,
         ),
+        CommandSpec {
+            id: "effects.copy",
+            label: "Copy Effects",
+            menu: &["Edit"],
+            shortcut: Some("Alt+Shift+C"),
+            params: r#"{"clip":id?,"index":n?,"all":bool=false}"#,
+            enabled: has_seq,
+            run: copy_effects,
+            journal: false,
+            named: crate::commands::NamedKeys::NONE,
+        },
+        spec("effects.paste", "Paste Effects", &["Edit"], Some("Alt+Shift+V"), r#"{"clips":[id]?}"#, has_seq, paste_effects),
         spec("edit.selectAllMatching", "Select All Matching", &["Edit"], None, r#"{"clips":[id]?}"#, has_selection, select_all_matching),
         spec("edit.selectLabelGroup", "Select Label Group", &["Edit", "Label"], None, "{}", can_label, select_label_group),
         label_cmd!("edit.label.violet", "Violet", Label::Violet),

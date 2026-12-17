@@ -568,42 +568,24 @@ fn saved_projects_are_listed_in_home_and_open_recent() {
     assert_eq!(labels, ["second cut.fcproj", "first cut.fcproj", "Clear Recent Files"]);
     assert_eq!(recent[0]["id"], "file.openRecent.0");
     // File ▸ Open Recent reopens the older one, which moves to the top
+    // Mod: Maku opens projects on its background worker (`app::heavy`), so the open is waited for.
     d.menu("file.openRecent.1");
+    d.app().wait_for_background();
+    d.frames(2);
     assert_eq!(d.app().session.path.as_deref(), Some(a.as_str()));
     assert_eq!(d.app().session.prefs.general.recent_projects, [a.clone(), b.clone()]);
-    // Home lists them too, newest first, and a click opens one
+    // Mod: Maku's start page (`panels::import_mode`) features the newest recent project as a card keyed
+    // `import.recent.0` (it has no list rows): a click opens that one, the project the reopening
+    // just moved to the top, so the card follows the list's order.
+    d.exec("file.newProject", json!({"name": "Third"}));
     d.click("header.home");
-    let tree = d.ok("ui.accessTree", json!({}));
-    let rows = tree["nodes"].as_array().unwrap();
-    // The node list is not in reading order: walk the tree from its root (or from the nodes no other node holds).
-    let by_id: std::collections::HashMap<u64, &Value> = rows.iter().filter_map(|row| row["id"].as_u64().map(|id| (id, row))).collect();
-    let held: std::collections::HashSet<u64> = rows.iter().flat_map(|row| row["children"].as_array().into_iter().flatten().filter_map(Value::as_u64)).collect();
-    let mut pending: Vec<u64> = match tree["root"].as_u64() {
-        Some(root) => vec![root],
-        None => rows.iter().filter_map(|row| row["id"].as_u64()).filter(|id| !held.contains(id)).collect::<Vec<_>>().into_iter().rev().collect(),
-    };
-    let mut reading = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    while let Some(id) = pending.pop() {
-        let Some(row) = by_id.get(&id).copied() else { continue };
-        if seen.insert(id) {
-            reading.push(row);
-            pending.extend(row["children"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect::<Vec<_>>().into_iter().rev());
-        }
-    }
-    // Each recent file is one list row whose name starts with the file's name (its folder follows).
-    let row_of = |file: &str| {
-        reading
-            .iter()
-            .position(|row| row["role"] == "ListItem" && row["name"].as_str().is_some_and(|name| name.starts_with(file)))
-            .unwrap_or_else(|| panic!("a Home row for {file}"))
-    };
-    let (first, second) = (row_of("first cut.fcproj"), row_of("second cut.fcproj"));
-    assert!(first < second, "most recent project appears first");
-    let second_id = reading[second]["id"].clone();
-    d.ok("ui.click", json!({"id": second_id}));
+    assert!(d.has("import.recent.0"), "the start page features the newest recent project");
+    // a painted card with no widget of its own to click by id: press and release at its middle
+    let card = d.expect_rect("import.recent.0");
+    crate::support::pointer_drag_by(&mut d, egui::pos2((card[0] + card[2] / 2.0) as f32, (card[1] + card[3] / 2.0) as f32), 0.0, 0.0, 1, 3);
+    d.app().wait_for_background();
     d.frames(3);
-    assert_eq!(d.app().session.path.as_deref(), Some(b.as_str()));
+    assert_eq!(d.app().session.path.as_deref(), Some(a.as_str()), "the newest recent project opens from the start page");
     // Clear Recent Files empties both lists
     d.menu("file.clearRecent");
     assert!(d.app().session.prefs.general.recent_projects.is_empty());
@@ -646,7 +628,9 @@ fn the_menus_follow_the_mode_tabs_and_the_title_sits_between_them_and_the_end() 
     let export = egui_rect(d.expect_rect("header.mode.export"));
     let file = egui_rect(d.expect_rect("menu.File"));
     let help = egui_rect(d.expect_rect("menu.Help"));
-    let discord = egui_rect(d.expect_rect("header.discord"));
+    // Mod: Maku intentionally removed ArtCraft's Discord button (`header.discord`), so anchor
+    // the right side of the title gap to the workspace switcher (`header.workspaceName`).
+    let workspaces = egui_rect(d.expect_rect("header.workspaceName"));
     assert!(file.left() >= export.right(), "File {file:?} comes after Export {export:?}");
     assert!(file.left() - export.right() < file.width(), "File {file:?} follows Export {export:?} with no room between");
     let name = d.app().session.project.name.clone();
@@ -659,7 +643,7 @@ fn the_menus_follow_the_mode_tabs_and_the_title_sits_between_them_and_the_end() 
         .map(|node| node.rect())
         .min_by(|a, b| a.width().total_cmp(&b.width()))
         .unwrap_or_else(|| panic!("the title {shown} shows apart from the bar"));
-    assert!(title.left() >= help.right() && title.right() <= discord.left(), "the title {title:?} lies between Help {help:?} and Discord {discord:?}");
+    assert!(title.left() >= help.right() && title.right() <= workspaces.left(), "the title {title:?} lies between Help {help:?} and Workspaces {workspaces:?}");
 }
 
 /// Undo and Copy invoked as menu commands while a text field has the keyboard (the Project search) go to the field,
@@ -737,4 +721,58 @@ fn find_dialog_marker_colors_are_translated_and_search_by_their_stable_name() {
     let seq = s.state.active_sequence.unwrap();
     let start = s.project.sequence(seq).unwrap().markers.iter().find(|m| m.id.0 == marker).unwrap().start;
     assert_eq!(s.playhead(), start, "the Cerulean marker is found, not the Rose one before it");
+}
+
+/// Mod: Window lists the main panels and Effects Palette at the top, Maku's own panels in function
+/// submenus, and no Extensions ▸ Maku (native) submenu (the CEP host is off).
+#[test]
+fn window_menu_groups_the_native_panels_without_an_extensions_submenu() {
+    let mut d = Driver::new();
+    let entries = d.ok("ui.menu.list", json!({}));
+    let window: Vec<(Vec<String>, String, String)> = entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["path"][0] == json!("Window"))
+        .map(|m| {
+            let path = m["path"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string()).collect();
+            (path, m["label"].as_str().unwrap().to_string(), m["id"].as_str().unwrap().to_string())
+        })
+        .collect();
+    assert!(!window.iter().any(|(p, ..)| p.iter().any(|s| s == "Extensions" || s == "Maku (native)")), "no Extensions submenu without CEP");
+
+    let top: Vec<&str> = window.iter().filter(|(p, ..)| p.len() == 1).map(|(_, l, _)| l.as_str()).collect();
+    let at = |name: &str| top.iter().position(|l| *l == name).unwrap_or_else(|| panic!("{name} missing from Window: {top:?}"));
+    let order = ["New Project Panel", "Project", "Source", "Program", "Timeline", "Tools", "Effects", "Effect Controls", "Effects Palette"];
+    for pair in order.windows(2) {
+        assert!(at(pair[0]) < at(pair[1]), "{} comes before {}: {top:?}", pair[0], pair[1]);
+    }
+    for moved in ["Markers", "History", "Info"] {
+        assert!(!top.contains(&moved), "{moved} lives in Organization, not at the top");
+    }
+
+    let groups: [(&str, &[&str]); 6] = [
+        ("Media", &["Media Browser", "Asset Library"]),
+        ("Quick Editing", &["Quick Tools", "Cutflow", "DownFlow", "Frame Clipboard"]),
+        ("Motion and Curves", &["Curve Editor", "Anchor Point"]),
+        ("Organization", &["Markers", "Notebook", "Label Colors", "History", "Info"]),
+        ("Audio Panels", &["Dialogue Leveler"]),
+        ("Color and Graphics", &["Color Grading"]),
+    ];
+    let mut last = window.iter().position(|(_, l, _)| l == "Effects Palette").unwrap();
+    for (group, panels) in groups {
+        let members: Vec<&str> = window.iter().filter(|(p, ..)| p.len() == 2 && p[1] == group).map(|(_, l, _)| l.as_str()).collect();
+        for panel in panels {
+            assert!(members.contains(panel), "{panel} missing from Window ▸ {group}: {members:?}");
+        }
+        let first = window.iter().position(|(p, ..)| p.len() == 2 && p[1] == group).unwrap();
+        assert!(first > last, "{group} comes after the previous group");
+        last = first;
+    }
+
+    d.ok("ui.panel.close", json!({"panel": "Markers"}));
+    d.frames(2);
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.Markers"}));
+    d.frames(3);
+    assert!(d.has("panel.tab.Markers"), "Markers opens from Window ▸ Organization");
 }

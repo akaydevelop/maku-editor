@@ -454,6 +454,18 @@ fn on_items(items: &[u64], command: &str, params: Value, label: &str, key: Strin
     row("projectPanel.forItems", json!({"items": items, "command": command, "params": params}), label, key)
 }
 
+// Mod: Cut, Copy and Paste rows of the Project panel's menus. `items` are what Cut and Copy take (none: the menu has no
+// item to take) and `bin` where Paste puts what they took (`None`: the root).
+fn clipboard_rows(k: &dyn Fn(&str) -> String, items: Option<&[u64]>, bin: Option<u64>) -> Vec<Node> {
+    let mut rows = Vec::new();
+    if let Some(items) = items {
+        rows.push(row("project.cut", json!({"items": items}), "Cut", k("cut")));
+        rows.push(row("project.copy", json!({"items": items}), "Copy", k("copy")));
+    }
+    rows.push(row("project.paste", json!({"bin": bin}), "Paste", k("paste")));
+    rows
+}
+
 /// The rows of an item's context menu; `targets` are what it acts on (the selection when the item
 /// is in it, else the item).
 pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec<Node> {
@@ -516,6 +528,8 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
         nodes.push(Node::submenu(I18N.t(lang(), "Proxy").to_string(), proxy).keyed(k("proxy")));
     }
     nodes.push(Node::Separator);
+    nodes.extend(clipboard_rows(&k, Some(targets), crate::panels::project::menu_bin(app)));
+    nodes.push(Node::Separator);
     nodes.push(on_items(targets, "project.delete", json!({"items": targets}), "Clear", k("clear")));
     nodes
 }
@@ -544,7 +558,7 @@ fn label_node(app: &FilmcraftApp, id: ItemId) -> Node {
 /// The rows of a bin's context menu in the panel keyed `prefix`.
 pub(crate) fn bin_nodes(prefix: &str, bin: u64) -> Vec<Node> {
     let k = |part: &str| format!("{prefix}.binMenu.{part}");
-    vec![
+    let mut nodes = vec![
         row("projectPanel.openBin", json!({"bin": bin, "how": "inPlace"}), "Open in Place", k("inPlace")),
         row("projectPanel.openBin", json!({"bin": bin, "how": "newTab"}), "Open in New Tab", k("newTab")),
         row("projectPanel.openBin", json!({"bin": bin, "how": "newWindow"}), "Open in New Window", k("newWindow")),
@@ -552,8 +566,10 @@ pub(crate) fn bin_nodes(prefix: &str, bin: u64) -> Vec<Node> {
         row("projectPanel.rename", json!({"bin": bin}), "Rename", k("rename")),
         row("file.newBin", json!({"parent": bin}), "New Bin", k("newBin")),
         Node::Separator,
-        row("project.delete", json!({"items": [bin]}), "Clear", k("clear")),
-    ]
+    ];
+    nodes.extend(clipboard_rows(&k, Some(&[bin]), Some(bin)));
+    nodes.extend([Node::Separator, row("project.delete", json!({"items": [bin]}), "Clear", k("clear"))]);
+    nodes
 }
 
 /// The rows of a search bin's context menu in the panel keyed `prefix`: a search bin lists its matches under its
@@ -577,7 +593,7 @@ pub(crate) fn new_item_nodes(prefix: &str, bin: Option<u64>) -> Vec<Node> {
 /// The rows of the empty view's context menu; `bin` is the bin shown (`None`: the root).
 pub(crate) fn background_nodes(prefix: &str, bin: Option<u64>) -> Vec<Node> {
     let k = |part: &str| format!("{prefix}.backgroundMenu.{part}");
-    vec![
+    let mut nodes = vec![
         row("file.newBin", json!({"parent": bin}), "New Bin", k("newBin")),
         row("file.newSearchBin", json!({}), "New Search Bin", k("newSearchBin")),
         row("edit.find", json!({}), "Find…", k("find")),
@@ -586,7 +602,10 @@ pub(crate) fn background_nodes(prefix: &str, bin: Option<u64>) -> Vec<Node> {
         row("file.import", bin.map_or_else(|| json!({}), |bin| json!({"bin": bin})), "Import…", k("import")),
         row("file.importImageSequence", json!({"bin": bin}), "Import Image Sequence…", k("importImageSequence")),
         Node::submenu(I18N.t(lang(), "New Item").to_string(), new_item_nodes(prefix, bin)).keyed(k("newItem")),
-    ]
+        Node::Separator,
+    ];
+    nodes.extend(clipboard_rows(&k, None, bin));
+    nodes
 }
 
 /// The rows of a Freeform card's menu: stacking and card size for `targets` in `bin`, whose canvas

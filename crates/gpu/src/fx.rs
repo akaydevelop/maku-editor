@@ -1,4 +1,4 @@
-//! The GPU effect stage: standard effects of a plan layer ([`LayerFx`]) run in WGSL (`fx.wgsl`).
+//! The GPU effect stage: standard effects of a plan layer ([`LayerFx`]) run in family-specific WGSL shaders.
 //!
 //! A layer with effects is first drawn from its source (YUV planes or RGBA, through the
 //! compositor's own `fs` shader, so decoding is the same as for a plain layer) into a working
@@ -248,23 +248,95 @@ fn blur_slot(boxes: &(Vec<u32>, Vec<u32>), from: usize, mask: u32, out: &mut Vec
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Family {
+    Color,
+    Blur,
+    Geometry,
+    Stylize,
+    Mask,
+    Run,
+}
+
+impl Family {
+    // Mod: an opcode no family knows is no family (`None`: the GPU path declines the chain) rather than a panic
+    fn for_step(step: &Step) -> Option<Self> {
+        if step.run {
+            return Some(Self::Run);
+        }
+        Some(match step.code {
+            OP_INVERT_ALPHA
+            | OP_ALPHA_ADJUST
+            | OP_VIGNETTE
+            | OP_VIDEO_LIMITER
+            | OP_LUMETRI
+            | OP_ASC_CDL
+            | OP_BLACK_WHITE
+            | OP_BRIGHTNESS_CONTRAST
+            | OP_CHANGE_TO_COLOR
+            | OP_CHANNEL_MIX
+            | OP_COLOR_BALANCE
+            | OP_COLOR_PASS
+            | OP_COLOR_REPLACE
+            | OP_EXTRACT
+            | OP_GAMMA
+            | OP_INVERT
+            | OP_LEAVE_COLOR
+            | OP_LEVELS
+            | OP_POSTERIZE
+            | OP_PROC_AMP
+            | OP_THREE_WAY
+            | OP_TINT => Self::Color,
+            OP_BOX | OP_DIRECTIONAL | OP_UNSHARP | OP_HIGHLIGHTS | OP_ACC | OP_GLOW_ADD | OP_STREAK | OP_SHADOW_INIT | OP_SHADOW_PASS | OP_SHADOW_SHADE
+            | OP_SHADOW_COMBINE | OP_FC_GLOW_SRC | OP_FC_GLOW_FINISH | OP_BOKEH_DOWN | OP_BOKEH_BOOST | OP_BOKEH | OP_BOKEH_UP => Self::Blur,
+            OP_CROP | OP_RESAMPLE | OP_MOTION_RESAMPLE | OP_HFLIP | OP_WARP | OP_TURBULENT | OP_MAGNIFY | OP_VFLIP | OP_MIRROR | OP_OFFSET | OP_HOMOGRAPHY
+            | OP_SHUTTER_AFFINE | OP_FC_TURBULENCE | OP_FC_DISPLACE => Self::Geometry,
+            OP_RGB_SPLIT | OP_MOSAIC | OP_ALPHA_PLANE | OP_ALPHA_GLOW | OP_LENS_FLARE | OP_GRADIENT | OP_CHECKERBOARD | OP_ELLIPSE | OP_CELL_PATTERN
+            | OP_LIGHT_LEAKS | OP_RAYS | OP_COLOR_EMBOSS | OP_BRUSH_STROKES | OP_ROUGHEN | OP_EDGES | OP_EDGE_FIX | OP_EDGE_LIGHT | OP_NOISE => Self::Stylize,
+            OP_GRADIENT_WIPE | OP_BLOCK_DISSOLVE | OP_LINEAR_WIPE | OP_MASK_ALPHA => Self::Mask,
+            _ => return None,
+        })
+    }
+
+    fn shader(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Color => ("fx-color", include_str!("fx_color.wgsl"), "fx_px"),
+            Self::Blur => ("fx-blur", include_str!("fx_blur.wgsl"), "fx_px"),
+            Self::Geometry => ("fx-geometry", include_str!("fx_geometry.wgsl"), "fx_px"),
+            Self::Stylize => ("fx-stylize", include_str!("fx_stylize.wgsl"), "fx_px"),
+            Self::Mask => ("fx-mask", include_str!("fx_mask.wgsl"), "fx_px"),
+            Self::Run => ("fx-run", include_str!("fx_run.wgsl"), "fx_run"),
+        }
+    }
+}
+
+pub(crate) struct PreparedFx {
+    size: (u32, u32),
+    steps: Vec<Step>,
+    routing: Routing,
+}
+
 pub(crate) struct FxStage {
-    px: wgpu::ComputePipeline,
-    run: wgpu::ComputePipeline,
+    pipelines: HashMap<Family, Option<wgpu::ComputePipeline>>,
+    layout: wgpu::PipelineLayout,
+    shader_override: Option<&'static str>,
     bgl: wgpu::BindGroupLayout,
     /// Draws a layer's source into a working texture (`composite.wgsl` `fs`, no blending).
-    source: wgpu::RenderPipeline,
+    source: Option<Option<wgpu::RenderPipeline>>,
+    composite: wgpu::ShaderModule,
+    layer_bgl: wgpu::BindGroupLayout,
     pool: HashMap<(u32, u32), Vec<Target>>,
     used: HashSet<(u32, u32)>,
     /// Open [`begin_frame`](Self::begin_frame)s.
     frames: u32,
     /// Working textures created so far (a steady stream of frames creates none).
     created: u64,
+    uniforms: crate::UniformPool,
 }
 
 /// One compute pass of a job.
 struct Dispatch {
-    run: bool,
+    pipeline: wgpu::ComputePipeline,
     bg: wgpu::BindGroup,
     groups: (u32, u32),
 }
@@ -432,6 +504,104 @@ pub(crate) fn is_noop(ops: &[FxOp], w: u32, h: u32) -> bool {
     ops.iter().all(|op| steps(op, w, h).is_empty())
 }
 
+// Mod: these arms of `steps` live in their own functions to keep its cognitive complexity within the clippy limit
+fn warp_step(m: WarpMap) -> Step {
+    match m {
+        // the CPU maps in f64; the GPU gets f32 parameters, the wave's phase as a fraction of
+        // a cycle so a long timeline does not cost the sine its precision
+        WarpMap::Twirl { c, ang, rad } => step(OP_WARP, [0, 0, 0, 0], &[c[0] as f32, c[1] as f32, ang as f32, rad as f32]),
+        WarpMap::Wave { hgt, wid, phase, u } => {
+            let cycles = (phase / std::f64::consts::TAU).rem_euclid(1.0);
+            step(OP_WARP, [1, 0, 0, 0], &[hgt as f32, wid as f32, cycles as f32, u[0] as f32, u[1] as f32])
+        }
+        WarpMap::Lens { k, c, norm } => step(OP_WARP, [2, 0, 0, 0], &[k as f32, c[0] as f32, c[1] as f32, norm as f32]),
+        WarpMap::Spherize { c, r } => step(OP_WARP, [3, 0, 0, 0], &[c[0] as f32, c[1] as f32, r as f32]),
+    }
+}
+
+fn alpha_glow_steps(g: &filmcraft_render::vfx::AlphaGlow, boxes: &[u32], out: &mut Vec<Step>) {
+    // as Unsharp Mask: the original is kept while its alpha, alone in red, is blurred,
+    // then the combine reads both (`vfx::AlphaGlow::apply`)
+    let mut pre = vec![step(OP_ALPHA_PLANE, [0; 4], &[])];
+    boxes_masked(boxes, false, false, 1, &mut pre);
+    boxes_masked(boxes, true, false, 1, &mut pre);
+    for s in &mut pre {
+        s.unsharp_blur = true;
+    }
+    out.extend(pre);
+    let mut s = step(OP_ALPHA_GLOW, [g.use_end as u32, g.fade as u32, 0, 0], &[g.bright, g.start[0], g.start[1], g.start[2], g.end[0], g.end[1], g.end[2]]);
+    s.combine = true;
+    out.push(s);
+}
+
+fn lens_flare_steps(l: &filmcraft_render::vfx::LensFlare, out: &mut Vec<Step>) {
+    // ghosts in a table: (centre, radius), (colour)
+    let mut s = step(
+        OP_LENS_FLARE,
+        [l.lens, l.ghosts.len() as u32, 0, 0],
+        &[l.c[0] as f32, l.c[1] as f32, l.scale as f32, l.core_k as f32, l.k, l.tint[0], l.tint[1], l.tint[2]],
+    );
+    s.aux_texels = l.ghosts.iter().flat_map(|(c, r, hue)| [[c[0] as f32, c[1] as f32, *r as f32, 0.0], [hue[0], hue[1], hue[2], 0.0]]).collect();
+    if s.aux_texels.is_empty() {
+        s.aux_texels.push([0.0; 4]);
+    }
+    out.push(s);
+}
+
+fn craft_glow_steps(g: &filmcraft_render::vfx::CraftGlow, boxes: &[(Vec<u32>, Vec<u32>); 3], out: &mut Vec<Step>) {
+    let mut hi = step(
+        OP_FC_GLOW_SRC,
+        [g.source, g.invert as u32, g.color_source, 0],
+        &[g.lo, g.hi, g.tol, 0.0, g.key[0], g.key[1], g.key[2], 0.0, g.custom[0], g.custom[1], g.custom[2]],
+    );
+    hi.slots = SlotUse { pin_input: Some(SLOT_ORIG), save: Some(SLOT_HI), ..Default::default() };
+    out.push(hi);
+    const WEIGHTS: [f32; 3] = [0.45, 0.35, 0.3];
+    for (j, (b, &weight)) in boxes.iter().zip(&WEIGHTS).enumerate() {
+        let blurred = blur_slot(b, SLOT_HI, 0, out);
+        let mut acc = step(OP_ACC, [(j > 0) as u32, 0, 0, 0], &[weight]);
+        acc.slots = SlotUse { src: (!blurred).then_some(SLOT_HI), aux: (j > 0).then_some(SLOT_ACC), save: Some(SLOT_ACC), ..Default::default() };
+        out.push(acc);
+    }
+    let mut fin = step(
+        OP_FC_GLOW_FINISH,
+        [g.color_source, g.behind as u32, g.blend, g.protect as u32],
+        &[g.sat, g.hot, g.gain, g.chroma, g.grad_inner[0], g.grad_inner[1], g.grad_inner[2], 0.0, g.grad_outer[0], g.grad_outer[1], g.grad_outer[2]],
+    );
+    fin.slots = SlotUse { src: Some(SLOT_ACC), aux: Some(SLOT_ORIG), release: true, ..Default::default() };
+    out.push(fin);
+}
+
+fn opacity_mask_steps(masks: &[filmcraft_render::mask::FlatMask], out: &mut Vec<Step>) {
+    let active: Vec<&filmcraft_render::mask::FlatMask> = masks.iter().filter(|m| m.mode.index() != 0).collect();
+    if !active.is_empty() {
+        // Pack masks into aux_texels:
+        // Header: 2 texels per mask (start_pt, len_pt, mode, inverted) + (feather, expansion, opacity, 0)
+        // Followed by points: 2 points (x0, y0, x1, y1) per texel starting at `pt_base = active.len() * 2`.
+        let count = active.len();
+        let mut texels = Vec::with_capacity(count * 2 + 64);
+        let mut pt_cursor: u32 = 0;
+        for m in &active {
+            let len = m.pts.len() as u32;
+            texels.push([f32::from_bits(pt_cursor), f32::from_bits(len), f32::from_bits(m.mode.index()), f32::from_bits(u32::from(m.inverted))]);
+            texels.push([m.feather, m.expansion, m.opacity, 0.0]);
+            pt_cursor += len;
+        }
+        let mut all_pts: Vec<[f32; 2]> = Vec::with_capacity(pt_cursor as usize);
+        for m in &active {
+            all_pts.extend_from_slice(&m.pts);
+        }
+        for pair in all_pts.chunks(2) {
+            let p0 = pair[0];
+            let p1 = pair.get(1).copied().unwrap_or([0.0, 0.0]);
+            texels.push([p0[0], p0[1], p1[0], p1[1]]);
+        }
+        let mut s = step(OP_MASK_ALPHA, [count as u32, (count * 2) as u32, 0, 0], &[]);
+        s.aux_texels = texels;
+        out.push(s);
+    }
+}
+
 /// The passes of an op on a `w`×`h` working image (empty: no-op). Unsharp's blur passes come
 /// first, then the combine.
 fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
@@ -478,46 +648,10 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
                 out.push(step(OP_NOISE, [*colored as u32, *clip as u32, *frame as u32, (*frame >> 32) as u32], &[*amt, *grain]));
             }
         }
-        FxOp::Warp(m) => out.push(match *m {
-            // the CPU maps in f64; the GPU gets f32 parameters, the wave's phase as a fraction of
-            // a cycle so a long timeline does not cost the sine its precision
-            WarpMap::Twirl { c, ang, rad } => step(OP_WARP, [0, 0, 0, 0], &[c[0] as f32, c[1] as f32, ang as f32, rad as f32]),
-            WarpMap::Wave { hgt, wid, phase, u } => {
-                let cycles = (phase / std::f64::consts::TAU).rem_euclid(1.0);
-                step(OP_WARP, [1, 0, 0, 0], &[hgt as f32, wid as f32, cycles as f32, u[0] as f32, u[1] as f32])
-            }
-            WarpMap::Lens { k, c, norm } => step(OP_WARP, [2, 0, 0, 0], &[k as f32, c[0] as f32, c[1] as f32, norm as f32]),
-            WarpMap::Spherize { c, r } => step(OP_WARP, [3, 0, 0, 0], &[c[0] as f32, c[1] as f32, r as f32]),
-        }),
-        FxOp::AlphaGlow { glow: Some(g), boxes } => {
-            // as Unsharp Mask: the original is kept while its alpha, alone in red, is blurred,
-            // then the combine reads both (`vfx::AlphaGlow::apply`)
-            let mut pre = vec![step(OP_ALPHA_PLANE, [0; 4], &[])];
-            boxes_masked(boxes, false, false, 1, &mut pre);
-            boxes_masked(boxes, true, false, 1, &mut pre);
-            for s in &mut pre {
-                s.unsharp_blur = true;
-            }
-            out.extend(pre);
-            let mut s =
-                step(OP_ALPHA_GLOW, [g.use_end as u32, g.fade as u32, 0, 0], &[g.bright, g.start[0], g.start[1], g.start[2], g.end[0], g.end[1], g.end[2]]);
-            s.combine = true;
-            out.push(s);
-        }
+        FxOp::Warp(m) => out.push(warp_step(*m)),
+        FxOp::AlphaGlow { glow: Some(g), boxes } => alpha_glow_steps(g, boxes, &mut out),
         FxOp::AlphaGlow { glow: None, .. } => {}
-        FxOp::LensFlare(l) => {
-            // ghosts in a table: (centre, radius), (colour)
-            let mut s = step(
-                OP_LENS_FLARE,
-                [l.lens, l.ghosts.len() as u32, 0, 0],
-                &[l.c[0] as f32, l.c[1] as f32, l.scale as f32, l.core_k as f32, l.k, l.tint[0], l.tint[1], l.tint[2]],
-            );
-            s.aux_texels = l.ghosts.iter().flat_map(|(c, r, hue)| [[c[0] as f32, c[1] as f32, *r as f32, 0.0], [hue[0], hue[1], hue[2], 0.0]]).collect();
-            if s.aux_texels.is_empty() {
-                s.aux_texels.push([0.0; 4]);
-            }
-            out.push(s);
-        }
+        FxOp::LensFlare(l) => lens_flare_steps(l, &mut out),
         FxOp::Gradient(g) => {
             let (sc, ec) = (g.start_color, g.end_color);
             out.push(step(
@@ -592,58 +726,8 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
                 out.push(step(OP_FC_DISPLACE, [cd.mode, cd.edges, s_lo, s_hi], &[cd.mh, cd.mv, cd.size, cd.speed, cd.t]));
             }
         }
-        FxOp::CraftGlow { glow: g, boxes } => {
-            let mut hi = step(
-                OP_FC_GLOW_SRC,
-                [g.source, g.invert as u32, g.color_source, 0],
-                &[g.lo, g.hi, g.tol, 0.0, g.key[0], g.key[1], g.key[2], 0.0, g.custom[0], g.custom[1], g.custom[2]],
-            );
-            hi.slots = SlotUse { pin_input: Some(SLOT_ORIG), save: Some(SLOT_HI), ..Default::default() };
-            out.push(hi);
-            const WEIGHTS: [f32; 3] = [0.45, 0.35, 0.3];
-            for (j, (b, &weight)) in boxes.iter().zip(&WEIGHTS).enumerate() {
-                let blurred = blur_slot(b, SLOT_HI, 0, &mut out);
-                let mut acc = step(OP_ACC, [(j > 0) as u32, 0, 0, 0], &[weight]);
-                acc.slots = SlotUse { src: (!blurred).then_some(SLOT_HI), aux: (j > 0).then_some(SLOT_ACC), save: Some(SLOT_ACC), ..Default::default() };
-                out.push(acc);
-            }
-            let mut fin = step(
-                OP_FC_GLOW_FINISH,
-                [g.color_source, g.behind as u32, g.blend, g.protect as u32],
-                &[g.sat, g.hot, g.gain, g.chroma, g.grad_inner[0], g.grad_inner[1], g.grad_inner[2], 0.0, g.grad_outer[0], g.grad_outer[1], g.grad_outer[2]],
-            );
-            fin.slots = SlotUse { src: Some(SLOT_ACC), aux: Some(SLOT_ORIG), release: true, ..Default::default() };
-            out.push(fin);
-        }
-        FxOp::OpacityMasks { masks } => {
-            let active: Vec<&filmcraft_render::mask::FlatMask> = masks.iter().filter(|m| m.mode.index() != 0).collect();
-            if !active.is_empty() {
-                // Pack masks into aux_texels:
-                // Header: 2 texels per mask (start_pt, len_pt, mode, inverted) + (feather, expansion, opacity, 0)
-                // Followed by points: 2 points (x0, y0, x1, y1) per texel starting at `pt_base = active.len() * 2`.
-                let count = active.len();
-                let mut texels = Vec::with_capacity(count * 2 + 64);
-                let mut pt_cursor: u32 = 0;
-                for m in &active {
-                    let len = m.pts.len() as u32;
-                    texels.push([f32::from_bits(pt_cursor), f32::from_bits(len), f32::from_bits(m.mode.index()), f32::from_bits(u32::from(m.inverted))]);
-                    texels.push([m.feather, m.expansion, m.opacity, 0.0]);
-                    pt_cursor += len;
-                }
-                let mut all_pts: Vec<[f32; 2]> = Vec::with_capacity(pt_cursor as usize);
-                for m in &active {
-                    all_pts.extend_from_slice(&m.pts);
-                }
-                for pair in all_pts.chunks(2) {
-                    let p0 = pair[0];
-                    let p1 = pair.get(1).copied().unwrap_or([0.0, 0.0]);
-                    texels.push([p0[0], p0[1], p1[0], p1[1]]);
-                }
-                let mut s = step(OP_MASK_ALPHA, [count as u32, (count * 2) as u32, 0, 0], &[]);
-                s.aux_texels = texels;
-                out.push(s);
-            }
-        }
+        FxOp::CraftGlow { glow: g, boxes } => craft_glow_steps(g, boxes, &mut out),
+        FxOp::OpacityMasks { masks } => opacity_mask_steps(masks, &mut out),
         FxOp::BlockDissolve(b) => {
             if b.completion > 0.0 {
                 out.push(step(OP_BLOCK_DISSOLVE, [b.soft as u32, 0, 0, 0], &[b.completion, b.block[0], b.block[1], b.feather]));
@@ -885,8 +969,7 @@ impl FxStage {
             && l.max_compute_workgroups_per_dimension >= 1
     }
 
-    pub(crate) fn new(device: &wgpu::Device, wgsl: &str, composite: &wgpu::ShaderModule, layer_bgl: &wgpu::BindGroupLayout) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("filmcraft-fx"), source: wgpu::ShaderSource::Wgsl(wgsl.into()) });
+    pub(crate) fn new(device: &wgpu::Device, shader_override: Option<&'static str>, composite: &wgpu::ShaderModule, layer_bgl: &wgpu::BindGroupLayout) -> Self {
         let tex = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -921,38 +1004,101 @@ impl FxStage {
             ],
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fx"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
-        let compute = |entry: &str| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("fx"),
-                layout: Some(&pl),
-                module: &shader,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
+        Self {
+            pipelines: HashMap::new(),
+            layout: pl,
+            shader_override,
+            bgl,
+            source: None,
+            composite: composite.clone(),
+            layer_bgl: layer_bgl.clone(),
+            pool: HashMap::new(),
+            used: HashSet::new(),
+            frames: 0,
+            created: 0,
+            uniforms: crate::UniformPool::new("fx-u", 128),
+        }
+    }
+
+    fn source_pipeline(&self, device: &wgpu::Device) -> wgpu::RenderPipeline {
         let spl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("fx-source"),
-            bind_group_layouts: &[Some(layer_bgl)],
+            bind_group_layouts: &[Some(&self.layer_bgl)],
             immediate_size: 0,
         });
-        let source = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("fx-source"),
             layout: Some(&spl),
-            vertex: wgpu::VertexState { module: composite, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            vertex: wgpu::VertexState { module: &self.composite, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState {
-                module: composite,
+                module: &self.composite,
                 entry_point: Some("fs_fx_source"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState { format: FX_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
             }),
             multiview_mask: None,
             cache: None,
-        });
-        Self { px: compute("fx_px"), run: compute("fx_run"), bgl, source, pool: HashMap::new(), used: HashSet::new(), frames: 0, created: 0 }
+        })
+    }
+
+    /// Resolve and compile all the pipelines before the caller chooses whether to run on the CPU.
+    /// Cache failures as well as successes so a rejected family only compiles once.
+    pub(crate) fn prepare(&mut self, device: &wgpu::Device, fx: &LayerFx) -> Option<PreparedFx> {
+        let size = (fx.size.0.max(1), fx.size.1.max(1));
+        if size.0.max(size.1) > device.limits().max_texture_dimension_2d {
+            return None;
+        }
+        let steps: Vec<Step> = fx.ops.iter().flat_map(|op| steps(op, size.0, size.1)).collect();
+        let routing = route(&steps)?;
+        for step in &steps {
+            let family = Family::for_step(step)?;
+            self.pipelines
+                .entry(family)
+                .or_insert_with(|| {
+                    let (label, body, entry) = family.shader();
+                    crate::capture_fx_errors(device, || {
+                        let wgsl = match self.shader_override {
+                            Some(shader) => std::borrow::Cow::Borrowed(shader),
+                            None => {
+                                let pixel = if family == Family::Run { "" } else { include_str!("fx_pixel.wgsl") };
+                                std::borrow::Cow::Owned([include_str!("fx_common.wgsl"), body, pixel].concat())
+                            }
+                        };
+                        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(wgsl) });
+                        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                            label: Some(label),
+                            layout: Some(&self.layout),
+                            module: &module,
+                            entry_point: Some(entry),
+                            compilation_options: Default::default(),
+                            cache: None,
+                        })
+                    })
+                })
+                .as_ref()?;
+        }
+        if self.source.is_none() {
+            self.source = Some(crate::capture_fx_errors(device, || self.source_pipeline(device)));
+        }
+        self.source.as_ref()?.as_ref()?;
+        Some(PreparedFx { size, steps, routing })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pipeline_count(&self) -> usize {
+        self.pipelines.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_source_pipeline(&self) -> bool {
+        self.source.is_some()
+    }
+
+    pub(crate) fn reset_uniforms(&mut self) {
+        self.uniforms.reset();
     }
 
     /// Start a frame: pooled textures of sizes no layer uses by [`end_frame`](Self::end_frame)
@@ -1008,25 +1154,17 @@ impl FxStage {
         v.iter().take(n).cloned().collect()
     }
 
-    /// Prepare the passes of `fx`, whose source draw uses `source_bg` (a layer bind group whose
-    /// uniforms map the frame onto the working image). None when the working image does not fit
-    /// in a texture (the layer is then drawn without its effects — never larger than the source
-    /// frame, which would not have uploaded either).
+    /// Prepare the bind groups and dispatches, whose source draw uses `source_bg` (a layer bind group whose
+    /// uniforms map the frame onto the working image).
     pub(crate) fn job(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        fx: &LayerFx,
+        prepared: PreparedFx,
         source_bg: wgpu::BindGroup,
         dummy: &wgpu::TextureView,
     ) -> Option<FxJob> {
-        let (w, h) = (fx.size.0.max(1), fx.size.1.max(1));
-        let max = device.limits().max_texture_dimension_2d;
-        if w > max || h > max {
-            return None;
-        }
-        let all: Vec<Step> = fx.ops.iter().flat_map(|op| steps(op, w, h)).collect();
-        let routing = route(&all)?;
+        let PreparedFx { size: (w, h), steps: all, routing } = prepared;
         let targets = self.targets(device, (w, h), routing.count.max(2));
         let views: Vec<wgpu::TextureView> = targets.iter().map(|t| t.1.clone()).collect();
         let mut dispatches = Vec::with_capacity(all.len());
@@ -1043,20 +1181,17 @@ impl FxStage {
                 (_, Some(k)) => k,
                 _ => dummy,
             };
-            let mut bytes = Vec::with_capacity(128);
+            let mut bytes = [0u8; 128];
+            let mut off = 0usize;
             for v in [s.code, w, h, 0].iter().chain(&s.i1) {
-                bytes.extend_from_slice(&v.to_le_bytes());
+                bytes[off..off + 4].copy_from_slice(&v.to_le_bytes());
+                off += 4;
             }
             for v in &s.p {
-                bytes.extend_from_slice(&v.to_le_bytes());
+                bytes[off..off + 4].copy_from_slice(&v.to_le_bytes());
+                off += 4;
             }
-            let buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("fx-u"),
-                size: bytes.len() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            queue.write_buffer(&buf, 0, &bytes);
+            let buf = self.uniforms.next(device, queue, &bytes);
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("fx"),
                 layout: &self.bgl,
@@ -1073,7 +1208,8 @@ impl FxStage {
             } else {
                 (w.div_ceil(16), h.div_ceil(16))
             };
-            dispatches.push(Dispatch { run: s.run, bg, groups });
+            let pipeline = self.pipelines.get(&Family::for_step(s)?)?.as_ref()?.clone();
+            dispatches.push(Dispatch { pipeline, bg, groups });
         }
         let cur = routing.result;
         Some(FxJob {
@@ -1101,7 +1237,9 @@ impl FxStage {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.source);
+            // Mod: `prepare` built the source pipeline before any job could exist; without it the job draws nothing
+            let Some(source) = self.source.as_ref().and_then(Option::as_ref) else { return };
+            pass.set_pipeline(source);
             pass.set_bind_group(0, &job.source_bg, &[]);
             pass.draw(0..6, 0..1);
         }
@@ -1110,7 +1248,7 @@ impl FxStage {
         }
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("fx"), timestamp_writes: None });
         for d in &job.dispatches {
-            pass.set_pipeline(if d.run { &self.run } else { &self.px });
+            pass.set_pipeline(&d.pipeline);
             pass.set_bind_group(0, &d.bg, &[]);
             pass.dispatch_workgroups(d.groups.0, d.groups.1, 1);
         }

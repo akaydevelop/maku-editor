@@ -152,6 +152,116 @@ fn with_drop_import_off_the_file_is_only_imported() {
     assert_eq!(d.clip_counts(), (0, 0), "status: {status}");
 }
 
+#[test]
+fn dragging_a_stills_out_edge_extends_beyond_the_placement_duration() {
+    let mut d = Driver::new_sequence();
+    d.app().session.prefs.timeline.still_image_duration = 5.0;
+    d.app().session.prefs.timeline.still_image_unit = "seconds".into();
+    d.drop_on_row("timeline.track.V1.target", &still("trim_past_still_duration.png"));
+    let before = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].clone();
+    assert_eq!(before.duration.seconds(), 5.0);
+
+    let edge = d.ok("ui.timeline.locate", json!({"clip": before.id.0, "edge": "out"}));
+    let at = egui::pos2(edge["x"].as_f64().unwrap() as f32, edge["y"].as_f64().unwrap() as f32);
+    crate::support::pointer_drag(&mut d, at, at + egui::vec2(40.0, 0.0), 8);
+
+    let after = &d.app().session.active_sequence().unwrap().video_tracks[0].items[0];
+    assert_eq!((after.id, after.start, after.source_in), (before.id, before.start, before.source_in));
+    assert!(after.duration > before.duration);
+}
+
+#[test]
+fn alt_drop_replaces_still_in_place_and_keeps_effects() {
+    let mut d = Driver::new_sequence();
+    let at = d.point_on_row("timeline.track.V1.target");
+    d.drop_files(at, &[still("replace_first.png")]);
+    let before = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].clone();
+    d.exec("effects.apply", json!({"clips":[before.id.0],"effect":"gaussian_blur"}));
+    let count = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].effects.len();
+    assert!(count > before.effects.len());
+    d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    d.drop_files(at + egui::vec2(8.0, 0.0), &[still("replace_second.png")]);
+    assert_eq!(d.clip_counts(), (1, 0));
+    let after = &d.app().session.active_sequence().unwrap().video_tracks[0].items[0];
+    assert_ne!(before.item, after.item);
+    assert_eq!((after.id, after.start, after.end(), after.effects.len()), (before.id, before.start, before.end(), count));
+}
+
+/// Alt-dropping on one of several selected clips replaces them all with one undo step; a drop on a
+/// clip outside the selection replaces only that clip.
+#[test]
+fn alt_drop_on_a_selected_clip_replaces_every_selected_clip() {
+    let mut d = Driver::new_sequence();
+    let at = d.point_on_row("timeline.track.V1.target");
+    let files: Vec<PathBuf> = ["alt_multi_a.png", "alt_multi_b.png", "alt_multi_c.png"].into_iter().map(still).collect();
+    d.drop_files(at, &files);
+    let clips = |d: &mut Driver| d.app().session.active_sequence().unwrap().video_tracks[0].items.clone();
+    let before = clips(&mut d);
+    assert_eq!(before.len(), 3);
+    d.exec("timeline.select", json!({"clips": [before[0].id.0, before[1].id.0]}));
+    d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    d.drop_files(at + egui::vec2(8.0, 0.0), &[still("alt_multi_new.png")]);
+    let after = clips(&mut d);
+    assert_eq!(after.len(), 3);
+    assert_eq!(after[0].item, after[1].item, "both selected clips now play the dropped media");
+    assert_ne!(after[0].item, before[0].item);
+    assert_eq!(after[2].item, before[2].item, "the unselected clip is untouched");
+    assert_eq!(after.iter().map(|c| (c.id, c.start, c.end())).collect::<Vec<_>>(), before.iter().map(|c| (c.id, c.start, c.end())).collect::<Vec<_>>());
+    d.exec("edit.undo", json!({}));
+    assert_eq!(clips(&mut d).iter().map(|c| c.item).collect::<Vec<_>>(), before.iter().map(|c| c.item).collect::<Vec<_>>(), "one undo restores all");
+
+    // a target outside the selection replaces only itself
+    d.exec("timeline.select", json!({"clips": [before[1].id.0, before[2].id.0]}));
+    d.drop_files(at + egui::vec2(8.0, 0.0), &[still("alt_multi_new2.png")]);
+    let after = clips(&mut d);
+    assert_ne!(after[0].item, before[0].item);
+    assert_eq!((after[1].item, after[2].item), (before[1].item, before[2].item));
+}
+
+/// Shift-clicking a track's target switches every target of its kind together, on unless they are
+/// all on; a plain click only flips that track's.
+#[test]
+fn shift_click_on_a_track_target_toggles_every_target_of_its_kind() {
+    let mut d = Driver::new_sequence();
+    let (videos, audios): (Vec<_>, Vec<_>) = {
+        let q = d.app().session.active_sequence().unwrap();
+        (q.video_tracks.iter().map(|t| t.id).collect(), q.audio_tracks.iter().map(|t| t.id).collect())
+    };
+    assert!(videos.len() > 1 && audios.len() > 1);
+    let targeted =
+        |d: &mut Driver, ids: &[filmcraft_project::TrackId]| ids.iter().map(|t| d.app().session.targeting().targeted.contains(t)).collect::<Vec<_>>();
+    d.exec("timeline.setTargeting", json!({"track": videos[0].0, "targeted": true}));
+    d.exec("timeline.setTargeting", json!({"track": videos[1].0, "targeted": false}));
+    d.exec("timeline.setTargeting", json!({"track": audios[0].0, "targeted": true}));
+    let audio_before = targeted(&mut d, &audios);
+    let header = |d: &mut Driver, kind: &str, n: usize| d.control_rect(&format!("timeline.track.{kind}{n}.target"));
+    let shift_click = |d: &mut Driver, at: egui::Pos2| {
+        d.pointer_to(at);
+        let shift = egui::Modifiers::SHIFT;
+        d.harness.input_mut().events.push(egui::Event::ModifiersChanged(shift));
+        for pressed in [true, false] {
+            d.harness.input_mut().events.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: shift });
+            d.frames(2);
+        }
+        d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        d.frames(2);
+    };
+    // not all video targets are on: Shift-click turns them all on
+    let at = header(&mut d, "V", 2).center();
+    shift_click(&mut d, at);
+    assert!(targeted(&mut d, &videos).iter().all(|on| *on), "all video targets on");
+    assert_eq!(targeted(&mut d, &audios), audio_before, "audio targets untouched");
+    // all on: Shift-click on any video track turns them all off
+    let at = header(&mut d, "V", 1).center();
+    shift_click(&mut d, at);
+    assert!(targeted(&mut d, &videos).iter().all(|on| !*on), "all video targets off");
+    // the same for audio, from the last audio track
+    let last = audios.len();
+    let at = header(&mut d, "A", last).center();
+    shift_click(&mut d, at);
+    assert!(targeted(&mut d, &audios).iter().all(|on| *on), "all audio targets on");
+}
+
 /// Several files dropped at once land end to end, and one undo takes all of them off the Timeline.
 #[test]
 fn several_files_dropped_together_are_placed_in_one_undo_step() {
@@ -304,6 +414,9 @@ fn a_dropped_premiere_project_shows_its_warnings_in_the_status_line() {
     d.exec("prefs.set", json!({"key": "general.interfaceLanguage", "value": "en"}));
     d.app().ui.status.clear();
     d.drop_on_empty_timeline(&project);
+    // Mod: `.prproj` imports run on Maku's background worker (`app::heavy`).
+    d.app().wait_for_background();
+    d.frames(1);
     let status = d.status();
     assert!(status.starts_with("Imported with ") && status.contains("warning(s): "), "status: {status}");
 }

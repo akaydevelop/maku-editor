@@ -21,9 +21,6 @@ use crate::panels::{
     monitor_view, source_drag,
 };
 
-/// Ticks in one sample at 48 kHz.
-pub(crate) const TICKS_PER_SAMPLE_48K: f64 = filmcraft_time::TICKS_PER_SECOND as f64 / 48_000.0;
-
 /// What the strip and the waveform of a monitor show: the strip's origin, end, rate, format and marks.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct StripCtx {
@@ -186,18 +183,17 @@ fn seek(app: &mut FilmcraftApp, which: Which, time: Tick) {
 /// The waveform of `which`.
 pub(crate) fn waveform(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx: &StripCtx) {
     let item = if which == Which::Source { app.session.state.source_item } else { app.session.state.active_sequence };
-    let peaks = item.and_then(|item| super::timeline::request_peaks(app, ui.ctx(), item, 0));
-    let data = match peaks.as_deref().filter(|_| which != Which::Source || !app.holds.source_waveform_pending) {
+    let width = ui.available_width().max(1.0);
+    let (mut view, _) = time_view(app, ui, which, ctx, width);
+    let peaks = item.and_then(|item| super::timeline::request_peaks(app, ui.ctx(), item, 0, view.start.seconds(), f64::from(width), view.points_per_second));
+    let data = match peaks.as_ref().filter(|_| which != Which::Source || !app.holds.source_waveform_pending) {
         None => {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             WaveData::Pending
         }
-        Some(pairs) if pairs.is_empty() => WaveData::Silent,
-        // The peaks are of the whole media from its start: a restricted subclip's strip starts at the subclip's start,
-        // in the media's time, so its buckets still start at zero.
-        Some(pairs) => WaveData::buckets(pairs, 256.0 * TICKS_PER_SAMPLE_48K / filmcraft_time::TICKS_PER_SECOND as f64, Tick::ZERO),
+        Some((pairs, _, _)) if pairs.is_empty() => WaveData::Silent,
+        Some((pairs, seconds, origin)) => WaveData::buckets(pairs, *seconds, *origin),
     };
-    let (mut view, _) = time_view(app, ui, which, ctx, ui.available_width().max(1.0));
     let mut playhead = ctx.time;
     // the waveform lifts the marked audio alone, as the Drag Audio Only button does
     let source = if which == Which::Source { source_drag::payload(app, false, true) } else { None };

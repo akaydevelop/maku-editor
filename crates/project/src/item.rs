@@ -9,6 +9,7 @@ use super::{BTreeMap, BinId, Deserialize, FrameRate, Generator, ItemId, MediaInf
 
 /// Project panel Freeform stack anchor, stored as a decimal item id in item metadata.
 pub const FREEFORM_STACK: &str = "Freeform Stack";
+const RENDERED_NEST_SOURCE: &str = "filmcraft.renderedNestSource";
 
 /// Where an item's pixels/samples come from.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -356,10 +357,23 @@ impl ItemKind {
 }
 
 impl ProjectItem {
+    /// The live sequence a rendered replacement can be switched back to.
+    pub fn rendered_nest_source(&self) -> Option<ItemId> {
+        self.as_media()?;
+        self.metadata.get(RENDERED_NEST_SOURCE)?.parse().ok().map(ItemId)
+    }
+
+    pub fn set_rendered_nest_source(&mut self, source: ItemId) {
+        self.metadata.insert(RENDERED_NEST_SOURCE.into(), source.0.to_string());
+    }
+
     /// Visit the id of each project item this one needs: a subclip's parent, a sequence's clips,
     /// camera angles and merged clips, a script's linked takes. Not transitive, and an id can repeat
     /// or name an item the project no longer has.
     pub fn visit_source_items(&self, mut visit: impl FnMut(ItemId)) {
+        if let Some(source) = self.rendered_nest_source() {
+            visit(source);
+        }
         match &self.kind {
             ItemKind::Subclip { parent, .. } => visit(*parent),
             ItemKind::Sequence(seq) => {
@@ -411,7 +425,8 @@ impl ProjectItem {
     pub fn has_video(&self) -> bool {
         match &self.kind {
             ItemKind::Media(m) => m.info.has_video(),
-            ItemKind::Sequence(_) | ItemKind::AdjustmentLayer { .. } | ItemKind::Graphic { .. } => true,
+            ItemKind::Sequence(s) => !s.video_tracks.is_empty(),
+            ItemKind::AdjustmentLayer { .. } | ItemKind::Graphic { .. } => true,
             ItemKind::Subclip { .. } => true,
             ItemKind::Script(_) => false,
         }

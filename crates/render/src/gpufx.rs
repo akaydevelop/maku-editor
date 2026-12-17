@@ -599,6 +599,100 @@ fn resample_gpu_ok(r: &Resample) -> bool {
         && r.inv.as_ref().is_none_or(|m| [m.a, m.b, m.c, m.d, m.e, m.f].iter().all(|v| v.is_finite() && v.abs() < 1e7))
 }
 
+// Mod: split out of FxOp::eval to keep its cognitive complexity within the clippy limit
+fn bokeh_op(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> FxOp {
+    let r = f(e, "amount", cx) * cx.px_scale;
+    if !r.is_finite() || r < 0.5 {
+        return FxOp::Bokeh { levels: 0, boost: 0.0, threshold: 0.0, sides: 0, rot: 0.0, rr: 0.0, rings: 0 };
+    }
+    // Large radii work on a halved (and halved again…) image: the result is smooth.
+    let (mut ww, mut wh, mut down, mut levels) = (w, h, 1.0f32, 0u32);
+    while r / down > 12.0 && ww >= 8 && wh >= 8 {
+        (ww, wh) = ((ww / 2).max(1), (wh / 2).max(1));
+        down *= 2.0;
+        levels += 1;
+    }
+    let rr = r / down;
+    FxOp::Bokeh {
+        levels,
+        boost: f(e, "highlight", cx) / 100.0 * 6.0,
+        threshold: f(e, "threshold", cx) / 100.0,
+        sides: [0u32, 3, 4, 5, 6, 8][crate::vfx::chv(e, "shape").min(5) as usize],
+        rot: f(e, "rotation", cx).to_radians(),
+        rr,
+        rings: (rr.ceil() as usize).clamp(1, 12) as u32,
+    }
+}
+
+// Mod: split out of FxOp::eval to keep its cognitive complexity within the clippy limit
+fn transform_op(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> FxOp {
+    let eval_at = |cx2: &FxCtx| -> (Affine, f32) {
+        let img = Image { w, h, px: Vec::new() };
+        let anchor = point(e, "anchor", cx2, &img);
+        let pos = point(e, "position", cx2, &img);
+        let sh = f(e, "scale_height", cx2) as f64 / 100.0;
+        let sw = if b(e, "uniform_scale") { sh } else { f(e, "scale_width", cx2) as f64 / 100.0 };
+        let rot = f(e, "rotation", cx2) as f64;
+        let skew = (f(e, "skew", cx2) as f64).to_radians().tan();
+        let skew_axis = f(e, "skew_axis", cx2) as f64;
+        let op = f(e, "opacity", cx2) / 100.0;
+        let sk =
+            Affine::rotate_deg(skew_axis).then_apply(&Affine { a: 1.0, b: 0.0, c: skew, d: 1.0, e: 0.0, f: 0.0 }).then_apply(&Affine::rotate_deg(-skew_axis));
+        let m = Affine::translate(pos.x, pos.y)
+            .then_apply(&Affine::rotate_deg(rot))
+            .then_apply(&sk)
+            .then_apply(&Affine::scale(sw, sh))
+            .then_apply(&Affine::translate(-anchor.x, -anchor.y));
+        (m, op)
+    };
+    let angle = crate::vfx::fv(e, "shutter_angle", cx);
+    let animated = ["anchor", "position", "scale_height", "scale_width", "rotation", "skew", "skew_axis", "opacity"]
+        .iter()
+        .any(|k| e.param(k).is_some_and(|p| !p.keyframes.is_empty()));
+    if crate::vfx::bv(e, "shutter_override") && angle > 0.5 && animated {
+        const N: usize = 7;
+        let span = (angle as f64 / 360.0) / cx.frame_rate.max(1.0);
+        let mut raw = Vec::with_capacity(N);
+        for i in 0..N {
+            let k = i as f64 / (N - 1) as f64 - 0.5;
+            let cx2 = FxCtx {
+                t: cx.t + filmcraft_time::Tick::from_seconds_f64(k * span),
+                px_scale: cx.px_scale,
+                mask_scale: cx.mask_scale,
+                seconds: cx.seconds + k * span,
+                timecode: cx.timecode,
+                clip_name: cx.clip_name,
+                project: cx.project,
+                env: cx.env,
+                frame_rate: cx.frame_rate,
+                working: cx.working,
+            };
+            raw.push(eval_at(&cx2));
+        }
+        let (mc, opc) = raw[N / 2];
+        let corners = [(0.0, 0.0), (w as f64, 0.0), (0.0, h as f64), (w as f64, h as f64)];
+        let moving = raw.iter().any(|(m, op)| {
+            (op - opc).abs() > 1e-4
+                || !affine_finite(m)
+                || corners.iter().any(|&(x, y)| {
+                    let p0 = mc.apply(filmcraft_geom::Vec2::new(x, y));
+                    let p1 = m.apply(filmcraft_geom::Vec2::new(x, y));
+                    (p1.x - p0.x).hypot(p1.y - p0.y) > 0.15
+                })
+        });
+        if !moving {
+            FxOp::Resample(resample(w, h, &mc, opc))
+        } else {
+            let levels = raw.iter().map(|(m, _)| mip_levels(m, w, h)).min().unwrap_or(0);
+            let samples = raw.into_iter().map(|(m, op)| resample_at_level(w, h, &m, op, levels)).collect();
+            FxOp::MotionResample { levels, samples }
+        }
+    } else {
+        let (m, op) = eval_at(cx);
+        FxOp::Resample(resample(w, h, &m, op))
+    }
+}
+
 impl FxOp {
     /// A Three-Way Color Corrector with neutral controls (and any other op: false): it leaves the
     /// image untouched, HDR values included.
@@ -726,29 +820,7 @@ impl FxOp {
                     FxOp::DirectionalBlur { dx: (dir.sin() as f32) * len, dy: (-dir.cos() as f32) * len, steps }
                 }
             }
-            "bokeh_blur" => {
-                let r = f(e, "amount", cx) * cx.px_scale;
-                if !r.is_finite() || r < 0.5 {
-                    return Some(FxOp::Bokeh { levels: 0, boost: 0.0, threshold: 0.0, sides: 0, rot: 0.0, rr: 0.0, rings: 0 });
-                }
-                // Large radii work on a halved (and halved again…) image: the result is smooth.
-                let (mut ww, mut wh, mut down, mut levels) = (w, h, 1.0f32, 0u32);
-                while r / down > 12.0 && ww >= 8 && wh >= 8 {
-                    (ww, wh) = ((ww / 2).max(1), (wh / 2).max(1));
-                    down *= 2.0;
-                    levels += 1;
-                }
-                let rr = r / down;
-                FxOp::Bokeh {
-                    levels,
-                    boost: f(e, "highlight", cx) / 100.0 * 6.0,
-                    threshold: f(e, "threshold", cx) / 100.0,
-                    sides: [0u32, 3, 4, 5, 6, 8][crate::vfx::chv(e, "shape").min(5) as usize],
-                    rot: f(e, "rotation", cx).to_radians(),
-                    rr,
-                    rings: (rr.ceil() as usize).clamp(1, 12) as u32,
-                }
-            }
+            "bokeh_blur" => bokeh_op(e, cx, w, h),
             "sharpen" => {
                 // below a sigma of ~0.58 the three boxes all round to radius 0 and the mask is a
                 // no-op, so Sharpen vanished at 1/2 playback resolution and below (#1351)
@@ -779,74 +851,7 @@ impl FxOp {
                 let amt = f(e, "amount", cx) / 100.0 * (w.min(h) as f32) * 0.5;
                 FxOp::crop_rect(w, h, 0.0, 0.0, 0.0, 0.0, amt)
             }
-            "transform" => {
-                let eval_at = |cx2: &FxCtx| -> (Affine, f32) {
-                    let img = Image { w, h, px: Vec::new() };
-                    let anchor = point(e, "anchor", cx2, &img);
-                    let pos = point(e, "position", cx2, &img);
-                    let sh = f(e, "scale_height", cx2) as f64 / 100.0;
-                    let sw = if b(e, "uniform_scale") { sh } else { f(e, "scale_width", cx2) as f64 / 100.0 };
-                    let rot = f(e, "rotation", cx2) as f64;
-                    let skew = (f(e, "skew", cx2) as f64).to_radians().tan();
-                    let skew_axis = f(e, "skew_axis", cx2) as f64;
-                    let op = f(e, "opacity", cx2) / 100.0;
-                    let sk = Affine::rotate_deg(skew_axis)
-                        .then_apply(&Affine { a: 1.0, b: 0.0, c: skew, d: 1.0, e: 0.0, f: 0.0 })
-                        .then_apply(&Affine::rotate_deg(-skew_axis));
-                    let m = Affine::translate(pos.x, pos.y)
-                        .then_apply(&Affine::rotate_deg(rot))
-                        .then_apply(&sk)
-                        .then_apply(&Affine::scale(sw, sh))
-                        .then_apply(&Affine::translate(-anchor.x, -anchor.y));
-                    (m, op)
-                };
-                let angle = crate::vfx::fv(e, "shutter_angle", cx);
-                let animated = ["anchor", "position", "scale_height", "scale_width", "rotation", "skew", "skew_axis", "opacity"]
-                    .iter()
-                    .any(|k| e.param(k).is_some_and(|p| !p.keyframes.is_empty()));
-                if crate::vfx::bv(e, "shutter_override") && angle > 0.5 && animated {
-                    const N: usize = 7;
-                    let span = (angle as f64 / 360.0) / cx.frame_rate.max(1.0);
-                    let mut raw = Vec::with_capacity(N);
-                    for i in 0..N {
-                        let k = i as f64 / (N - 1) as f64 - 0.5;
-                        let cx2 = FxCtx {
-                            t: cx.t + filmcraft_time::Tick::from_seconds_f64(k * span),
-                            px_scale: cx.px_scale,
-                            mask_scale: cx.mask_scale,
-                            seconds: cx.seconds + k * span,
-                            timecode: cx.timecode,
-                            clip_name: cx.clip_name,
-                            project: cx.project,
-                            env: cx.env,
-                            frame_rate: cx.frame_rate,
-                            working: cx.working,
-                        };
-                        raw.push(eval_at(&cx2));
-                    }
-                    let (mc, opc) = raw[N / 2];
-                    let corners = [(0.0, 0.0), (w as f64, 0.0), (0.0, h as f64), (w as f64, h as f64)];
-                    let moving = raw.iter().any(|(m, op)| {
-                        (op - opc).abs() > 1e-4
-                            || !affine_finite(m)
-                            || corners.iter().any(|&(x, y)| {
-                                let p0 = mc.apply(filmcraft_geom::Vec2::new(x, y));
-                                let p1 = m.apply(filmcraft_geom::Vec2::new(x, y));
-                                (p1.x - p0.x).hypot(p1.y - p0.y) > 0.15
-                            })
-                    });
-                    if !moving {
-                        FxOp::Resample(resample(w, h, &mc, opc))
-                    } else {
-                        let levels = raw.iter().map(|(m, _)| mip_levels(m, w, h)).min().unwrap_or(0);
-                        let samples = raw.into_iter().map(|(m, op)| resample_at_level(w, h, &m, op, levels)).collect();
-                        FxOp::MotionResample { levels, samples }
-                    }
-                } else {
-                    let (m, op) = eval_at(cx);
-                    FxOp::Resample(resample(w, h, &m, op))
-                }
-            }
+            "transform" => transform_op(e, cx, w, h),
             "horizontal_flip" => FxOp::HFlip,
             "vertical_flip" => FxOp::VFlip,
             "mirror" => {

@@ -143,8 +143,122 @@ impl<K: Clone + Eq + std::hash::Hash + Send + 'static, R: Send + 'static> Lane<K
 /// sequence's mix, whose `made_from` content key binds it instead).
 pub(super) struct Peaks {
     list: Arc<Vec<(f32, f32)>>,
+    pages: Option<Arc<maku_ui_audio::Pages>>,
+    windows: std::collections::VecDeque<PeakWindow>,
+    reads: Lane<(usize, usize), Option<PeakList>>,
+    mip16: Arc<Vec<(f32, f32)>>,
+    mip256: Arc<Vec<(f32, f32)>>,
     max: f32,
     identity: Option<ScanIdentity>,
+}
+
+type PeakList = Arc<Vec<(f32, f32)>>;
+struct PeakWindow {
+    range: (usize, usize),
+    data: Option<PeakList>,
+}
+
+fn decimate_peaks(src: &[(f32, f32)], factor: usize) -> Vec<(f32, f32)> {
+    src.chunks(factor).map(|chunk| chunk[1..].iter().fold(chunk[0], |(l, h), &(cl, ch)| (l.min(cl), h.max(ch)))).collect()
+}
+
+fn overview_peak(list: &[(f32, f32)], mip_scale: f64, lo_sec: f64, hi_sec: f64) -> f32 {
+    let s0 = (lo_sec * OVERVIEW_SR / mip_scale).floor().max(0.0) as usize;
+    let s1 = ((hi_sec * OVERVIEW_SR / mip_scale).ceil().max(0.0) as usize).max(s0 + 1);
+    let mut m = 0f32;
+    if s0 < list.len() {
+        for &(lo, hi) in &list[s0..s1.min(list.len())] {
+            m = m.max(lo.abs()).max(hi.abs());
+        }
+    }
+    m
+}
+
+impl Peaks {
+    fn from_list(list: Vec<(f32, f32)>, identity: Option<ScanIdentity>) -> Self {
+        let max = list.iter().fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
+        let mip16 = decimate_peaks(&list, 16);
+        let mip256 = decimate_peaks(&mip16, 16);
+        Self {
+            pages: None,
+            windows: Default::default(),
+            reads: Lane::default(),
+            list: Arc::new(list),
+            mip16: Arc::new(mip16),
+            mip256: Arc::new(mip256),
+            max,
+            identity,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn prepared(list: Vec<(f32, f32)>, identity: ScanIdentity, key: &str) -> PeakJobResult {
+        let mut peaks = Self::from_list(list, Some(identity));
+        if let (Some(root), 1..) = filmcraft_media::disk_cache::config()
+            && let Some(pages) = maku_ui_audio::Pages::open(&root.join("Waveforms").join(key), peaks.list.len())
+        {
+            peaks.pages = Some(Arc::new(pages));
+            peaks.list = Arc::default();
+        }
+        PeakJobResult::Prepared(Box::new(peaks))
+    }
+
+    fn window(&self, ctx: &egui::Context, range: (usize, usize)) -> Option<PeakList> {
+        let pages = self.pages.as_ref()?.clone();
+        if let Some(window) = self.windows.iter().find(|w| w.range == range) {
+            return window.data.clone();
+        }
+        let queue = self.reads.ready(ctx)?;
+        if !queue.contains(&range) {
+            let wake = Repaint::of(ctx);
+            queue.submit(range, Priority::VISIBLE, move |_| {
+                let _wake = wake;
+                pages.read(range.0, range.1).map(Arc::new)
+            });
+        }
+        None
+    }
+
+    fn pump(&mut self, revision: &mut u64) {
+        let Some(queue) = self.reads.existing() else { return };
+        while let Some(done) = queue.try_recv() {
+            self.windows.push_front(PeakWindow { range: done.key, data: done.result });
+            self.windows.truncate(8);
+            *revision = revision.wrapping_add(1);
+        }
+    }
+
+    /// Both Timeline and monitor use the same source-time origin and zoom thresholds.
+    /// Keep the coarse waveform visible while the exact aligned page loads.
+    fn visible(&self, ctx: &egui::Context, lo: f64, hi: f64, spp: f64) -> (PeakList, f64, f64) {
+        if let Some(pages) = &self.pages
+            && spp < OVERVIEW_SPP * 16.
+        {
+            let block = 16384;
+            let start = (lo * OVERVIEW_SR / OVERVIEW_SPP).max(0.) as usize / block * block;
+            let end = ((hi * OVERVIEW_SR / OVERVIEW_SPP).ceil() as usize).min(pages.len).div_ceil(block) * block;
+            let end = end.min(pages.len);
+            if start < end
+                && let Some(data) = self.window(ctx, (start, end))
+            {
+                return (data, OVERVIEW_SPP, start as f64 * OVERVIEW_SPP / OVERVIEW_SR);
+            }
+            return (self.mip16.clone(), OVERVIEW_SPP * 16., 0.);
+        }
+        let (data, scale) = self.mip_for(spp);
+        (data.clone(), scale, 0.)
+    }
+
+    fn mip_for(&self, samples_per_px: f64) -> (&PeakList, f64) {
+        let peaks_per_px = samples_per_px / OVERVIEW_SPP;
+        if peaks_per_px >= 256.0 {
+            (&self.mip256, OVERVIEW_SPP * 256.0)
+        } else if peaks_per_px >= 16.0 {
+            (&self.mip16, OVERVIEW_SPP * 16.0)
+        } else {
+            (&self.list, OVERVIEW_SPP)
+        }
+    }
 }
 
 /// What a peak job made. `from` is the content key of a nested sequence's sound the list was mixed from.
@@ -226,44 +340,8 @@ fn scan_identity(app: &FilmcraftApp, item: ItemId, audio: String) -> ScanIdentit
     }
 }
 
-/// On-disk header magic for cached `.fcpeaks` waveform files.
-#[cfg(any(test, not(target_arch = "wasm32")))]
-const PEAKS_CACHE_MAGIC: &[u8; 8] = b"FCPEAK01";
-
-#[cfg(any(test, not(target_arch = "wasm32")))]
-fn encode_peaks(peaks: &[(f32, f32)]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(16 + peaks.len() * 8);
-    out.extend_from_slice(PEAKS_CACHE_MAGIC);
-    out.extend_from_slice(&(peaks.len() as u64).to_le_bytes());
-    for &(lo, hi) in peaks {
-        out.extend_from_slice(&lo.to_le_bytes());
-        out.extend_from_slice(&hi.to_le_bytes());
-    }
-    out
-}
-
-#[cfg(any(test, not(target_arch = "wasm32")))]
-fn decode_peaks(data: &[u8]) -> Option<Vec<(f32, f32)>> {
-    if data.len() < 16 || data.get(..8) != Some(PEAKS_CACHE_MAGIC.as_slice()) {
-        return None;
-    }
-    let count_bytes: [u8; 8] = data.get(8..16)?.try_into().ok()?;
-    let count = usize::try_from(u64::from_le_bytes(count_bytes)).ok()?;
-    if count > MAX_PEAKS || 16usize.checked_add(count.checked_mul(8)?) != Some(data.len()) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(count);
-    for chunk in data[16..].as_chunks::<8>().0 {
-        let lo = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        let hi = f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
-        if !lo.is_finite() || !hi.is_finite() {
-            return None;
-        }
-        out.push((lo, hi));
-    }
-    Some(out)
-}
-
+#[cfg(not(target_arch = "wasm32"))]
+use maku_ui_audio::{decode_peaks, encode_peaks};
 #[cfg(not(target_arch = "wasm32"))]
 fn peaks_cache_key(project: &filmcraft_project::Project, pool: &filmcraft_engine::MediaPool, item: ItemId, stream: usize) -> Option<String> {
     let (_, media, _) = project.resolve_media(item)?;
@@ -310,7 +388,7 @@ pub struct PeakCache {
 impl PeakCache {
     /// Mod: whether an overview or detail peak job waits, runs or has finished unread (`replay` then draws in full).
     pub(super) fn busy(&self) -> bool {
-        !self.lane.idle() || !self.detail_lane.idle()
+        !self.lane.idle() || !self.detail_lane.idle() || self.shown.values().any(|p| !p.reads.idle())
     }
 
     /// Mod: monotonic counter bumped whenever newly decoded peaks or detail samples land in the cache.
@@ -320,7 +398,7 @@ impl PeakCache {
 
     /// The cached peak list of `key`.
     pub fn get(&self, key: PeakKey) -> Option<Arc<Vec<(f32, f32)>>> {
-        self.shown.get(&key).map(|p| p.list.clone())
+        self.shown.get(&key).filter(|p| p.pages.is_none()).map(|p| p.list.clone())
     }
 
     /// Whether a media scan for `key` failed and settled on this source: no further job is
@@ -368,11 +446,13 @@ impl PeakCache {
 
     /// The peaks of audio stream `stream` of `item`, submitting the job that makes them when none shows or runs. `ctx`
     /// is what a finished job wakes.
+    #[cfg(test)]
     pub(super) fn request(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId, stream: usize) -> Option<Arc<Vec<(f32, f32)>>> {
-        self.peaks_for(app, ctx, item, stream).map(|p| p.list.clone())
+        let p = self.peaks_for(app, ctx, item, stream)?;
+        if let Some(pages) = &p.pages { p.window(ctx?, (0, pages.len)) } else { Some(p.list.clone()) }
     }
 
-    /// [`request`](Self::request) with the list's largest peak, for the painter.
+    /// Overview and the largest peak for the painter.
     pub(super) fn peaks_for(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId, stream: usize) -> Option<&Peaks> {
         if app.session.project.sequence(item).is_some() {
             return self.request_sequence(app, ctx, item);
@@ -413,7 +493,7 @@ impl PeakCache {
                 && let Some(raw) = filmcraft_media::disk_cache::read_entry("Waveforms", key)
                 && let Some(cached) = decode_peaks(&raw)
             {
-                return PeakJobResult::Made(Made { list: cached, from: None, identity: Some(identity) });
+                return Peaks::prepared(cached, identity, key);
             }
             match source_peaks_outcome_from(&*src, stream, dur, resume) {
                 ScanResult::Made(list) => {
@@ -422,7 +502,9 @@ impl PeakCache {
                         && !list.is_empty()
                     {
                         let encoded = encode_peaks(&list);
-                        let _ = filmcraft_media::disk_cache::write_entry("Waveforms", key, &encoded);
+                        if filmcraft_media::disk_cache::write_entry("Waveforms", key, &encoded) {
+                            return Peaks::prepared(list, identity, key);
+                        }
                     }
                     PeakJobResult::Made(Made { list, from: None, identity: Some(identity) })
                 }
@@ -487,8 +569,7 @@ impl PeakCache {
         item: ItemId,
         stream: usize,
         clip: ClipId,
-        vis_lo: f64,
-        vis_hi: f64,
+        (vis_lo, vis_hi): (f64, f64),
     ) -> Option<&DetailWindow> {
         let is_seq = app.session.project.sequence(item).is_some();
         let effective_stream = if is_seq { 0 } else { stream };
@@ -564,6 +645,9 @@ impl PeakCache {
 /// Takes the finished peak and detail-waveform jobs into the cache; once per pass before the Timeline is shown (`clips::pump`).
 pub(super) fn pump_peaks(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let PeakCache { shown, made_from, failed, partial, lane, detail_shown, detail_clock, detail_lane, revision, .. } = &mut app.tl.peaks;
+    for p in shown.values_mut() {
+        p.pump(revision);
+    }
     if let Some(queue) = lane.ready(ctx) {
         // without threads (wasm32) the queue runs nothing by itself: one job a pass
         #[cfg(target_arch = "wasm32")]
@@ -589,9 +673,17 @@ pub(super) fn pump_peaks(app: &mut FilmcraftApp, ctx: &egui::Context) {
 /// settled failure on the source it failed on. A nested sequence's job carries no source
 /// identity (`None`): its content key binds it instead.
 enum PeakJobResult {
+    #[cfg(not(target_arch = "wasm32"))]
+    Prepared(Box<Peaks>),
     Made(Made),
-    Retry { identity: ScanIdentity, peaks: Vec<(f32, f32)>, next: usize },
-    Failed { identity: Option<ScanIdentity> },
+    Retry {
+        identity: ScanIdentity,
+        peaks: Vec<(f32, f32)>,
+        next: usize,
+    },
+    Failed {
+        identity: Option<ScanIdentity>,
+    },
 }
 
 /// The retained progress of `key` to resume a scan on `identity` from: only a prefix made
@@ -620,6 +712,13 @@ fn take(
     made: PeakJobResult,
 ) -> bool {
     let made = match made {
+        #[cfg(not(target_arch = "wasm32"))]
+        PeakJobResult::Prepared(peaks) => {
+            failed.remove(&key);
+            partial.remove(&key);
+            shown.insert(key, *peaks);
+            return true;
+        }
         PeakJobResult::Retry { identity, peaks, next } => {
             partial.insert(key, (identity, next, peaks));
             return false;
@@ -633,8 +732,7 @@ fn take(
     };
     failed.remove(&key);
     partial.remove(&key);
-    let max = made.list.iter().fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
-    shown.insert(key, Peaks { list: Arc::new(made.list), max, identity: made.identity });
+    shown.insert(key, Peaks::from_list(made.list, made.identity));
     if let Some(from) = made.from {
         made_from.insert(key.0, from);
     }
@@ -693,25 +791,21 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
     let px_count = (x_end - x_start).max(1) as f64;
     let samples_per_px = ((vis_hi - vis_lo) * OVERVIEW_SR) / px_count;
     let detail = if samples_per_px < OVERVIEW_SPP && vis_hi > vis_lo {
-        app.tl.peaks.detail_for(app, Some(cx.painter.ctx()), it.item, it.audio_stream, it.id, vis_lo, vis_hi)
+        app.tl.peaks.detail_for(app, Some(cx.painter.ctx()), it.item, it.audio_stream, it.id, (vis_lo, vis_hi))
     } else {
         None
     };
+    let (mip_list, mip_scale, origin) = peaks.visible(cx.painter.ctx(), vis_lo, vis_hi, samples_per_px);
     for x in x_start..x_end {
         let t0 = tick_at(f64::from(x));
         let t1 = tick_at(f64::from(x) + 1.0);
         let a = it.source_time_at(t0).seconds();
         let b = it.source_time_at(t1).seconds();
         let (lo_sec, hi_sec) = if a <= b { (a, b) } else { (b, a) };
-        let mut m = detail.as_ref().and_then(|win| win.peak_in(lo_sec, hi_sec)).unwrap_or_else(|| {
-            let s0 = (lo_sec * OVERVIEW_SR / OVERVIEW_SPP).max(0.0) as usize;
-            let s1 = ((hi_sec * OVERVIEW_SR / OVERVIEW_SPP).max(0.0) as usize).max(s0 + 1);
-            let mut m = 0f32;
-            for (lo, hi) in peaks.list.iter().skip(s0).take(s1 - s0) {
-                m = m.max(lo.abs()).max(hi.abs());
-            }
-            m
-        });
+        let mut m = detail
+            .as_ref()
+            .and_then(|win| win.peak_in(lo_sec, hi_sec))
+            .unwrap_or_else(|| overview_peak(&mip_list, mip_scale, lo_sec - origin, hi_sec - origin));
         m *= volume(t0);
         let h = if dynamic {
             let db = 20.0 * (m * gain).max(1e-5).log10();
@@ -723,7 +817,8 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
             mesh.add_colored_rect(Rect::from_min_max(pos2(x as f32, area.max.y - h), pos2(x as f32 + 1.0, area.max.y)), col);
         }
     }
-    cx.data_shapes([Shape::from(mesh)]);
+    // Mod: the waveform is pulled inside the clip's 3 px rounded corners, so it never squares them off.
+    cx.mesh_in(shown, egui::CornerRadius::same(craft::timeline::ui::CLIP_RADIUS), mesh);
     // channel label box
     let cb = Rect::from_min_size(pos2(body.min.x + 3.0, body.max.y - 11.0), vec2(8.0, 9.0));
     if body.width() > 30.0 {
@@ -756,7 +851,7 @@ fn sequence_audio_key(project: &filmcraft_project::Project, item: ItemId) -> u64
 /// Most peaks one waveform keeps (16 Mi pairs, 128 MiB: over 24 hours of audio), and how many it
 /// reserves up front. The length comes from the project or the file's header, so it must not
 /// size an allocation.
-const MAX_PEAKS: usize = 1 << 24;
+use maku_ui_audio::MAX_PEAKS;
 const INITIAL_PEAKS: usize = 1 << 16;
 
 /// Min/max peaks of `samples` samples at `sr`, `read(start, n)` giving `n` of them from `start`, on the grid media peaks
@@ -854,9 +949,20 @@ pub(super) fn source_peaks_outcome_from(
 /// Waveform peaks of audio stream `stream` of `item` (a clip's `audio_stream`), submitting the job that makes them when
 /// none shows or runs, for a panel other than the Timeline (the monitors' waveforms). It pumps the peak queue first, as
 /// the Timeline does before it draws: with the Timeline hidden nothing else builds the queue or takes its results.
-pub(crate) fn request_peaks(app: &mut FilmcraftApp, ctx: &egui::Context, item: ItemId, stream: usize) -> Option<Arc<Vec<(f32, f32)>>> {
+pub(crate) fn request_peaks(
+    app: &mut FilmcraftApp,
+    ctx: &egui::Context,
+    item: ItemId,
+    stream: usize,
+    start: f64,
+    width: f64,
+    pixels_per_second: f64,
+) -> Option<(PeakList, f64, Tick)> {
     pump_peaks(app, ctx);
-    app.tl.peaks.request(app, Some(ctx), item, stream)
+    let peaks = app.tl.peaks.peaks_for(app, Some(ctx), item, stream)?;
+    let pps = pixels_per_second.max(0.000001);
+    let (data, scale, origin) = peaks.visible(ctx, start, start + width / pps, OVERVIEW_SR / pps);
+    Some((data, scale / OVERVIEW_SR, Tick::from_seconds_f64(origin)))
 }
 
 #[cfg(test)]
@@ -1199,17 +1305,6 @@ mod tests {
         assert!(cache.detail_shown.is_empty());
     }
 
-    #[test]
-    fn waveform_peak_cache_round_trips_and_rejects_corrupt_data() {
-        let sample = vec![(-0.75, 0.8), (-0.1, 0.2), (0.0, 0.0)];
-        let bytes = encode_peaks(&sample);
-        assert_eq!(decode_peaks(&bytes), Some(sample));
-        assert!(decode_peaks(&bytes[..bytes.len() - 1]).is_none());
-        let mut bad_magic = bytes.clone();
-        bad_magic[0] = b'X';
-        assert!(decode_peaks(&bad_magic).is_none());
-    }
-
     /// A deferral mark left by an earlier scan on this (reused) worker thread must not
     /// turn a later permanent failure into a retry: each scan consumes the stale mark
     /// on entry, so only its own reads count.
@@ -1463,5 +1558,38 @@ mod tests {
         pump_peaks(&mut app, &ctx);
         let after = app.tl.peaks.request(&app, Some(&ctx), sub, 0).expect("the new source's waveform shows");
         assert_ne!(after.as_ref(), before.as_ref(), "the waveform on show is the new source's");
+    }
+
+    #[test]
+    fn mipmap_pyramid_preserves_peaks_and_selects_level_by_zoom() {
+        let mut list = vec![(-0.05, 0.05); 600];
+        list[10] = (-0.4, 0.2);
+        list[255] = (-0.1, 0.6);
+        list[256] = (-0.8, 0.3);
+        list[599] = (-0.2, 0.9);
+        let peaks = Peaks::from_list(list.clone(), None);
+
+        assert_eq!(peaks.mip16.len(), 600usize.div_ceil(16));
+        assert_eq!(peaks.mip256.len(), 600usize.div_ceil(256));
+
+        for (i, &(lo, hi)) in peaks.mip16.iter().enumerate() {
+            let chunk = &list[i * 16..((i + 1) * 16).min(list.len())];
+            let expected = chunk[1..].iter().fold(chunk[0], |(l, h), &(cl, ch)| (l.min(cl), h.max(ch)));
+            assert_eq!((lo, hi), expected, "mip16 bucket {i}");
+        }
+        for (i, &(lo, hi)) in peaks.mip256.iter().enumerate() {
+            let chunk = &list[i * 256..((i + 1) * 256).min(list.len())];
+            let expected = chunk[1..].iter().fold(chunk[0], |(l, h), &(cl, ch)| (l.min(cl), h.max(ch)));
+            assert_eq!((lo, hi), expected, "mip256 bucket {i}");
+        }
+
+        assert_eq!(peaks.mip_for(OVERVIEW_SPP * 15.9).1, OVERVIEW_SPP);
+        assert_eq!(peaks.mip_for(OVERVIEW_SPP * 16.0).1, OVERVIEW_SPP * 16.0);
+        assert_eq!(peaks.mip_for(OVERVIEW_SPP * 255.9).1, OVERVIEW_SPP * 16.0);
+        assert_eq!(peaks.mip_for(OVERVIEW_SPP * 256.0).1, OVERVIEW_SPP * 256.0);
+
+        let (mip, scale) = peaks.mip_for(OVERVIEW_SPP * 256.0);
+        let span_hi = 600.0 * OVERVIEW_SPP / OVERVIEW_SR;
+        assert!((overview_peak(mip, scale, 0.0, span_hi) - 0.9).abs() < 1e-6);
     }
 }

@@ -17,10 +17,9 @@ use filmcraft_project::mixer::{FADER_MIN_DB, LANE_MUTE, LANE_PAN, LANE_VOLUME, l
 use filmcraft_project::{ParamKind, Track, TrackId};
 use filmcraft_time::Tick;
 
-use super::mixer::{FADER_RANGE, FADER_SCALE};
-use super::timeline::lines::{LineData, sampled};
 use crate::FilmcraftApp;
 use crate::i18n::{I18N, lang};
+use maku_ui_audio::{FADER_RANGE, FADER_SCALE, LineData, sampled};
 
 /// The lanes an audio track can show: (key, label).
 pub fn lane_options(tr: &Track) -> Vec<(String, String)> {

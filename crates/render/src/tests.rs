@@ -801,3 +801,92 @@ fn in_between_frames_stay_inside_the_source_range() {
         }
     }
 }
+
+/// A 1080p sequence with one big still (`side`² pixels) whose Motion moves across `travel_px`
+/// pixels in a second, with Motion Blur on.
+fn blurred_still(side: u32, travel_px: f64) -> (Project, ItemId, SourceMap) {
+    let mut p = Project::new("blur");
+    let src = filmcraft_media::still::StillSource::from_rgba("pose.png", side, side, [90, 120, 200, 255].repeat((side * side) as usize), false, 0);
+    let id = p.add_item(
+        "pose.png",
+        Label::Iris,
+        ItemKind::Media(Box::new(MediaClip {
+            media: MediaRef::Generator(Generator::ColorMatte { color: [0.3, 0.4, 0.8, 1.0] }),
+            info: src.info().clone(),
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            proxy_made_from: None,
+            identity: None,
+            last_read: None,
+        })),
+        None,
+    );
+    let mut map = SourceMap::default();
+    map.0.insert(id, Arc::new(src) as SharedSource);
+    let rate = FrameRate::FPS_24;
+    let seq = p.new_sequence("s", SequenceSettings { width: 1920, height: 1080, frame_rate: rate, ..Default::default() }, 1, 1, None);
+    let mut it = p.make_track_item(id, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(48)), rate).unwrap();
+    let m = it.effect_mut("motion").unwrap();
+    m.params.get_mut("motion_blur").unwrap().value = ParamValue::Bool(true);
+    let position = m.param_mut("position").unwrap();
+    position.put_keyframe(Tick::ZERO, ParamValue::Vec2(filmcraft_geom::Vec2::new(960.0, 540.0)));
+    position.put_keyframe(Tick(TICKS_PER_SECOND), ParamValue::Vec2(filmcraft_geom::Vec2::new(960.0 + travel_px, 540.0)));
+    let scale = m.param_mut("scale").unwrap();
+    scale.put_keyframe(Tick::ZERO, ParamValue::Float(100.0));
+    scale.put_keyframe(Tick(TICKS_PER_SECOND), ParamValue::Float(110.0));
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(it);
+    (p, seq, map)
+}
+
+fn plan_motion_samples(plan: &crate::plan::FramePlan) -> (usize, u32) {
+    let crate::plan::FramePlan::Layers { layers, .. } = plan else { panic!("a still with motion blur plans as GPU layers, not a CPU image") };
+    assert_eq!(layers.len(), 1);
+    (layers[0].motion_samples.len(), layers[0].frame.width)
+}
+
+#[test]
+fn a_big_still_with_motion_blur_plans_reduced_and_for_the_gpu() {
+    let t = FrameRate::FPS_24.tick_of(12);
+    let half = RenderOptions { scale: 0.5, ..Default::default() };
+    let (p, seq, map) = blurred_still(4000, 1920.0);
+    let preview = |p: &Project, map: &SourceMap| {
+        filmcraft_media::cancel::with_preview(|| {
+            let start = std::time::Instant::now();
+            let plan = crate::plan::plan_frame(p, seq, t, half, crate::plan::DeviceCaps::ALL, map);
+            (plan, start.elapsed())
+        })
+    };
+    let (plan, cold) = preview(&p, &map);
+    let (fast, fast_width) = plan_motion_samples(&plan);
+    let (_, warm) = preview(&p, &map);
+    assert!(fast_width < 4000, "the preview transforms a reduced still, not the {fast_width} px original");
+    assert!(fast > 2 && fast <= MOTION_BLUR_PREVIEW_SAMPLES, "a fast move takes several samples, within the preview cap: {fast}");
+
+    // a slow move needs fewer samples than a fast one
+    let (slow_project, slow_seq, slow_map) = blurred_still(4000, 24.0);
+    assert_eq!(slow_seq, seq);
+    let (slow_plan, _) = preview(&slow_project, &slow_map);
+    let (slow, _) = plan_motion_samples(&slow_plan);
+    assert!(slow < fast, "slow move {slow} samples, fast move {fast}");
+
+    // the plan for the GPU does not resample the picture on the CPU: far cheaper than the export path
+    let start = std::time::Instant::now();
+    let _ = render_sequence(&p, seq, t, half, &map);
+    let cpu = start.elapsed();
+    eprintln!(
+        "4000x4000 still, motion blur, 1/2 resolution: plan cold {cold:?}, warm {warm:?} ({fast} fast / {slow} slow samples); full-size CPU path {cpu:?}"
+    );
+    assert!(warm < cpu, "planning {warm:?} vs CPU render {cpu:?}");
+}
+
+#[test]
+fn the_export_still_blurs_on_the_cpu_at_full_quality() {
+    let (p, seq, map) = blurred_still(256, 1920.0);
+    let plan = crate::plan::plan_frame(&p, seq, FrameRate::FPS_24.tick_of(12), RenderOptions::default(), crate::plan::DeviceCaps::ALL, &map);
+    let crate::plan::FramePlan::Layers { layers, .. } = plan else { panic!("one layer") };
+    assert!(layers[0].motion_samples.is_empty() && layers[0].frame.width == 1920, "export keeps the CPU shutter integration at full size");
+}

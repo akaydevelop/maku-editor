@@ -17,6 +17,7 @@
 //! | `project.freeform.saveArrangement` / `.restoreArrangement` / `.arrangements` / `.deleteArrangement` | saved arrangements |
 //! | `project.freeform.options` | Freeform View Options… (grid, snap, names, durations) |
 //! | `project.renameBin` | rename a bin (inline rename, undoable) |
+//! | `project.copy` / `project.cut` / `project.paste` | Copy / Cut / Paste of project items and bins (`items`, `bin`): Cut + Paste moves, Copy + Paste duplicates (a bin with its contents), one undo step per paste |
 //! | `project.selectAll` / `project.deselectAll` | select the items a bin shows (`bin`, plus the sub-bins open in List view in `expanded`; without `bin` every item in the project) / clear the Project panel selection (Cmd+A / Cmd+Shift+A with the panel focused) |
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1259,6 +1260,119 @@ fn select_all(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ------------------------------------------------------------------------------------ registry
 
+// Mod: Project panel Cut / Copy / Paste
+
+/// Items and bins taken with `project.copy` (pasted as copies, again and again) or `project.cut`
+/// (pasted once, moving them).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectClipboard {
+    pub ids: Vec<u64>,
+    pub cut: bool,
+}
+
+fn has_project_clipboard(s: &Session) -> std::result::Result<(), String> {
+    if s.state.project_clipboard.is_some() { Ok(()) } else { Err("nothing was cut or copied in the Project panel".into()) }
+}
+
+/// Whether `id` names an item of the project or a bin below its root.
+fn is_entry(pr: &Project, id: u64) -> bool {
+    pr.items.contains_key(&ItemId(id)) || (BinId(id) != pr.root.id && pr.root.find_bin(BinId(id)).is_some())
+}
+
+/// `ids` that still exist, once each, without those inside another of the bins named.
+fn top_entries(pr: &Project, ids: &[u64]) -> Vec<u64> {
+    let mut seen = BTreeSet::new();
+    let ids: Vec<u64> = ids.iter().copied().filter(|i| is_entry(pr, *i) && seen.insert(*i)).collect();
+    let inside = |id: u64, bin: u64| {
+        pr.root.find_bin(BinId(bin)).is_some_and(|b| {
+            let mut all = Vec::new();
+            b.all_items(&mut all);
+            all.contains(&ItemId(id)) || (id != bin && b.find_bin(BinId(id)).is_some())
+        })
+    };
+    ids.iter().copied().filter(|id| !ids.iter().any(|other| other != id && inside(*id, *other))).collect()
+}
+
+fn take_to_clipboard(s: &mut Session, p: &Value, cut: bool) -> Result<Value> {
+    let cmd = if cut { "project.cut" } else { "project.copy" };
+    let asked: Vec<u64> = match p.get("items").and_then(Value::as_array) {
+        Some(a) => a.iter().filter_map(Value::as_u64).collect(),
+        None => s.state.project_selection.iter().map(|i| i.0).collect(),
+    };
+    let ids = top_entries(&s.project, &asked);
+    if ids.is_empty() {
+        return Err(bad(cmd, "select items or bins in the Project panel"));
+    }
+    let n = ids.len();
+    s.state.project_clipboard = Some(ProjectClipboard { ids, cut });
+    Ok(json!({"taken": n, "cut": cut}))
+}
+
+/// A copy of project item `id` in `target` (`None`: the root): its own ids, a sequence named "… Copy".
+fn copy_item(pr: &mut Project, id: ItemId, target: Option<BinId>) -> Option<ItemId> {
+    let copy = pr.duplicate_item(id)?;
+    if copy.as_sequence().is_some() {
+        copy.name.push_str(" Copy");
+    }
+    // in Freeform view the copy gets a card of its own
+    copy.metadata.retain(|k, _| !is_freeform_key(k));
+    let copy = copy.id;
+    pr.move_to_bin(&[copy], target)?;
+    Some(copy)
+}
+
+/// A copy of `bin` (a snapshot of it, so pasting into itself ends) with its contents, in `target`.
+fn copy_bin(pr: &mut Project, bin: &Bin, target: Option<BinId>) -> BinId {
+    let copy = pr.add_bin(&bin.name, target);
+    for child in &bin.children {
+        match child {
+            BinEntry::Item(i) => {
+                copy_item(pr, *i, Some(copy));
+            }
+            BinEntry::Bin(b) => {
+                copy_bin(pr, b, Some(copy));
+            }
+        }
+    }
+    copy
+}
+
+fn project_paste(s: &mut Session, p: &Value) -> Result<Value> {
+    let Some(clip) = s.state.project_clipboard.clone() else { return Err(bad("project.paste", "nothing was cut or copied in the Project panel")) };
+    let bin = bin_p(p);
+    if bin.is_some_and(|b| s.project.root.find_bin(b).is_none()) {
+        return Err(bad("project.paste", "no such bin"));
+    }
+    let ids = top_entries(&s.project, &clip.ids);
+    if ids.is_empty() {
+        s.state.project_clipboard = None;
+        return Err(bad("project.paste", "what was cut or copied is gone"));
+    }
+    let (items, bins) = s.edit("Paste", |pr, st| {
+        let (mut items, mut bins) = (Vec::new(), Vec::new());
+        if clip.cut {
+            pr.move_to_bin(&ids.iter().map(|i| ItemId(*i)).collect::<Vec<_>>(), bin).ok_or_else(|| bad("project.paste", "no such bin"))?;
+            for id in &ids {
+                if pr.items.contains_key(&ItemId(*id)) { items.push(*id) } else { bins.push(*id) }
+            }
+        } else {
+            for id in &ids {
+                if pr.items.contains_key(&ItemId(*id)) {
+                    items.extend(copy_item(pr, ItemId(*id), bin).map(|i| i.0));
+                } else if let Some(src) = pr.root.find_bin(BinId(*id)).cloned() {
+                    bins.push(copy_bin(pr, &src, bin).0);
+                }
+            }
+        }
+        st.project_selection = items.iter().map(|i| ItemId(*i)).collect();
+        Ok((items, bins))
+    })?;
+    if clip.cut {
+        s.state.project_clipboard = None;
+    }
+    Ok(json!({"items": items, "bins": bins, "cut": clip.cut}))
+}
+
 pub(crate) fn commands() -> Vec<CommandSpec> {
     let c = |id, label, params, enabled, run| CommandSpec {
         id,
@@ -1337,6 +1451,10 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             always,
             freeform_options,
         ),
+        // Mod: Project panel Cut / Copy / Paste
+        c("project.copy", "Copy", r#"{"items":[id|binId]?}"#, always, |s, p| take_to_clipboard(s, p, false)),
+        c("project.cut", "Cut", r#"{"items":[id|binId]?}"#, always, |s, p| take_to_clipboard(s, p, true)),
+        c("project.paste", "Paste", r#"{"bin":binId|null?}"#, has_project_clipboard, project_paste),
         c("project.renameBin", "Rename Bin", r#"{"bin":binId,"name":str}"#, always, rename_bin),
         c("project.selectAll", "Select All Project Items", r#"{"bin":binId?,"expanded":[binId]?}"#, always, select_all),
         c("project.deselectAll", "Deselect All Project Items", "{}", always, |s, _| {

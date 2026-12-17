@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::shortcuts::{CommandInfo, DroppedKey, Shortcuts};
-use craft::keymap::{Active, Chord, CommandRef, Lookup, Platform, Trigger};
+use craft_keymap::{Active, Chord, CommandRef, Lookup, Platform, Trigger};
 use serde_json::json;
 
 fn temp_dir(tag: &str) -> std::path::PathBuf {
@@ -366,8 +366,8 @@ fn a_cancelled_preview_keeps_control_edits_and_saves_none_of_its_own() {
     let mut s = Session::default();
     s.shortcuts.set_dir(&dir);
     let (mut copy, _, _) = s.shortcuts.editing_copy();
-    let dialog_key = craft::keymap::Binding::new(Trigger::parse("Cmd+Alt+Shift+Y").unwrap());
-    copy.assign(&CommandRef::new("edit.redo"), dialog_key, craft::keymap::Policy::Steal).unwrap();
+    let dialog_key = craft_keymap::Binding::new(Trigger::parse("Cmd+Alt+Shift+Y").unwrap());
+    copy.assign(&CommandRef::new("edit.redo"), dialog_key, craft_keymap::Policy::Steal).unwrap();
     s.shortcuts.preview(&copy);
     assert!(s.shortcuts.for_command("edit.redo").iter().any(|b| b.0 == norm("Cmd+Alt+Shift+Y")), "the preview is in force");
     s.execute("shortcuts.set", json!({"command": "sequence.addEdit", "keys": "Cmd+Shift+B"})).unwrap();
@@ -389,8 +389,8 @@ fn an_accepted_dialog_keeps_control_edits_made_while_it_was_open() {
     let mut s = Session::default();
     s.shortcuts.set_dir(&dir);
     let (mut copy, _, _) = s.shortcuts.editing_copy();
-    let dialog_key = craft::keymap::Binding::new(Trigger::parse("Cmd+Alt+Shift+Y").unwrap());
-    copy.assign(&CommandRef::new("edit.redo"), dialog_key, craft::keymap::Policy::Steal).unwrap();
+    let dialog_key = craft_keymap::Binding::new(Trigger::parse("Cmd+Alt+Shift+Y").unwrap());
+    copy.assign(&CommandRef::new("edit.redo"), dialog_key, craft_keymap::Policy::Steal).unwrap();
     s.shortcuts.preview(&copy);
     s.execute("shortcuts.set", json!({"command": "sequence.addEdit", "keys": "Cmd+Shift+B"})).unwrap();
     s.shortcuts.accept(copy, None);
@@ -541,7 +541,7 @@ fn default_keymaps_have_no_conflicts_on_any_platform() {
     // `⌃T`/`⌘T` ended up on the same Ctrl key; CI only ran on macOS, so nobody saw it.
     // Only a Clash is a conflict: a panel key over an application key is a Shadow, an override.
     let clashes = |s: &Session, p: Platform| {
-        s.shortcuts.keymap_for(p).conflicts().into_iter().filter(|c| c.kind == craft::keymap::ConflictKind::Clash).collect::<Vec<_>>()
+        s.shortcuts.keymap_for(p).conflicts().into_iter().filter(|c| c.kind == craft_keymap::ConflictKind::Clash).collect::<Vec<_>>()
     };
     let s = Session::default();
     for p in [Platform::Mac, Platform::Windows, Platform::Linux] {
@@ -571,20 +571,20 @@ fn with_export(mut s: Shortcuts) -> Shortcuts {
 
 /// A set in which `(command, keys)` each have exactly these keys, as craft-keymap text named `name`.
 fn set_json(name: &str, keys: &[(&str, &[&str])]) -> String {
-    let mut overrides = craft::keymap::Overrides::new();
+    let mut overrides = craft_keymap::Overrides::new();
     for (command, keys) in keys {
         overrides.insert(CommandRef::new(*command).key(), keys.iter().map(|k| norm(k)).collect::<Vec<_>>());
     }
-    let mut profiles = craft::keymap::Profiles::default();
-    let builtins = [(crate::shortcuts::DEFAULT_PRESET, craft::keymap::Overrides::new())];
+    let mut profiles = craft_keymap::Profiles::default();
+    let builtins = [(crate::shortcuts::DEFAULT_PRESET, craft_keymap::Overrides::new())];
     profiles.save_as(name, overrides, &builtins).unwrap();
     profiles.export(name, &builtins).unwrap()
 }
 
 /// `profiles.json` in `dir` with `sets`, the last of them in use.
 fn write_profiles(dir: &std::path::Path, sets: &[(&str, &[(&str, &[&str])])]) {
-    let builtins = [(crate::shortcuts::DEFAULT_PRESET, craft::keymap::Overrides::new())];
-    let mut profiles = craft::keymap::Profiles::default();
+    let builtins = [(crate::shortcuts::DEFAULT_PRESET, craft_keymap::Overrides::new())];
+    let mut profiles = craft_keymap::Profiles::default();
     for (name, keys) in sets {
         profiles.import(&set_json(name, keys), &builtins).unwrap();
         profiles.select(name, &builtins).unwrap();
@@ -724,7 +724,7 @@ fn only_the_control_key_leaves_a_command_that_also_has_the_command_key() {
         let s = with_export(Shortcuts::for_platform(platform));
         let (cleaned, dropped) = s.set_text(&text).unwrap();
         assert_eq!(dropped, [lost("Mine", "markers.addRangeInOut", "Ctrl+M", "mode.export")], "{platform:?}");
-        let mut profiles = craft::keymap::Profiles::default();
+        let mut profiles = craft_keymap::Profiles::default();
         profiles.import(&cleaned, &[]).unwrap();
         let (_, overrides) = profiles.sets().iter().find(|(n, _)| n.as_str() == "Mine").unwrap();
         let keys = overrides.get(&CommandRef::new("markers.addRangeInOut").key()).unwrap().to_vec();
@@ -779,7 +779,7 @@ fn builtin_sets_leave_command_keys_alone_off_macos() {
         assert_eq!(runs(&s, "Cmd+R", None, platform).as_deref(), Some("clip.speedDuration"), "{platform:?}");
         for name in crate::shortcuts::BUILTIN_PRESETS {
             s.load_preset(name).unwrap();
-            let clashes: Vec<_> = s.keymap_for(platform).conflicts().into_iter().filter(|c| c.kind == craft::keymap::ConflictKind::Clash).collect();
+            let clashes: Vec<_> = s.keymap_for(platform).conflicts().into_iter().filter(|c| c.kind == craft_keymap::ConflictKind::Clash).collect();
             assert!(clashes.is_empty(), "{platform:?} {name}: {:?}", clashes.first().map(|c| (&c.a.0.id, &c.b.0.id)));
         }
     }

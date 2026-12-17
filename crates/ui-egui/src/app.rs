@@ -4,6 +4,7 @@ use super::audio::{AUDIO_RETRY_S, AUDIO_STALL_S};
 use super::gpu::{gpu_compositor_unsupported, plan_side};
 use super::*;
 
+pub(crate) mod access_gate;
 pub(crate) mod control;
 mod files;
 mod frame;
@@ -26,6 +27,8 @@ impl FilmcraftApp {
 
     /// The app around `frames`, a frame server it shares: Help's private Source monitor shares the window's.
     pub(crate) fn with_frames(mut session: Session, frames: Arc<FrameServer>, ctx: &egui::Context) -> Self {
+        maku_ui_panels::set_translator(crate::i18n::t);
+        maku_ui_widgets::set_translator(crate::i18n::t);
         session.shortcuts.register_external(menus::external_commands());
         session.shortcuts.register_fixed(crate::framework::fixed_overrides());
         let offer_recovery = !session.recovery_candidates().is_empty();
@@ -142,6 +145,8 @@ impl FilmcraftApp {
             ui_error: None,
             graphics_notice: None,
             agent_control: Default::default(),
+            // Mod: when the control channel may keep the access tree on
+            access_gate: Default::default(),
             external_change: Default::default(),
             start_menu: Default::default(),
             notice: None,
@@ -155,6 +160,7 @@ impl FilmcraftApp {
             timeline_view_last: None,
             fps: 60.0,
             last_time: 0.0,
+            ui_timings: Default::default(),
             tl: Default::default(),
             meters: Default::default(),
             media_search: Default::default(),
@@ -368,16 +374,16 @@ impl FilmcraftApp {
     /// Background queues and idempotent deadlines that are safe on every logic call.
     fn logic_background(&mut self, ctx: &egui::Context, now: f64) {
         self.frames.set_context(ctx);
-        self.frames.pump(std::time::Duration::from_millis(if self.playback.playing { 24 } else { 40 }));
+        let playing = self.playback.playing || self.source_playback.clock.playing;
+        if !input_before_render(ctx, playing) {
+            self.pump_frames(playing);
+        }
         self.session.poll_persistence();
         panels::trim_monitor::advance_at(self, now);
         if self.session.trim_play.active() {
             ctx.request_repaint();
         }
-        if self.session.persistence.is_some() && self.session.is_dirty() {
-            // Keep polling the auto-save worker (status, "also save the project" results) while hidden.
-            ctx.request_repaint_after(std::time::Duration::from_secs(1));
-        }
+        self.schedule_autosave_poll(ctx, now);
         self.sync_pool();
         // a frame server rebuilt by sync_pool (another project opened) gets its wake-up now: no
         // poll asks for the next frame, so its finished frames would wait for the mouse (#2438 review)
@@ -387,6 +393,67 @@ impl FilmcraftApp {
         updates_ui::tick(self, ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.tick_media_refresh(ctx, now);
+    }
+
+    /// Schedule a repaint only when the recovery journal or next autosave is actually due,
+    /// avoiding 1 Hz wakeups while the project is merely dirty and idle.
+    fn schedule_autosave_poll(&self, ctx: &egui::Context, now: f64) {
+        #[derive(Clone, Default)]
+        struct PollState {
+            interval_minutes: u32,
+            auto_saves_written: u64,
+            revision_at_autosave: Option<u64>,
+            next_due: Option<f64>,
+            journal_rev: u64,
+            journal_wait_start: f64,
+        }
+        let Some(p) = self.session.persistence.as_ref() else { return };
+        let prefs = &self.session.prefs.auto_save;
+        let interval = f64::from(prefs.interval_minutes.max(1)) * 60.0;
+        let dirty = self.session.is_dirty();
+        let revision = self.session.revision;
+        let written = p.status.auto_saves_written;
+        let journaled = p.status.journaled_revision;
+        let delay = ctx.data_mut(|d| {
+            let st = d.get_temp_mut_or_default::<PollState>(egui::Id::unique("filmcraft.autosavePoll"));
+            if st.interval_minutes != prefs.interval_minutes || st.next_due.is_none() {
+                st.interval_minutes = prefs.interval_minutes;
+                st.next_due = Some(now + interval);
+            }
+            if st.auto_saves_written != written {
+                st.auto_saves_written = written;
+                st.revision_at_autosave = Some(revision);
+                st.next_due = Some(now + interval);
+            }
+            if !dirty {
+                return None;
+            }
+            if prefs.recovery_journal && journaled != revision {
+                if st.journal_rev != revision {
+                    st.journal_rev = revision;
+                    st.journal_wait_start = now;
+                }
+                let max_wait = f64::from(prefs.recovery_interval_seconds.max(1)) + 2.0;
+                if now - st.journal_wait_start <= max_wait {
+                    return Some(std::time::Duration::from_secs(1));
+                }
+            }
+            if !prefs.enabled || st.revision_at_autosave == Some(revision) {
+                return None;
+            }
+            let due = st.next_due.unwrap_or(now + interval);
+            if now <= due {
+                Some(std::time::Duration::from_secs_f64((due - now + 0.25).clamp(0.5, interval + 0.25)))
+            } else if now - due <= 5.0 {
+                Some(std::time::Duration::from_secs(1))
+            } else {
+                st.next_due = Some(now + interval);
+                Some(std::time::Duration::from_secs_f64(interval + 0.25))
+            }
+        });
+        if let Some(delay) = delay {
+            ctx.request_repaint_after(delay);
+        }
     }
 
     /// Apply engine events that change the active sequence/view, toast or project.
@@ -464,6 +531,10 @@ impl FilmcraftApp {
         self.poll_jobs(ctx);
     }
 
+    fn pump_frames(&self, playing: bool) {
+        self.frames.pump(std::time::Duration::from_millis(if playing { 24 } else { 40 }));
+    }
+
     /// Draw one real UI pass. Establish the UI clock offset once, run first-pass input handling
     /// and draw panels under a panic guard.
     fn ui_inner(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -482,6 +553,7 @@ impl FilmcraftApp {
         }
         let tag = i18n::bcp47(i18n::lang());
         frame.set_ui_language(Some(tag.as_str()));
+        self.auto.begin_frame();
         if self.heavy.is_some() {
             self.heavy_screen(ui);
             return;
@@ -551,9 +623,24 @@ impl FilmcraftApp {
         {
             ctx.request_repaint_after(delay);
         }
+        // Composite into the existing texture after panel interactions have had their turn.
+        self.finish_program_picture();
+        if !ctx.will_discard() && input_before_render(&ctx, self.playback.playing || self.source_playback.clock.playing) {
+            self.pump_frames(true);
+        }
         // Answers the input waiters and issues the screenshots of the pass.
         self.control_after_pass(&ctx);
     }
+}
+
+fn input_before_render(ctx: &egui::Context, playing: bool) -> bool {
+    playing
+        && ctx.input(|i| {
+            i.viewport().visible() != Some(false)
+                && i.events.iter().any(|event| {
+                    matches!(event, egui::Event::PointerButton { .. } | egui::Event::Key { .. } | egui::Event::PointerMoved(_) | egui::Event::MouseWheel { .. })
+                })
+        })
 }
 
 impl eframe::App for FilmcraftApp {
@@ -572,7 +659,10 @@ impl eframe::App for FilmcraftApp {
 
     /// Eframe's hidden logic callback: run the logic pass. The root window's close path runs last.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Mod: timed for perf.stats
+        let started = self.clock_start.elapsed();
         self.logic_inner(ctx);
+        crate::perf::UiTimings::blend(&mut self.ui_timings.logic_ms, (self.clock_start.elapsed() - started).as_secs_f64() * 1000.0);
         crate::framework::close_path(ctx, self);
     }
 
@@ -599,8 +689,27 @@ impl eframe::App for FilmcraftApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         #[cfg(not(target_arch = "wasm32"))]
         crate::framework::before_ui(&ui.ctx().clone(), frame);
+        // Mod: whether this pass builds the access tree, for the gate that turns it off between control requests
+        self.observe_access_tree(ui);
+        // Mod: timed for perf.stats
+        let started = self.clock_start.elapsed();
         self.ui_inner(ui, frame);
+        crate::perf::UiTimings::blend(&mut self.ui_timings.ui_ms, (self.clock_start.elapsed() - started).as_secs_f64() * 1000.0);
         #[cfg(not(target_arch = "wasm32"))]
         self.pump_file_panels(ui.ctx(), frame);
+    }
+}
+
+#[cfg(test)]
+mod render_order_tests {
+    #[test]
+    fn playback_input_takes_precedence_over_rendering() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput { events: vec![egui::Event::PointerMoved(egui::pos2(10.0, 10.0))], ..Default::default() };
+        let _ = ctx.run_ui(input, |ui| {
+            assert!(super::input_before_render(ui.ctx(), true));
+            assert!(!super::input_before_render(ui.ctx(), false));
+        });
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| assert!(!super::input_before_render(ui.ctx(), true)));
     }
 }

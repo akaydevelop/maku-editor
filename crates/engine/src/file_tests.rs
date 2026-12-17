@@ -427,7 +427,8 @@ fn an_outside_write_changes_the_disk_stamp_but_our_own_save_does_not() {
 }
 
 /// The Demo Project's name, which its auto-save versions are named after.
-const DEMO: &str = "FilmCraft – Demo Project";
+// Mod: the Demo Project is named "Maku Editor – Demo Project" (see demo.rs)
+const DEMO: &str = "Maku Editor – Demo Project";
 
 fn snapshot_session(tag: &str) -> (Session, std::path::PathBuf) {
     let d = std::env::temp_dir().join(format!("fc-{tag}-{}", std::process::id()));

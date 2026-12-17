@@ -556,8 +556,8 @@ fn gpu_effect_stage_compiler_failure_falls_back_to_cpu() {
     eprintln!("compiler failure: {error:?}");
     assert!(matches!(error, Some(wgpu::Error::Internal { .. })), "expected an internal error, got {error:?}");
 
-    let mut c = GpuCompositor::with_fx_source(&dev, &q, UNCOMPILABLE);
-    assert!(c.fx.is_none(), "the effect stage built from a shader that doesn't compile");
+    let mut c = GpuCompositor::with_fx_source(&dev, &q, Some(UNCOMPILABLE));
+    assert_eq!(c.fx.as_ref().unwrap().pipeline_count(), 0);
     let ops = vec![FxOp::eval(&effect("tint", &[("amount", fl(70.0))]), &cx(Tick::ZERO, 1.0), 64, 32).expect("tint")];
     let plan = FramePlan::Layers {
         width: 64,
@@ -569,9 +569,35 @@ fn gpu_effect_stage_compiler_failure_falls_back_to_cpu() {
     };
     let cpu = execute_cpu(&plan).over_black_rgba8();
     c.composite(&plan);
+    let stage = c.fx.as_ref().unwrap();
+    assert_eq!(stage.pipeline_count(), 1);
+    assert!(!stage.has_source_pipeline());
+
     let (_, _, gpu) = c.read_output().expect("readback");
     let (p99, mean, _) = stats8(&cpu, &gpu, &interior(&plan));
     assert!(p99 <= 6 && mean < 1.5, "p99 {p99}, mean {mean}");
+}
+
+#[test]
+fn gpu_effect_pipelines_compile_only_for_used_families() {
+    let Some((dev, q)) = device() else {
+        return;
+    };
+    let mut compositor = GpuCompositor::new(&dev, &q);
+    let (w, h) = (64, 32);
+    let frame = VideoFrame::rgba_f32(w, h, picture(w, h));
+    let stage = compositor.fx.as_ref().unwrap();
+    assert_eq!(stage.pipeline_count(), 0);
+    assert!(!stage.has_source_pipeline());
+
+    for (id, params, count) in [("tint", vec![("amount", fl(70.0))], 1), ("tint", vec![("amount", fl(30.0))], 1), ("horizontal_flip", vec![], 2)] {
+        let op = FxOp::eval(&effect(id, &params), &cx(Tick::ZERO, 1.0), w as usize, h as usize).expect(id);
+        let fx = LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] };
+        compositor.effect_image(&frame, &fx).expect(id);
+        let stage = compositor.fx.as_ref().unwrap();
+        assert_eq!(stage.pipeline_count(), count);
+        assert!(stage.has_source_pipeline());
+    }
 }
 
 fn effects_match_cpu_exactly(dev: &wgpu::Device, q: &wgpu::Queue) {
@@ -913,6 +939,7 @@ fn gpu_effect_layers_match_cpu_plan() {
                     blend: Blend::Normal,
                     fx: Some(Arc::new(LayerFx { size: (320, 180), decimation: 2, turns: 0, ops: ops(&chain_c, 320, 180, 0.5) })),
                     input: None,
+                    motion_samples: Vec::new(),
                 },
                 PlanLayer {
                     frame: ramp.clone(),
@@ -921,6 +948,7 @@ fn gpu_effect_layers_match_cpu_plan() {
                     blend: mode,
                     fx: Some(Arc::new(LayerFx { size: (160, 120), decimation: 1, turns: 0, ops: ops(&chain_a, 160, 120, 1.0) })),
                     input: None,
+                    motion_samples: Vec::new(),
                 },
                 PlanLayer::new(ramp.clone(), Affine::translate(10.0, 20.0), 0.5, Blend::Normal),
                 PlanLayer {
@@ -930,6 +958,7 @@ fn gpu_effect_layers_match_cpu_plan() {
                     blend: mode,
                     fx: Some(Arc::new(LayerFx { size: (320, 180), decimation: 1, turns: 0, ops: ops(&chain_b, 320, 180, 1.0) })),
                     input: None,
+                    motion_samples: Vec::new(),
                 },
             ],
         };

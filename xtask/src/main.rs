@@ -72,6 +72,13 @@ const LAYERS: &[(&str, u8)] = &[
     ("format", 3),
     ("engine", 4),
     ("platform", 5),
+    ("ui-theme", 5),
+    ("maku-ui-panels", 5),
+    ("maku-ui-widgets", 5),
+    ("maku-ui-dialogs", 5),
+    ("maku-ui-audio", 5),
+    ("maku-ui-timeline", 5),
+    ("maku-ui-color", 5),
     ("ui-egui", 5),
     ("automation", 5),
     ("filmcraft", 6),
@@ -96,6 +103,17 @@ const SAME_LAYER: &[(&str, &str)] = &[
     ("gpu", "render"),
     ("cli", "filmcraft"),
     ("tts", "tts-text"),
+    ("ui-egui", "ui-theme"),
+    ("ui-egui", "maku-ui-panels"),
+    ("ui-egui", "maku-ui-audio"),
+    ("ui-egui", "maku-ui-timeline"),
+    ("ui-egui", "maku-ui-color"),
+    ("maku-ui-panels", "ui-theme"),
+    ("maku-ui-panels", "maku-ui-widgets"),
+    ("ui-egui", "maku-ui-widgets"),
+    ("ui-egui", "maku-ui-dialogs"),
+    ("maku-ui-widgets", "ui-theme"),
+    ("maku-ui-dialogs", "maku-ui-widgets"),
 ];
 
 /// Crates that must not appear below L5 (UI toolkits, windowing, OS audio/menus).
@@ -244,7 +262,17 @@ fn run(cmd: &mut Command) -> Result<(), String> {
 }
 
 /// Crates above L4 that must also build for the web.
-const WEB_CRATES: &[&str] = &["filmcraft-ui-egui", "filmcraft-web"];
+const WEB_CRATES: &[&str] = &[
+    "filmcraft-ui-theme",
+    "maku-ui-color",
+    "maku-ui-timeline",
+    "maku-ui-audio",
+    "maku-ui-panels",
+    "maku-ui-widgets",
+    "maku-ui-dialogs",
+    "filmcraft-ui-egui",
+    "filmcraft-web",
+];
 
 fn wasm() -> Result<(), String> {
     let md = metadata()?;

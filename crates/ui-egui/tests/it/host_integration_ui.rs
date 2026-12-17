@@ -75,7 +75,7 @@ fn saved_project() -> (tempfile::TempDir, String, FilmcraftApp) {
     let mut session = Session::default();
     session.execute("file.openDemoProject", json!({})).unwrap();
     session.execute("file.saveAs", json!({"path": path})).unwrap();
-    (dir, path, FilmcraftApp::new(session))
+    (dir, path, FilmcraftApp::new(session, &egui::Context::default()))
 }
 
 fn other_program_saves(path: &str) -> Session {
@@ -163,7 +163,7 @@ fn fake_start_menu(status: Rc<Cell<Status>>, adds: Rc<Cell<u32>>, offer_on_first
 fn the_start_menu_offer_is_a_notice_made_once_and_never_to_an_agent_session() {
     let status = Rc::new(Cell::new(Status::NotAdded));
     let adds = Rc::new(Cell::new(0));
-    let mut app = FilmcraftApp::new(Session::default());
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     app.hooks.start_menu = Some(fake_start_menu(status.clone(), adds.clone(), true));
     let mut d = Driver::new(app);
     d.frames(2);
@@ -175,7 +175,7 @@ fn the_start_menu_offer_is_a_notice_made_once_and_never_to_an_agent_session() {
     assert!(d.app().session.prefs.general.start_menu_offer_answered, "and is not asked again");
 
     // Add to Start menu
-    let mut app = FilmcraftApp::new(Session::default());
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     app.hooks.start_menu = Some(fake_start_menu(Rc::new(Cell::new(Status::NotAdded)), adds.clone(), true));
     let mut d = Driver::new(app);
     d.click("startMenuOffer.add");
@@ -183,20 +183,20 @@ fn the_start_menu_offer_is_a_notice_made_once_and_never_to_an_agent_session() {
     assert!(d.ids("startMenuOffer").is_empty());
 
     // non-release build (offer_on_first_start = false): no offer
-    let mut app = FilmcraftApp::new(Session::default());
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     app.hooks.start_menu = Some(fake_start_menu(Rc::new(Cell::new(Status::NotAdded)), adds.clone(), false));
     let mut d = Driver::new(app);
     assert!(d.ids("startMenuOffer").is_empty(), "never offered on dev builds");
 
     // started with --control: no offer
-    let mut app = FilmcraftApp::new(Session::default());
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     app.hooks.start_menu = Some(fake_start_menu(Rc::new(Cell::new(Status::NotAdded)), adds.clone(), true));
     app.control_status = Some(filmcraft_ui_egui::ControlStatus { port: 9999, error: None });
     let mut d = Driver::new(app);
     assert!(d.ids("startMenuOffer").is_empty(), "never offered to an agent's own session");
 
     // a copy that is already in the Start menu is not asked
-    let mut app = FilmcraftApp::new(Session::default());
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     app.hooks.start_menu = Some(fake_start_menu(Rc::new(Cell::new(Status::Added)), adds, true));
     let mut d = Driver::new(app);
     assert!(d.ids("startMenuOffer").is_empty());
@@ -205,7 +205,7 @@ fn the_start_menu_offer_is_a_notice_made_once_and_never_to_an_agent_session() {
 #[test]
 fn the_start_menu_commands_work_without_the_gui_and_say_so_when_unavailable() {
     let adds = Rc::new(Cell::new(0));
-    let mut app = FilmcraftApp::new(Session::default());
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     app.hooks.start_menu = Some(fake_start_menu(Rc::new(Cell::new(Status::NotAdded)), adds.clone(), false));
     let mut d = Driver::new(app);
     let reply = d.exec("app.addToStartMenu", json!({}));
@@ -215,7 +215,7 @@ fn the_start_menu_commands_work_without_the_gui_and_say_so_when_unavailable() {
     let reply = d.exec("app.removeFromStartMenu", json!({}));
     assert_eq!(reply["result"]["status"], "notAdded");
 
-    let mut d = Driver::new(FilmcraftApp::new(Session::default()));
+    let mut d = Driver::new(FilmcraftApp::new(Session::default(), &egui::Context::default()));
     let reply = d.exec("app.addToStartMenu", json!({}));
     assert_eq!(reply["ok"], json!(false), "no host: an honest error, not a success");
 }
@@ -227,7 +227,7 @@ fn letting_agents_control_the_window_starts_and_stops_the_listener() {
     let log = events.clone();
     let stopped = events.clone();
     let tx_slot = agent_tx.clone();
-    let mut app = FilmcraftApp::new(Session::default());
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     app.hooks.agent_control = Some(AgentHost {
         start: Box::new(move |_ctx| {
             log.borrow_mut().push("start");
@@ -267,7 +267,7 @@ fn letting_agents_control_the_window_starts_and_stops_the_listener() {
 fn a_listener_that_cannot_start_is_reported_and_not_retried_every_frame() {
     let tries = Rc::new(Cell::new(0));
     let counted = tries.clone();
-    let mut app = FilmcraftApp::new(Session::default());
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     app.hooks.agent_control = Some(AgentHost {
         start: Box::new(move |_ctx| {
             counted.set(counted.get() + 1);

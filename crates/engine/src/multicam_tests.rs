@@ -1044,10 +1044,10 @@ fn camera_keys_cut_and_select() {
     s.execute("multicam.selectCamera2", json!({})).unwrap();
     assert_eq!(v1(&s), [(0, 1), (30, 2)]);
     // the keys are bound by default
-    let platform = craft::keymap::Platform::current();
+    let platform = craft_keymap::Platform::current();
     let bound = |id: &str, keys: &str| {
-        let want = craft::keymap::Trigger::parse(keys).unwrap().effective(platform).portable();
-        s.shortcuts.for_command(id).iter().any(|b| craft::keymap::Trigger::parse(&b.0).is_ok_and(|t| t.effective(platform).portable() == want))
+        let want = craft_keymap::Trigger::parse(keys).unwrap().effective(platform).portable();
+        s.shortcuts.for_command(id).iter().any(|b| craft_keymap::Trigger::parse(&b.0).is_ok_and(|t| t.effective(platform).portable() == want))
     };
     assert!(bound("multicam.selectCamera1", "1"));
     assert!(bound("multicam.cutToCamera2", "Ctrl+2"));

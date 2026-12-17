@@ -104,12 +104,9 @@ fn the_save_prompt_saves_a_never_saved_project_in_a_browser() {
         let project = format!("/projects/{}.fcproj", d.app().session.project.name);
         let epoch = d.app().session.document_epoch;
         let start = |d: &mut Driver| {
-            if command == "closeProject" {
-                d.ok("ui.menu.invoke", json!({"id": "file.closeProject"}));
-            } else {
-                d.click("header.home");
-                d.click(&format!("home.file.{command}"));
-            }
+            // Mod: Maku's start page has no `home.file.*` cards (see `import_mode`), so each command
+            // starts from its File menu row; the prompt asked about is the same.
+            d.ok("ui.menu.invoke", json!({"id": format!("file.{command}")}));
             d.frames(3);
             if command == "newProject" {
                 // a browser has no folder to choose

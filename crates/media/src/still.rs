@@ -9,12 +9,13 @@
 
 use std::sync::Arc;
 
-use filmcraft_frame::VideoFrame;
+use filmcraft_frame::{PixelData, VideoFrame, linear_premul_to_srgb8};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick};
 use image::ImageDecoder;
 use image::metadata::Orientation;
+use rayon::prelude::*;
 
-use crate::{FrameRequest, MediaError, MediaInfo, MediaKind, MediaSource, Result, VideoStreamInfo};
+use crate::{FrameCache, FrameRequest, MediaError, MediaInfo, MediaKind, MediaSource, Result, VideoStreamInfo};
 
 pub mod dng;
 pub mod exr;
@@ -253,6 +254,8 @@ pub fn probe_geometry_reader(name: &str, r: &dyn crate::ByteReader) -> Option<(u
 pub struct StillSource {
     info: MediaInfo,
     frame: Arc<VideoFrame>,
+    previews: FrameCache<usize>,
+    preview_build: std::sync::Mutex<()>,
     /// The EXIF Orientation the decoder applied to this picture (see [`Raster::orientation`]).
     orientation: Orientation,
 }
@@ -300,7 +303,40 @@ impl StillSource {
             drop_frame_timecode: false,
             file_size: Some(file_size),
         };
-        Self { info, frame: Arc::new(VideoFrame::rgba8(w, h, rgba)), orientation: Orientation::NoTransforms }
+        Self::new(info, VideoFrame::rgba8(w, h, rgba))
+    }
+
+    fn new(info: MediaInfo, frame: VideoFrame) -> Self {
+        Self { info, frame: Arc::new(frame), previews: FrameCache::new(80 << 20), preview_build: Default::default(), orientation: Orientation::NoTransforms }
+    }
+
+    fn preview_decimation(&self, scale: f32) -> usize {
+        let long = self.frame.width.max(self.frame.height) as usize;
+        let short = self.frame.width.min(self.frame.height) as usize;
+        if !crate::cancel::preview() || (long <= 3840 && long * short <= 4_194_304) || short < 2 {
+            return 1;
+        }
+        let target = (long as f32 * scale.clamp(1.0 / 64.0, 1.0)).max(1.0);
+        let mut n = 1;
+        // Round to powers of two so zooming can reuse levels. Cap the cached frame even
+        // when a large source is zoomed in, since monitors need only display resolution.
+        while n * 2 <= short && ((long / (n * 2)) as f32 >= target || long / n > 4096 || (long / n) * (short / n) > 4_194_304) {
+            n *= 2;
+        }
+        n
+    }
+
+    fn build_preview(&self, n: usize) -> Arc<VideoFrame> {
+        let (w, h, linear) = self.frame.to_linear_f32_decimated(n);
+        let data = match &self.frame.data {
+            PixelData::Rgba8(_) => {
+                let mut rgba = vec![0; linear.len()];
+                linear.par_chunks(4096).zip(rgba.par_chunks_mut(4096)).for_each(|(src, dst)| linear_premul_to_srgb8(src, dst));
+                PixelData::Rgba8(Arc::new(rgba))
+            }
+            _ => PixelData::RgbaF32(Arc::new(linear)),
+        };
+        Arc::new(VideoFrame { width: w as u32, height: h as u32, data, ..(*self.frame).clone() })
     }
 }
 
@@ -311,10 +347,67 @@ impl MediaSource for StillSource {
     fn still_orientation(&self) -> Orientation {
         self.orientation
     }
-    fn video_frame(&self, _req: FrameRequest) -> Result<Arc<VideoFrame>> {
-        Ok(self.frame.clone())
+    fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>> {
+        let n = self.preview_decimation(req.scale);
+        if n == 1 {
+            return Ok(self.frame.clone());
+        }
+        if let Some(frame) = self.previews.get(&n) {
+            return Ok(frame);
+        }
+        // Monitor workers can request the same still simultaneously during preroll.
+        // A Rayon worker must stay free to run the current builder's filter tasks.
+        let _build =
+            if rayon::current_thread_index().is_none() { Some(self.preview_build.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) } else { None };
+        self.previews.get_or_insert_with(n, || Ok(self.build_preview(n)))
     }
     fn audio(&self, _start: i64, _frames: usize, _sample_rate: u32) -> Result<filmcraft_frame::AudioBuffer> {
         Err(MediaError::NoStream("audio"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_still_reuses_one_frame_for_a_24_megapixel_playback_run() {
+        let src = StillSource::from_rgba("photo.png", 6000, 4000, [48, 92, 170, 255].repeat(6000 * 4000), false, 0);
+        let request = |i| FrameRequest { time: FrameRate::FPS_24.tick_of(i), scale: 0.25 };
+        crate::cancel::with_preview(|| {
+            let start = std::time::Instant::now();
+            let first = src.video_frame(request(0)).unwrap();
+            let cold = start.elapsed();
+            assert_eq!((first.width, first.height), (1500, 1000));
+            let start = std::time::Instant::now();
+            for i in 1..=240 {
+                let frame = src.video_frame(request(i)).unwrap();
+                assert!(Arc::ptr_eq(&first, &frame));
+            }
+            eprintln!("24 MP still, first resize {cold:?}, 240 cached requests {:?}", start.elapsed());
+        });
+        assert_eq!(src.video_frame(request(0)).unwrap().width, 6000);
+    }
+
+    #[test]
+    fn large_still_reuses_preview_across_timeline_times_and_keeps_original_for_export() {
+        let src = StillSource::from_rgba("wide.png", 8192, 32, [255, 0, 0, 255].repeat(8192 * 32), false, 0);
+        let first = FrameRequest { time: Tick::ZERO, scale: 0.23 };
+        let later = FrameRequest { time: FrameRate::FPS_29_97.tick_of(5), scale: 0.25 };
+
+        let a = crate::cancel::with_preview(|| src.video_frame(first)).unwrap();
+        let b = crate::cancel::with_preview(|| src.video_frame(later)).unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
+        assert!(a.width < 8192 && a.height < 32);
+        assert_eq!(a.width * 32, a.height * 8192);
+        assert_eq!(&a.to_rgba8()[..4], &[255, 0, 0, 255]);
+
+        let full_request = FrameRequest::full(Tick::ZERO);
+        let zoomed = crate::cancel::with_preview(|| src.video_frame(full_request)).unwrap();
+        assert!(zoomed.width > a.width && zoomed.width < 8192);
+
+        let export = src.video_frame(first).unwrap();
+        assert_eq!((export.width, export.height), (8192, 32));
+        assert!(Arc::ptr_eq(&export, &src.video_frame(full_request).unwrap()));
     }
 }

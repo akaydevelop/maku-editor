@@ -790,16 +790,6 @@ async fn cli_mcp(a: &Args) {
     }
 }
 
-fn relevant_queue_items<'a>(result: &'a Value) -> Vec<&'a Value> {
-    let items: Vec<&Value> = result.get("items").and_then(Value::as_array).into_iter().flatten().collect();
-    if let Some(ids) = result.get("added").and_then(Value::as_array)
-        && items.iter().any(|i| i.get("id").is_some())
-    {
-        return items.into_iter().filter(|i| i.get("id").is_some_and(|id| ids.contains(id))).collect();
-    }
-    items
-}
-
 /// Plain `mcp`: the app's data folder (its connection file, token and settings), the closed-app
 /// override, the app beside this CLI to start, and the headless session for calls without the window.
 fn live_config(a: &Args, when_closed: Option<filmcraft_automation::live::WhenAppClosed>) -> filmcraft_automation::live::LiveConfig {

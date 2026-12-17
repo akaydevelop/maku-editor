@@ -24,15 +24,16 @@ struct Spot {
     at: Tick,
     /// Cmd (Ctrl off macOS) is held: the drop inserts.
     cmd: bool,
+    alt: bool,
 }
 
 impl Spot {
     fn of_hover<P>(hover: &DropHover<'_, P>) -> Self {
-        Spot { track: hover.track, new_track: hover.new_track, at: hover.at, cmd: hover.mods.cmd }
+        Spot { track: hover.track, new_track: hover.new_track, at: hover.at, cmd: hover.mods.cmd, alt: hover.mods.alt }
     }
 
     fn of_drop<P>(drop: &TimelineDrop<P>) -> Self {
-        Spot { track: drop.track, new_track: drop.new_track, at: drop.at, cmd: drop.mods.cmd }
+        Spot { track: drop.track, new_track: drop.new_track, at: drop.at, cmd: drop.mods.cmd, alt: drop.mods.alt }
     }
 }
 
@@ -245,6 +246,17 @@ pub(crate) fn rule(app: &FilmcraftApp) -> impl Fn(&DropHover<'_, DragPayload>) -
     move |hover| {
         let seq = app.session.active_sequence()?;
         let spot = Spot::of_hover(hover);
+        if (spot.alt && matches!(hover.payload, DragPayload::Source(_))
+            || spot.alt
+                && match hover.payload {
+                    DragPayload::Item(items) => items.len() == 1,
+                    DragPayload::Files(paths) => paths.len() == 1,
+                    _ => false,
+                })
+            && let Some(l) = landing(seq, &spot)
+        {
+            return (!l.locked).then(|| DropPreview::outline(l.track, TimeRange::new(l.start, l.end - l.start)));
+        }
         match hover.payload {
             DragPayload::Item(items) => item_preview(app, seq, &spot, *items.first()?, None),
             DragPayload::Source(source) => item_preview(app, seq, &spot, source.item, Some(*source)),
@@ -435,7 +447,14 @@ pub(crate) fn files_rule(app: &FilmcraftApp) -> impl Fn(&DropHover<'_, OsFiles>)
             return None;
         }
         let seq = app.session.active_sequence()?;
-        Some(files_preview(app, seq, &Spot::of_hover(hover), &paths, false))
+        let spot = Spot::of_hover(hover);
+        if spot.alt
+            && paths.len() == 1
+            && let Some(l) = landing(seq, &spot)
+        {
+            return (!l.locked).then(|| DropPreview::outline(l.track, TimeRange::new(l.start, l.end - l.start)));
+        }
+        Some(files_preview(app, seq, &spot, &paths, false))
     }
 }
 
@@ -460,8 +479,29 @@ fn fail(app: &mut FilmcraftApp, e: impl ToString) {
     app.ui.status = e.to_string();
 }
 
+// Mod: Alt replaces the landed clip in place, retaining its timing and effects.
+fn try_replace(app: &mut FilmcraftApp, spot: &Spot, items: &[ItemId]) -> bool {
+    let [item] = items else { return false };
+    if !spot.alt {
+        return false;
+    }
+    let Some(target) = app.session.active_sequence().and_then(|seq| landing(seq, spot)) else { return false };
+    if !target.locked {
+        // Mod: dropping on one of several selected clips replaces them all in one step
+        let selected = &app.session.state.selection;
+        let clips: Vec<u64> = if selected.contains(&target.clip) { selected.iter().map(|c| c.0).collect() } else { vec![target.clip.0] };
+        if let Err(err) = app.session.execute("clip.replaceFromBin", json!({"item": item.0, "clips": clips})) {
+            fail(app, err);
+        }
+    }
+    true
+}
+
 /// Places the dropped items as one edit: several selected items go back to back.
 fn place_items(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot, items: &[ItemId], source: Option<SourceDrag>) {
+    if try_replace(app, spot, items) {
+        return;
+    }
     let Some(first) = items.first() else { return };
     let params = {
         let Some(seq) = app.session.active_sequence() else { return };
@@ -571,6 +611,9 @@ fn browser_items(app: &mut FilmcraftApp, ctx: &egui::Context, paths: &[String]) 
 
 /// Places `items` back to back from the drop, over the dropped-on row and its pair.
 fn place_imported(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot, items: &[ItemId]) {
+    if try_replace(app, spot, items) {
+        return;
+    }
     if items.is_empty() {
         return;
     }

@@ -727,7 +727,17 @@ pub(crate) fn item_layer_ex(
 /// smoothly instead of showing separate copies.
 const MOTION_BLUR_MIN_SAMPLES: usize = 3;
 const MOTION_BLUR_MAX_SAMPLES: usize = 64;
+/// The most placements a preview draws for one layer (the GPU draws them in one pass, so this is
+/// the size of its sample table). Export keeps [`MOTION_BLUR_MAX_SAMPLES`].
+pub const MOTION_BLUR_PREVIEW_SAMPLES: usize = 32;
 const MOTION_BLUR_STEP_PX: f64 = 1.5;
+
+/// Placements across a shutter whose corners travel `travel` output pixels in all: one per
+/// [`MOTION_BLUR_STEP_PX`], so a slow move pays for few samples, within `MOTION_BLUR_MIN_SAMPLES..=cap`.
+/// Preview and export share this rule; they differ only in `cap`.
+fn shutter_sample_count(travel: f64, cap: usize) -> usize {
+    ((travel / MOTION_BLUR_STEP_PX).ceil() as usize + 1).clamp(MOTION_BLUR_MIN_SAMPLES, cap)
+}
 
 /// How far (in output pixels) any corner of a `lw`×`lh` layer moves between two placements.
 fn corner_travel(a: &Affine, b: &Affine, lw: f64, lh: f64) -> f64 {
@@ -754,7 +764,7 @@ fn motion_blurred_placement(layer: &Image, w: usize, h: usize, frame: Tick, angl
     if travel < 0.25 {
         return layer.transformed(w, h, &mid);
     }
-    let n = ((travel / MOTION_BLUR_STEP_PX).ceil() as usize + 1).clamp(MOTION_BLUR_MIN_SAMPLES, MOTION_BLUR_MAX_SAMPLES);
+    let n = shutter_sample_count(travel, MOTION_BLUR_MAX_SAMPLES);
     let k = 1.0 / n as f32;
     // One accumulator per worker thread, not one image per sample.
     (0..n)

@@ -10,7 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-craft = { workspace = true, features = ["font-catalog"] }
+craft-font-catalog = { workspace = true }
 # The ServedFace type of the table `build.rs` writes for web builds.
 craft-fonts-build = { workspace = true }
 filmcraft-color = { workspace = true }

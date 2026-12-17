@@ -23,6 +23,8 @@ impl Driver {
 
     fn with_files(session: Session, save_to: std::path::PathBuf, files: ScriptedFiles) -> Self {
         let (tx, rx) = channel();
+        // Mod: pin English so host locales (e.g. pt-BR) don't alter English menu paths.
+        let session = crate::support::english(session);
         let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
         let files = Arc::new(files);
         let host_files = files.clone();

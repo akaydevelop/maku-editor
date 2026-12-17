@@ -6,6 +6,8 @@ use super::{
     SourceProvider, Step, Tick, TimeRange, Write, aac_out, audio_out, mp3_out, pcm, pipeline, stepped,
 };
 use filmcraft_project::marked_end;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 
 /// The range to export (settings → In/Out → whole sequence).
 pub fn export_range(project: &Project, seq: ItemId, settings: &ExportSettings) -> Result<TimeRange> {
@@ -112,19 +114,111 @@ fn background_pool(threads: usize) -> Option<rayon::ThreadPool> {
 /// a pool of that many threads, so its rendering and software encoding use at most that many cores.
 pub fn export(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, sources: &dyn SourceProvider, progress: &Progress) -> Result<Report> {
     match capped_pool(settings.max_threads) {
-        Some(pool) => pool.install(|| export_here(project, seq, settings, sources, progress)),
-        None => export_here(project, seq, settings, sources, progress),
+        Some(pool) => pool.install(|| export_here(project, seq, settings, sources, progress, &|| {})),
+        None => export_here(project, seq, settings, sources, progress, &|| {}),
+    }
+}
+
+/// Render a nest from the sequence origin, ignoring its export marks. The caller owns the
+/// returned media file and may use the nest's existing source offsets against it.
+pub fn render_in_place(
+    project: &Arc<Project>,
+    seq: ItemId,
+    directory: &Path,
+    sources: &dyn SourceProvider,
+    progress: impl Fn(f32) + Send + Sync,
+) -> Result<PathBuf> {
+    render_in_place_with_progress(project, seq, directory, sources, 0, &Progress::default(), progress)
+}
+
+/// Render a nested sequence on the background pool with the caller's thread limit and cancellation.
+pub fn render_in_place_with_progress(
+    project: &Arc<Project>,
+    seq: ItemId,
+    directory: &Path,
+    sources: &dyn SourceProvider,
+    max_threads: u32,
+    progress: &Progress,
+    notify: impl Fn(f32) + Send + Sync,
+) -> Result<PathBuf> {
+    if progress.cancel.load(Ordering::Relaxed) {
+        return Err(ExportError::Cancelled);
+    }
+    let sequence = project.sequence(seq).ok_or(ExportError::NoSequence)?;
+    sequence.check_bounds().map_err(ExportError::Unsupported)?;
+    let captions = sequence.caption_tracks.iter().any(|track| track.enabled && !track.captions.is_empty());
+    let video = captions || sequence.video_tracks.iter().any(|track| !track.items.is_empty());
+    let audio = sequence.audio_tracks.iter().any(|track| !track.items.is_empty());
+    if !video && !audio {
+        return Err(ExportError::Unsupported("the nested sequence has no media to render".into()));
+    }
+    let range = TimeRange::new(Tick::ZERO, sequence.duration());
+    validate_range(range)?;
+    let format = if video { Format::ProRes } else { Format::Wav };
+    let par = filmcraft_project::sane_par(sequence.settings.par);
+    let mut settings = ExportSettings {
+        format,
+        range: Some(range),
+        include_audio: audio,
+        prores_profile: "4444".into(),
+        alpha: video,
+        burn_captions: captions,
+        pixel_aspect: (video && par != (1, 1)).then_some(par),
+        scaling: crate::settings::Scaling::StretchToFill,
+        render_at_max_depth: video,
+        max_render_quality: sequence.settings.max_render_quality,
+        ..Default::default()
+    };
+    settings.audio.channels = filmcraft_render::audio::master_layout(sequence).channels() as u32;
+    settings.audio.bits = 24;
+    settings.validate()?;
+    if directory.to_str().is_none() {
+        return Err(ExportError::Io("the render directory path is not valid UTF-8".into()));
+    }
+    std::fs::create_dir_all(directory).map_err(|err| ExportError::Io(err.to_string()))?;
+
+    static NEXT_RENDER: AtomicU64 = AtomicU64::new(0);
+    let (path, file) = loop {
+        let number = NEXT_RENDER.fetch_add(1, Ordering::Relaxed);
+        let path = directory.join(format!("nest-render-{}-{number}.{}", std::process::id(), format.extension()));
+        match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
+            Ok(file) => break (path, file),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(ExportError::Io(format!("{}: {err}", path.display()))),
+        }
+    };
+    settings.path = path.to_string_lossy().into_owned();
+    settings.output_file = Some(Arc::new(file));
+    let result = on_own_threads(max_threads, || export_here(project, seq, &settings, sources, progress, &|| notify(progress.fraction())));
+    drop(settings);
+    crate::release_idle_renderers();
+    match result.and_then(|report| if progress.cancel.load(Ordering::Relaxed) { Err(ExportError::Cancelled) } else { Ok(report) }) {
+        Ok(_) => {
+            notify(1.0);
+            Ok(path)
+        }
+        Err(err) => {
+            let _ = std::fs::remove_file(&path);
+            Err(err)
+        }
     }
 }
 
 /// [`export`] on the threads it is called from.
-fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, sources: &dyn SourceProvider, progress: &Progress) -> Result<Report> {
+fn export_here(
+    project: &Arc<Project>,
+    seq: ItemId,
+    settings: &ExportSettings,
+    sources: &dyn SourceProvider,
+    progress: &Progress,
+    notify_progress: &dyn Fn(),
+) -> Result<Report> {
     settings.validate()?;
     if stepped(settings.format) {
         let mut ex = Exporter::new(project.clone(), seq, settings, progress)?;
         loop {
             match ex.step(sources, progress)? {
-                Step::Progress => {}
+                Step::Progress => notify_progress(),
                 Step::Done(r) => return Ok(r),
                 // only asynchronous (web) sources defer; a blocking export cannot wait for them
                 Step::Pending => return Err(ExportError::Io("media data is still loading; run the export as a stepped job".into())),
@@ -184,6 +278,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 out.write_all(&buf).map_err(io)?;
                 if !settings.part_of_batch {
                     progress.done.fetch_add(1, Ordering::Relaxed);
+                    notify_progress();
                 }
             }
             match &mut writer {

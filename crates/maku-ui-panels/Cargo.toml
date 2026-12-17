@@ -1,0 +1,24 @@
+[package]
+name = "maku-ui-panels"
+description = "Maku Editor's self-contained native egui panels and durable panel store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft = { workspace = true, features = ["ui", "menu", "timeline", "color-ui"] }
+craft-i18n = { workspace = true }
+egui = { workspace = true }
+filmcraft-engine = { workspace = true }
+filmcraft-format = { workspace = true }
+filmcraft-project = { workspace = true }
+filmcraft-time = { workspace = true }
+filmcraft-ui-theme = { workspace = true }
+maku-ui-widgets = { workspace = true }
+log = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

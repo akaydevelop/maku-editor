@@ -1,0 +1,15 @@
+[package]
+name = "maku-ui-timeline"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+egui = { workspace = true }
+filmcraft-project = { workspace = true }
+craft = { workspace = true, features = ["ui", "timeline"] }
+filmcraft-time = { workspace = true }

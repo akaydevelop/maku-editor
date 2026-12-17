@@ -69,12 +69,31 @@ pub(super) fn draw_preview(app: &mut FilmcraftApp, painter: &egui::Painter, ctx:
     let rev = if proj.item(id).is_some() && id.0 < PREVIEW_BASE { app.item_revision(id) } else { 0 };
     let key = FrameKey { target: Target::Item(id), frame, size: width, revision: rev, draft: false };
     let name = format!("mbthumb-{}-{}-{}", id.0, frame, width);
+    let cache_id = egui::Id::unique(("mb-last-preview", &e.path));
     let tex = if let Some(img) = app.frames.get(&key) {
         let tid = app.texture_for(ctx, &name, key, &img);
+        app.thumb_touched(ctx, &name);
+        ctx.data_mut(|d| d.insert_temp(cache_id, name.clone()));
         Some((tid, vec2(img.w as f32, img.h as f32)))
     } else {
         app.frames.request(key, rate.tick_of(frame), width as f32 / src_w.max(1) as f32, &proj, 40);
-        app.texture_existing(&name)
+        if app.texture_key(&name) == Some(key)
+            && let Some(found) = app.texture_existing(&name)
+        {
+            app.thumb_touched(ctx, &name);
+            ctx.data_mut(|d| d.insert_temp(cache_id, name.clone()));
+            Some(found)
+        } else {
+            // Keep painting the last decoded preview frame of the same item revision while a
+            // hover-scrub frame decodes in the background so cards never flicker mid-scrub.
+            ctx.data(|d| d.get_temp::<String>(cache_id))
+                .filter(|prev| app.texture_key(prev).is_some_and(|k| k.target == Target::Item(id) && k.revision == rev))
+                .and_then(|prev| {
+                    let found = app.texture_existing(&prev)?;
+                    app.thumb_touched(ctx, &prev);
+                    Some(found)
+                })
+        }
     };
     match tex {
         Some((tid, sz)) => {

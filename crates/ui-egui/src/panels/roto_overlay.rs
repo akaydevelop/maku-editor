@@ -373,17 +373,16 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
     // Commit stroke on drag release (1 undo step)
     if resp.drag_stopped_by(egui::PointerButton::Primary)
         && let Some(kind) = draft.kind.take()
+        && !draft.pts.is_empty()
     {
-        if !draft.pts.is_empty() {
-            let kind_str = match kind {
-                RotoBrushKind::Fg => "fg",
-                RotoBrushKind::Bg => "bg",
-                RotoBrushKind::Refine => "refine",
-            };
-            let radius_norm = (radius_px / cw).clamp(0.002, 0.25);
-            let pts_json: Vec<[f32; 2]> = std::mem::take(&mut draft.pts);
-            let _ = app.session.execute("roto.addStroke", json!({"clip": clip.0, "effect": ei, "kind": kind_str, "radius": radius_norm, "points": pts_json}));
-        }
+        let kind_str = match kind {
+            RotoBrushKind::Fg => "fg",
+            RotoBrushKind::Bg => "bg",
+            RotoBrushKind::Refine => "refine",
+        };
+        let radius_norm = (radius_px / cw).clamp(0.002, 0.25);
+        let pts_json: Vec<[f32; 2]> = std::mem::take(&mut draft.pts);
+        let _ = app.session.execute("roto.addStroke", json!({"clip": clip.0, "effect": ei, "kind": kind_str, "radius": radius_norm, "points": pts_json}));
     }
 
     ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft));

@@ -72,6 +72,8 @@ pub(crate) fn select(app: &mut FilmcraftApp, change: &SelectionChange<KeyframeId
         SelectionChange::Clear => app.ui.keyframe_selection.clear(),
         _ => {}
     }
+    // Mod: the keys are what Copy, Cut, Paste and Delete act on until a press on an effect picks that instead
+    app.ui.keys_picked = !app.ui.keyframe_selection.is_empty();
 }
 
 /// The current project selection expressed as lane identities.
@@ -254,7 +256,21 @@ pub(crate) fn key_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui:
     // A selected keyframe stands for the whole selection, as when dragging it (#1916): Clear acts on this key
     // only, the interpolation rows act on all.
     let selected = if app.ui.keyframe_selection.contains(target) { json!({"keyframes": app.ui.keyframe_selection}) } else { params.clone() };
+    // Mod: Copy, Cut and Paste, as Ctrl+C, Ctrl+X and Ctrl+V do: on the selection when this key is in it, else on this key
+    let keys = if app.ui.keyframe_selection.contains(target) { json!({"keyframes": app.ui.keyframe_selection}) } else { json!({"keyframes": [target]}) };
+    let clips: Vec<u64> = super::selected_clips(app).iter().map(|(clip, _, _)| clip.0).collect();
+    let mut clipboard: Option<(&str, serde_json::Value)> = None;
     Menu::context(tl!("Keyframe"), opener).show(ui, |ui, _| {
+        if MenuItem::new(tl!("Copy")).automation_key("effectControls.keyframeMenu.copy").show(ui).ran {
+            clipboard = Some(("effects.copyKeyframes", keys.clone()));
+        }
+        if MenuItem::new(tl!("Cut")).automation_key("effectControls.keyframeMenu.cut").show(ui).ran {
+            clipboard = Some(("effects.cutKeyframes", keys.clone()));
+        }
+        if MenuItem::new(tl!("Paste")).automation_key("effectControls.keyframeMenu.paste").show(ui).ran {
+            clipboard = Some(("effects.pasteKeyframes", json!({"clips": clips})));
+        }
+        Divider::horizontal().show(ui);
         if MenuItem::new(tl!("Clear")).automation_key("effectControls.keyframeMenu.clear").show(ui).ran
             && let Err(e) = app.session.execute("effects.deleteKeyframe", params.clone())
         {
@@ -282,6 +298,11 @@ pub(crate) fn key_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui:
             }
         }
     });
+    if let Some((command, params)) = clipboard
+        && let Err(e) = app.session.execute(command, params)
+    {
+        app.ui.status = e.to_string();
+    }
 }
 
 /// Keep value editing, key selection and keyframe gestures in sync for inactive parameters.

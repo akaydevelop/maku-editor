@@ -6,6 +6,7 @@ use craft::ui::runtime::windows::WindowHost;
 use serde_json::{Value, json};
 
 use super::FilmcraftApp;
+use super::access_gate::needs_tree;
 use crate::control;
 
 /// The reason every waiting reply gets when the app quits.
@@ -53,6 +54,8 @@ impl FilmcraftApp {
                 self.control = None;
             }
             if let Some(requests) = update.requests {
+                // Mod: the agent server turns the access tree on itself when it starts
+                self.access_gate.enabled();
                 self.control = Some(craft::automation::ControlChannel::new(requests));
             }
         }
@@ -66,13 +69,20 @@ impl FilmcraftApp {
 
     fn drain_channel(&mut self, ctx: &egui::Context, mut channel: craft::automation::ControlChannel) -> craft::automation::ControlChannel {
         let host = WindowHost::of(ctx);
-        // The access tree is what `ui.click {id}`, `ui.elements` and the screenshot regions read.
-        host.keep_access_trees();
+        // Mod: the access tree is what `ui.click {id}`, `ui.elements` and the screenshot regions read. It is on only while
+        // such requests come (`AccessTreeGate`): one that arrives with no settled tree waits for it, at the front of the queue.
+        let settled = host.access_tree(egui::ViewportId::ROOT).is_some();
+        let deferred = std::cell::Cell::new(false);
         self.answer_resizes(ctx);
         while self.resizes.is_empty()
-            && let Some(req) = channel.next_request()
+            && let Some(req) = channel.next_request_if(|req| {
+                let ready = settled || !needs_tree(&req.method);
+                deferred.set(!ready);
+                ready
+            })
         {
-            if req.method.starts_with("ui.") {
+            if needs_tree(&req.method) {
+                self.access_gate.need(motion::now());
                 self.raise_for_control(ctx);
             }
             if req.method == "ui.resize" {
@@ -93,12 +103,21 @@ impl FilmcraftApp {
                 break;
             }
         }
+        if deferred.get() {
+            // Mod: the next passes build the tree; the request runs once one has settled
+            ctx.enable_accesskit();
+            self.access_gate.enabled();
+            self.access_gate.need(motion::now());
+            self.raise_for_control(ctx);
+        }
         channel.poll_access_trees(ctx);
         let document = Some(self.control_document());
         channel.captures.note_windows(&host, document);
         let finished = channel.captures.drain(motion::now(), document);
         channel.finish_captures(finished, &mut write_png);
         if channel.captures.any_pending() {
+            // Mod: a capture reads the tree's regions
+            self.access_gate.need(motion::now());
             // A capture needs real passes, hidden window or not: to settle and issue in, and once issued for the
             // frame whose submit reads its pixels back (`Captures::any_pending`).
             host.paint_while_hidden();
@@ -129,6 +148,22 @@ impl FilmcraftApp {
                 let finished = channel.captures.issue(&host, motion::now(), document);
                 channel.finish_captures(finished, &mut write_png);
             }
+        }
+        // Mod: `poll_input` turned the access tree on again; off when no request has needed it for a while
+        let pending = self.control.iter().chain(self.agent_control.channel.iter()).any(|channel| channel.captures.any_pending());
+        if (self.control.is_some() || self.agent_control.channel.is_some())
+            && !super::access_gate::is_headless(ctx)
+            && self.access_gate.off_at_pass_end(motion::now(), pending)
+        {
+            ctx.disable_accesskit();
+        }
+    }
+
+    /// Mod: the start of a UI pass: tell the gate whether this pass builds the access tree, so it can tell a screen
+    /// reader that turned it on from Maku's own switching. No channel, no gate.
+    pub(super) fn observe_access_tree(&mut self, ui: &egui::Ui) {
+        if self.control.is_some() || self.agent_control.channel.is_some() {
+            self.access_gate.observe(ui.ctx().accesskit_node_builder(ui.scope_id(), |_| ()).is_some());
         }
     }
 
@@ -245,5 +280,50 @@ mod tests {
         assert!(!first.same_document(b), "another sequence is another document");
         app.session.execute("markers.add", json!({})).unwrap();
         assert!(!b.same_document(app.control_document()), "an edit changes what the capture shows");
+    }
+
+    /// Mod: with the access tree off (nothing needed it), a `ui.*` request is not failed: it waits at the front of the
+    /// queue while the tree comes on, then runs on a later pass and gets its real answer.
+    #[test]
+    fn a_ui_request_with_the_access_tree_off_waits_for_it_and_is_answered() {
+        use craft::ui::runtime::windows::WindowHost;
+
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        // this test runs the passes itself, without a harness that needs the tree
+        crate::app::access_gate::unmark_headless(&ctx);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut app = FilmcraftApp::new(session, &ctx).with_control(rx);
+        let pass = |app: &mut FilmcraftApp| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| {
+                app.observe_access_tree(ui);
+                app.drain_control(ui.ctx());
+                app.control_after_pass(ui.ctx());
+            });
+        };
+        let tree_settled = || WindowHost::of(&ctx).access_tree(egui::ViewportId::ROOT).is_some();
+        for _ in 0..3 {
+            pass(&mut app);
+        }
+        assert!(!tree_settled(), "nothing asked for the tree: it is off");
+
+        let (request, reply) = crate::control::ControlRequest::new("ui.elements", json!({}));
+        tx.send(request).unwrap();
+        pass(&mut app);
+        assert!(reply.try_recv().is_err(), "the request waits for the tree rather than run without it");
+        let mut answer = None;
+        for _ in 0..10 {
+            pass(&mut app);
+            if let Ok(found) = reply.try_recv() {
+                answer = Some(found);
+                break;
+            }
+        }
+        let answer = answer.expect("the request ran once the tree had settled");
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert!(tree_settled(), "the request kept the tree on");
     }
 }

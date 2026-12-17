@@ -212,6 +212,120 @@ pub(crate) fn delete_many(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"removed": keys.len()}))
 }
 
+// Mod: copy, cut and paste of keyframes (Effect Controls' Ctrl+C, Ctrl+X, Ctrl+V on selected keys).
+
+/// A keyframe's place in timeline ticks from its clip's start; the clip's speed and direction are applied.
+fn timeline_rel(it: &TrackItem, media: Tick) -> f64 {
+    let offset = if it.reverse { it.source_out() - media - Tick(1) } else { media - it.source_in };
+    offset.0 as f64 / it.speed.abs().max(1e-6)
+}
+
+fn keys_of(p: &Value, what: &str) -> Result<Vec<Key>> {
+    let raw = p.get("keyframes").and_then(Value::as_array).ok_or_else(|| bad(what, "need keyframes"))?;
+    if raw.is_empty() || raw.len() > MAX_KEYS {
+        return Err(bad(what, "keyframe count must be between 1 and 4096"));
+    }
+    let keys: Vec<Key> = serde_json::from_value(Value::Array(raw.clone())).map_err(|_| bad(what, "invalid keyframe reference"))?;
+    let mut unique = HashSet::new();
+    if keys.iter().any(|key| key.param.len() > 256 || !unique.insert(key.clone())) {
+        return Err(bad(what, "duplicate or invalid keyframe reference"));
+    }
+    Ok(keys)
+}
+
+/// `effects.copyKeyframes`: the keyframes listed go to the keyframes clipboard, keeping their values, interpolation and
+/// the spacing between them. Copying them empties the effects clipboard, so a paste knows what was copied last.
+pub(crate) fn copy_many(s: &mut Session, p: &Value) -> Result<Value> {
+    const COPY: &str = "effects.copyKeyframes";
+    let keys = keys_of(p, COPY)?;
+    let q = s.active_sequence().ok_or(crate::EngineError::NoSequence)?;
+    let mut copied = Vec::with_capacity(keys.len());
+    for key in &keys {
+        let (_, it) = q.find_item(ClipId(key.clip)).ok_or_else(|| bad(COPY, "clip does not exist"))?;
+        let effect = it.effects.get(key.effect).ok_or_else(|| bad(COPY, "effect does not exist"))?;
+        let param = match key.mask {
+            Some(mask) => effect.masks.get(mask).and_then(|m| m.param(&key.param)),
+            None => effect.params.get(&key.param),
+        }
+        .ok_or_else(|| bad(COPY, "parameter does not exist"))?;
+        let k = param.keyframes.iter().find(|k| k.time == key.time).ok_or_else(|| bad(COPY, "keyframe does not exist"))?;
+        let instance = it.effects.iter().take(key.effect).filter(|e| e.effect == effect.effect).count();
+        copied.push((effect.effect.clone(), instance, key.mask, key.param.clone(), timeline_rel(it, key.time), k.clone()));
+    }
+    let first = copied.iter().map(|c| c.4).fold(f64::INFINITY, f64::min);
+    let n = copied.len();
+    let keys = copied
+        .into_iter()
+        .map(|(effect, instance, mask, param, rel, key)| crate::ClipboardKey { effect, instance, mask, param, offset: Tick((rel - first).round() as i64), key })
+        .collect();
+    s.state.keyframe_clipboard = Some(crate::KeyframeClipboard { keys });
+    s.state.effect_clipboard = None;
+    Ok(json!({"copied": n}))
+}
+
+/// `effects.cutKeyframes`: [`copy_many`], then the same keys are deleted, as one undo step.
+pub(crate) fn cut_many(s: &mut Session, p: &Value) -> Result<Value> {
+    let copied = copy_many(s, p)?;
+    delete_many(s, p)?;
+    Ok(copied)
+}
+
+/// `effects.pasteKeyframes`: the copied keyframes onto the same parameters of `clips` (default the selection), the
+/// earliest one at `time` (default the playhead) and the rest after it with their spacing, as one undo step. A key lands
+/// on the same kind of effect (the same instance when the clip has several) and parameter; one that falls outside the
+/// clip, or has no such parameter there, is skipped and counted. A key already at a pasted time is replaced.
+pub(crate) fn paste_many(s: &mut Session, p: &Value) -> Result<Value> {
+    const PASTE: &str = "effects.pasteKeyframes";
+    let Some(cb) = s.state.keyframe_clipboard.clone() else {
+        return Err(bad(PASTE, "nothing copied yet: copy keyframes first"));
+    };
+    let targets = crate::commands::clips_p(s, p);
+    if targets.is_empty() {
+        return Err(bad(PASTE, "select the clips to paste the keyframes on"));
+    }
+    let at = crate::commands::time_p(s, p, "").unwrap_or_else(|| s.playhead());
+    let (pasted, skipped) = s.edit_sequence("Paste Keyframes", |q, _, _| {
+        let (mut pasted, mut skipped) = (0usize, 0usize);
+        for clip in &targets {
+            let Some((_, it)) = q.find_item_mut(*clip) else { continue };
+            for k in &cb.keys {
+                let when = at + k.offset;
+                if when < it.start || when >= it.end() {
+                    skipped += 1;
+                    continue;
+                }
+                let media = it.effect_time_at(when);
+                let same = |e: &&filmcraft_project::EffectInstance| e.effect == k.effect;
+                let slot = it.effects.iter().enumerate().filter(|(_, e)| same(e)).map(|(i, _)| i).collect::<Vec<_>>();
+                let Some(e) = slot.get(k.instance).or(slot.first()).and_then(|i| it.effects.get_mut(*i)) else {
+                    skipped += 1;
+                    continue;
+                };
+                let param = match k.mask {
+                    Some(mask) => e.masks.get_mut(mask).and_then(|m| m.param_mut(&k.param)),
+                    None => e.params.get_mut(&k.param),
+                };
+                let Some(param) = param else {
+                    skipped += 1;
+                    continue;
+                };
+                let mut key = k.key.clone();
+                key.time = media;
+                match param.keyframes.binary_search_by_key(&media, |x| x.time) {
+                    Ok(i) => param.keyframes[i] = key,
+                    Err(i) => param.keyframes.insert(i, key),
+                }
+                pasted += 1;
+            }
+        }
+        if pasted == 0 {
+            return Err(bad(PASTE, "no copied keyframe fits the selected clips here"));
+        }
+        Ok((pasted, skipped))
+    })?;
+    Ok(json!({"pasted": pasted, "skipped": skipped}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

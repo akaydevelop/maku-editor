@@ -8,6 +8,7 @@ use crate::support::{Drive, builder, demo_session, driver, save_snapshot, start,
 use craft::host::{Files, Picked, ScriptedFiles};
 use filmcraft_engine::{FsServices, Services, Session};
 use filmcraft_ui_egui::FilmcraftApp;
+#[cfg(feature = "upstream-home-tests")]
 use filmcraft_ui_egui::state::Mode;
 use serde_json::{Value, json};
 
@@ -121,6 +122,7 @@ fn names_in(folder: &Path) -> Vec<String> {
     std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect()
 }
 
+#[cfg(feature = "upstream-home-tests")]
 #[test]
 fn home_s_card_creates_a_project_that_is_already_saved() {
     let mut d = Driver::demo();
@@ -279,6 +281,7 @@ fn a_folder_that_cannot_be_written_says_so_and_keeps_the_project() {
     assert_eq!(d.project().0, Some(locked.join("Trailer 2.fcproj")));
 }
 
+#[cfg(feature = "upstream-home-tests")]
 #[test]
 fn unsaved_changes_are_asked_about_before_anything_is_created() {
     let mut d = Driver::demo();

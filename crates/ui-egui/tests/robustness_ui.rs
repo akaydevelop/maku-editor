@@ -164,9 +164,10 @@ fn frame_worker_survives_a_panicking_job_and_keeps_rendering() {
     assert_eq!(d.harness.state().frames.queue_len(), 0, "no job stuck in the queue");
 }
 
+/// Mod: Maku's title is "Maku Editor hit an error" (`app::frame`).
 /// The error `Prompt` is a dialog named by its title; its heading carries the same name.
 fn prompt_listed(d: &Driver) -> bool {
-    d.harness.query_all_by_label("FilmCraft hit an error").any(|node| node.accesskit_node().role() == egui::accesskit::Role::Dialog)
+    d.harness.query_all_by_label("Maku Editor hit an error").any(|node| node.accesskit_node().role() == egui::accesskit::Role::Dialog)
 }
 
 #[test]

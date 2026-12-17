@@ -7,6 +7,30 @@ use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 
+/// Mod: where a pass spends its time, smoothed (milliseconds): the logic pass, the UI pass and each panel body. The
+/// rest of `frameMs` is tessellation, the GPU submit and waiting for the next frame.
+#[derive(Debug, Default)]
+pub struct UiTimings {
+    pub logic_ms: f64,
+    pub ui_ms: f64,
+    pub panels: std::collections::BTreeMap<String, f64>,
+    /// Timeline passes that repeated the last drawing, and full ones.
+    pub timeline_replays: u64,
+    pub timeline_full: u64,
+    /// Whether an accessibility tree is being built (it turns the replays off).
+    pub accesskit: bool,
+}
+
+impl UiTimings {
+    pub fn blend(slot: &mut f64, ms: f64) {
+        *slot = if *slot == 0.0 { ms } else { *slot * 0.9 + ms * 0.1 };
+    }
+
+    pub fn panel(&mut self, id: String, ms: f64) {
+        Self::blend(self.panels.entry(id).or_default(), ms);
+    }
+}
+
 pub fn stats(app: &FilmcraftApp) -> Value {
     let mut v = filmcraft_engine::perf::stats(&app.session);
     let (shown, dropped) = app.playback.meter.counts();
@@ -57,7 +81,18 @@ pub fn stats(app: &FilmcraftApp) -> Value {
         "projectRevision": app.session.render_revision(),
         "playheadFrame": app.session.active_sequence().map(|q| q.settings.frame_rate.frame_at(app.session.playhead())),
     });
-    v["ui"] = json!({"fps": app.fps, "frameMs": if app.fps > 0.0 { 1000.0 / app.fps as f64 } else { 0.0 }});
+    // Mod: the work inside a pass next to the interval between passes
+    let t = &app.ui_timings;
+    v["ui"] = json!({
+        "fps": app.fps,
+        "frameMs": if app.fps > 0.0 { 1000.0 / app.fps as f64 } else { 0.0 },
+        "logicMs": t.logic_ms,
+        "uiMs": t.ui_ms,
+        "panelsMs": t.panels,
+        "timelineReplays": t.timeline_replays,
+        "timelineFull": t.timeline_full,
+        "accesskit": t.accesskit,
+    });
     v["process"] = json!({"cpuS": crate::frames::process_cpu_time().map(|d| d.as_secs_f64())});
     v
 }

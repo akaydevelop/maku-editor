@@ -84,6 +84,22 @@ impl FilmcraftApp {
             }
             return true;
         }
+        // Copy / Paste in Effect Controls act on effects, not clips: Cmd+C copies the effect selected in the panel
+        // (or every effect of the clip when none is), Cmd+V pastes the copied effects onto the clips the panel shows.
+        // Mod: the same keys act on the selected keyframes when those were picked last, and Cut takes the effect or the
+        // keys away; with nothing copied, Cmd+V keeps its timeline meaning (paste clips), so the panel never swallows it.
+        if self.ui.focused == PanelKind::EffectControls
+            && matches!(id, "edit.copy" | "edit.cut" | "edit.paste" | "edit.pasteInsert")
+            && let Some(commands) = crate::panels::effect_controls::clipboard_commands(self, id)
+        {
+            for (cmd, params) in commands {
+                if let Err(e) = menus::invoke(self, ctx, cmd, params) {
+                    self.ui.status = e;
+                    break;
+                }
+            }
+            return true;
+        }
         // Clear in the Project panel removes the selected bin when no item is selected (#587).
         if self.ui.focused == PanelKind::Project && id == "project.delete" {
             self.ui.project_panel.rename = None;
@@ -98,6 +114,18 @@ impl FilmcraftApp {
         // `edit.clear` and delete the timeline clip. A transition shown in the panel is the exception: `edit.clear`
         // removes it, as it does from the Timeline, and Ripple Delete is consumed.
         if self.ui.focused == PanelKind::EffectControls && matches!(id, "edit.clear" | "edit.rippleDelete") {
+            // Mod: keys picked last are what Delete removes, never the effect behind them; the panel's own Delete
+            // handling may have removed them already, so the key is consumed either way.
+            if self.ui.keys_picked {
+                if id == "edit.clear" && !self.ui.keyframe_selection.is_empty() {
+                    let keys = json!({"keyframes": self.ui.keyframe_selection});
+                    match menus::invoke(self, ctx, "effects.deleteKeyframes", keys) {
+                        Ok(_) => self.ui.keyframe_selection.clear(),
+                        Err(e) => self.ui.status = e,
+                    }
+                }
+                return true;
+            }
             // the clips the panel shows: the selected video clip and its linked audio clip
             let shown = crate::panels::effect_controls::selected_clips(self);
             let remove = match (&self.session.state.selected_effect, &self.session.state.selected_mask) {

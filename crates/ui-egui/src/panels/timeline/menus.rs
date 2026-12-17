@@ -255,6 +255,8 @@ pub(crate) const CLIP_MENU: &[&[(&str, &str)]] = &[
     &[
         ("Cut", "edit.cut"),
         ("Copy", "edit.copy"),
+        ("Copy Effects", "effects.copy"),
+        ("Paste Effects", "effects.paste"),
         ("Paste Attributes…", "edit.pasteAttributes"),
         ("Remove Attributes…", "edit.removeAttributes"),
         ("Clear", "edit.clear"),
@@ -303,27 +305,48 @@ fn clip_nodes(app: &FilmcraftApp, clip: Option<ClipId>) -> Vec<Node> {
         .map(|group| {
             group
                 .iter()
-                .map(|&(label, cmd)| match cmd {
-                    "edit.label" => label_node(app, label, any),
-                    "clip.multicam" => multicam_nodes(app, label, &picked),
-                    _ => {
-                        let key = format!("timeline.clipMenu.{cmd}");
-                        let enabled = any && app.session.is_enabled(cmd);
-                        let item = match cmd {
-                            "clip.enable" => plain(cmd, label, key).check(all_enabled),
-                            // One command links and unlinks, and leaves the right-clicked clip selected after an Unlink.
-                            "clip.link" => {
-                                let label = if linked { tl!("Unlink") } else { I18N.t(lang(), label) };
-                                let command = match clip {
-                                    Some(clip) => CommandRef::with_params("timeline.linkClip", json!({"clip": clip.0})),
-                                    None => CommandRef::new(cmd),
-                                };
-                                Item::new(command, label.to_string()).key(key)
-                            }
-                            _ => plain(cmd, label, key),
-                        };
-                        Node::from(item.enabled(enabled))
-                    }
+                .flat_map(|&(label, cmd)| {
+                    let row = match cmd {
+                        "edit.label" => label_node(app, label, any),
+                        "clip.multicam" => multicam_nodes(app, label, &picked),
+                        _ => {
+                            let key = format!("timeline.clipMenu.{cmd}");
+                            let enabled = any && app.session.is_enabled(cmd);
+                            let item = match cmd {
+                                "clip.enable" => plain(cmd, label, key).check(all_enabled),
+                                // One command links and unlinks, and leaves the right-clicked clip selected after an Unlink.
+                                "clip.link" => {
+                                    let label = if linked { tl!("Unlink") } else { I18N.t(lang(), label) };
+                                    let command = match clip {
+                                        Some(clip) => CommandRef::with_params("timeline.linkClip", json!({"clip": clip.0})),
+                                        None => CommandRef::new(cmd),
+                                    };
+                                    Item::new(command, label.to_string()).key(key)
+                                }
+                                _ => plain(cmd, label, key),
+                            };
+                            Node::from(item.enabled(enabled))
+                        }
+                    };
+                    // Mod: expose the reversible render action only on the clicked nest.
+                    let action = (cmd == "sequence.revealNested")
+                        .then(|| {
+                            let clip = clip?;
+                            let seq = app.session.state.active_sequence?;
+                            let (id, text) = if app.session.can_restore_rendered_nest(seq, clip) {
+                                (crate::app::heavy::RESTORE_NEST, "Restore Nested Sequence")
+                            } else if app.session.can_render_nest(seq, clip) {
+                                (crate::app::heavy::RENDER_NEST, "Render in Place")
+                            } else {
+                                return None;
+                            };
+                            Some(Node::from(
+                                Item::new(CommandRef::with_params(id, json!({"clip": clip.0})), I18N.t(lang(), text).to_string())
+                                    .key(format!("timeline.clipMenu.{id}")),
+                            ))
+                        })
+                        .flatten();
+                    std::iter::once(row).chain(action)
                 })
                 .collect()
         })

@@ -330,7 +330,7 @@ pub struct ExportSettings {
     pub faststart: Option<bool>,
     /// How the picture fills a frame of another aspect ratio.
     pub scaling: Scaling,
-    /// Pixel aspect ratio (None = square pixels). Signalled in the H.264 VUI.
+    /// Pixel aspect ratio (None = square pixels). Signalled in MP4/QuickTime and the H.264 VUI.
     pub pixel_aspect: Option<(u32, u32)>,
     pub field_order: FieldOrder,
     pub h264_profile: H264Profile,

@@ -29,7 +29,7 @@ pub(crate) fn small_window(overrides: &mut craft::ui::runtime::env::Overrides) {
 
 /// The alpha of the black production's egui modals laid over the window behind them (egui's modal backdrop), where its
 /// windows left it clear.
-pub(crate) const MODAL_SHADE: u8 = 100;
+pub(crate) use maku_ui_widgets::MODAL_SHADE;
 
 /// The hosted dialogs production showed as egui modals, which dimmed the window behind them: the window-close Save
 /// Project, revert and recovery questions, Clip Mismatch, Marker Properties and the Project Colors manager.
@@ -56,7 +56,7 @@ pub(crate) fn windows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     // Mod: frosted-glass backdrop behind modal dialogs (never right-click or hamburger menus).
     let modal_open = app.dialog.is_some() || app.ui.clip_dialog.is_some();
     let ctx = ui.ctx();
-    let fade = ctx.animate_bool_with_time(egui::Id::unique("modal-dialog-backdrop-fade"), modal_open && app.ui.fx_palette.is_none(), 0.11);
+    let fade = ctx.animate_bool_with_time(egui::Id::unique("modal-dialog-backdrop-fade"), modal_open && app.ui.fx_palette.is_none(), 0.07);
     if modal_open && app.ui.fx_palette.is_none() {
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("modal-dialog-backdrop")).order(egui::Order::Middle).interactable(false).fixed_pos(screen.min).show(ctx, |ui| {

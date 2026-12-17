@@ -553,3 +553,130 @@ fn trim_delta_stops_at_the_end_of_the_media() {
     let back = commands::trim_delta(&s, clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, -small).unwrap();
     assert_eq!(back, -small, "a trim within the media is not clamped");
 }
+
+#[test]
+fn regular_trim_of_selected_clips_stops_at_the_shortest_clip_and_undoes_together() {
+    use filmcraft_edit::Edge;
+
+    let mut s = demo();
+    let clips = v1(&s);
+    let (a, a_start, a_end) = clips[0];
+    let (b, b_start, b_end) = clips[1];
+    let frame = s.sequence_rate().frame_duration();
+    let selected = [ClipId(a), ClipId(b)];
+    s.state.linked_selection = false;
+    s.state.selection = selected.to_vec();
+    let requested = -(a_end - a_start).max(b_end - b_start);
+    let expected = frame - (a_end - a_start).min(b_end - b_start);
+    let preview = commands::regular_trim(&s, selected[0], Edge::Out, requested, true).unwrap().delta;
+    assert_eq!(preview, expected);
+    assert!(preview < Tick::ZERO);
+
+    let undo = s.history.undo.len();
+    let result = s.execute("timeline.trim", json!({"clip": a, "edge": "out", "delta": requested.0, "selection": true})).unwrap();
+    assert_eq!(result["delta"], json!(preview.0));
+    assert_eq!(s.history.undo.len(), undo + 1);
+    let trimmed = v1(&s);
+    assert_eq!(trimmed[0], (a, a_start, a_end + preview));
+    assert_eq!(trimmed[1], (b, b_start, b_end + preview));
+    assert_eq!(trimmed[2..], clips[2..]);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v1(&s), clips);
+}
+
+#[test]
+fn mixed_regular_trim_uses_caption_limits_from_either_kind_of_anchor() {
+    use filmcraft_edit::Edge;
+
+    let mut s = demo();
+    let clip = ClipId(v1(&s)[0].0);
+    s.state.linked_selection = false;
+    let track = s.execute("captions.newTrack", json!({})).unwrap()["track"].as_u64().unwrap();
+    let locked_track = s.execute("captions.newTrack", json!({})).unwrap()["track"].as_u64().unwrap();
+    let mut add = |track, seconds, duration| {
+        ClipId(s.execute("captions.add", json!({"track": track, "seconds": seconds, "durationSeconds": duration})).unwrap()["caption"].as_u64().unwrap())
+    };
+    let short = add(track, 0.0, 0.2);
+    let long = add(track, 1.0, 1.0);
+    let locked = add(locked_track, 0.0, 0.1);
+    s.execute("captions.setTrack", json!({"track": locked_track, "locked": true})).unwrap();
+    s.state.selection = vec![clip];
+    s.state.caption_selection = vec![short, long, locked];
+
+    let spans = |s: &Session| {
+        let q = s.active_sequence().unwrap();
+        let mut spans = vec![q.find_item(clip).unwrap().1.range()];
+        spans.extend([short, long, locked].map(|id| q.find_caption(id).unwrap().1.range()));
+        spans
+    };
+    let before = spans(&s);
+    let frame = s.sequence_rate().frame_duration();
+    let requested = -before[2].duration;
+    let expected = frame - before[1].duration;
+    for anchor in [clip, short] {
+        let plan = commands::regular_trim(&s, anchor, Edge::Out, requested, true).unwrap();
+        assert_eq!(plan.delta, expected);
+        assert_eq!(plan.items.len(), 1);
+        assert_eq!(plan.captions.len(), 2);
+        let undo = s.history.undo.len();
+        let result = s.execute("timeline.trim", json!({"clip": anchor.0, "edge": "out", "delta": requested.0, "selection": true})).unwrap();
+        assert_eq!(result["delta"], json!(expected.0));
+        assert_eq!(s.history.undo.len(), undo + 1);
+        let after = spans(&s);
+        for (old, new) in before[..3].iter().zip(&after[..3]) {
+            assert_eq!(new.start, old.start);
+            assert_eq!(new.end(), old.end() + expected);
+        }
+        assert_eq!(after[3], before[3]);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(spans(&s), before);
+    }
+    assert!(commands::regular_trim(&s, locked, Edge::Out, requested, true).is_err());
+    let isolated = commands::regular_trim(&s, long, Edge::Out, requested, false).unwrap();
+    assert!(isolated.items.is_empty());
+    assert_eq!(isolated.captions.iter().map(|caption| caption.id).collect::<Vec<_>>(), vec![long]);
+    s.state.selection.clear();
+    assert_eq!(commands::regular_trim(&s, long, Edge::Out, requested, true).unwrap().delta, expected);
+}
+
+#[test]
+fn caption_in_extension_respects_the_closest_preceding_caption_in_a_large_selection() {
+    use filmcraft_edit::Edge;
+
+    let mut s = demo();
+    s.execute("captions.add", json!({"seconds": 0.0, "durationSeconds": 1.0})).unwrap();
+    let frame = s.sequence_rate().frame_duration();
+    let selected = s
+        .edit_sequence("Populate caption track", |q, ctx, _| {
+            let track = &mut q.caption_tracks[0];
+            let template = track.captions[0].clone();
+            let mut selected = Vec::new();
+            for i in 0..512 {
+                let mut caption = template.clone();
+                caption.id = ClipId(*ctx.next_id);
+                *ctx.next_id += 1;
+                caption.start = template.end() + Tick(frame.0 * 2 + i * (template.duration.0 + frame.0 * 8));
+                selected.push(caption.id);
+                track.captions.push(caption);
+            }
+            Ok(selected)
+        })
+        .unwrap();
+    s.state.caption_selection = selected.clone();
+    let anchor = selected[400];
+    let requested = Tick(-frame.0 * 4);
+    let full = commands::regular_trim(&s, anchor, Edge::In, requested, true).unwrap();
+    assert_eq!(full.captions.len(), selected.len());
+    assert_eq!(full.delta, Tick(-frame.0 * 2));
+
+    let first_start = full.captions[0].start;
+    let last_end = full.captions.last().unwrap().end();
+    let isolated = commands::regular_trim(&s, anchor, Edge::In, requested, false).unwrap();
+    assert_eq!(isolated.delta, requested);
+    assert_eq!(isolated.captions.len(), 1);
+    let result = s.execute("timeline.trim", json!({"clip": anchor.0, "edge": "in", "delta": requested.0, "selection": true})).unwrap();
+    assert_eq!(result["delta"], json!(-frame.0 * 2));
+    let q = s.active_sequence().unwrap();
+    assert_eq!(q.find_caption(selected[0]).unwrap().1.start, first_start - Tick(frame.0 * 2));
+    assert_eq!(q.find_caption(*selected.last().unwrap()).unwrap().1.end(), last_end);
+}

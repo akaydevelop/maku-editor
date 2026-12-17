@@ -179,7 +179,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("window.workspace.saveChanges", "Save Changes to this Workspace", ["Window", "Workspaces"], None),
     uic!("window.workspace.saveAs", "Save as New Workspace…", ["Window", "Workspaces"], None),
     uic!("window.workspace.edit", "Edit Workspaces…", ["Window", "Workspaces"], None),
-    uic!("window.fxPalette", "FX Palette…", ["Window", "Extensions", "Maku (native)"], Some("Ctrl+Space")),
+    // Mod: Maku's own panel now, in Window after Effect Controls (not an extension).
+    uic!("window.fxPalette", "Effects Palette", ["Window"], Some("Ctrl+Space")),
     uic!("tool.selection", "Selection Tool", [], Some("V")),
     uic!("tool.trackSelectForward", "Track Select Forward Tool", [], Some("A")),
     uic!("tool.trackSelectBackward", "Track Select Backward Tool", [], Some("Shift+A")),
@@ -541,6 +542,16 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         // clipboard says nothing about either.
         "edit.copy" if app.ui.focused == PanelKind::Script => app.ui.script.selected_lines.is_some(),
         "edit.paste" if app.ui.focused == PanelKind::Script => true,
+        // Mod: Effect Controls copies, cuts and pastes effects and keyframes (`effect_controls::clipboard_commands`), so
+        // its keys must reach it whatever the Timeline's clipboard holds.
+        "edit.copy" | "edit.cut" | "edit.paste" | "edit.pasteInsert"
+            if app.ui.focused == PanelKind::EffectControls && crate::panels::effect_controls::clipboard_commands(app, id).is_some() =>
+        {
+            true
+        }
+        // Mod: the Project panel's own clipboard of items and bins
+        "edit.copy" | "edit.cut" if matches!(app.ui.focused, PanelKind::Project | PanelKind::Bin(_)) => crate::panels::project::has_selection(app),
+        "edit.paste" if matches!(app.ui.focused, PanelKind::Project | PanelKind::Bin(_)) && app.session.state.project_clipboard.is_some() => true,
         // Help's practice has its own history, and its example clip is no project clip.
         "edit.undo" | "edit.redo" if app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() => {
             crate::panels::script::history_enabled(app, id).unwrap_or(false)
@@ -758,6 +769,18 @@ fn route_command(
     pasted: Option<craft::ui::runtime::commands::ClipContent>,
 ) -> Result<Value, String> {
     app.ui.script.sync_project(&app.session.project_instance, &app.session.state.script_tabs);
+    // Mod: the worker owns the session until the render finishes, so edits cannot race the replacement.
+    if matches!(id, crate::app::heavy::RENDER_NEST | crate::app::heavy::RESTORE_NEST) {
+        let seq = app.session.state.active_sequence.ok_or("No active sequence")?;
+        let clip = ClipId(params["clip"].as_u64().ok_or("No target clip")?);
+        if id == crate::app::heavy::RESTORE_NEST {
+            app.session.restore_rendered_nest(seq, clip).map_err(|e| e.to_string())?;
+            return Ok(json!({}));
+        }
+        let (_, item) = app.session.active_sequence().and_then(|q| q.find_item(clip)).ok_or("Missing clip")?;
+        params["name"] = json!(item.name);
+        return app.run_heavy(id, params, |app, r| crate::app::heavy::report(app, crate::app::heavy::RENDER_NEST, r));
+    }
     app.ui.project_panel.sync_project(&app.session.project_instance);
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
@@ -873,6 +896,20 @@ fn route_command(
     }
     if project_focused && id == "edit.deselectAll" {
         return invoke(app, ctx, "project.deselectAll", params);
+    }
+    // Mod: Cut / Copy / Paste act on the Project panel's items and bins while it has focus. A paste with nothing cut or
+    // copied there stays the system clipboard's, and so does one while newer files or an image wait on it.
+    if project_focused
+        && matches!(id, "edit.cut" | "edit.copy" | "edit.paste")
+        && params.as_object().is_none_or(|map| map.is_empty())
+        && (id != "edit.paste" || app.session.state.project_clipboard.is_some())
+    {
+        if id == "edit.paste"
+            && let Some(r) = paste_clipboard_media(app, ctx, false, pasted.clone())
+        {
+            return r;
+        }
+        return crate::panels::project::clipboard(app, ctx, id);
     }
     if id == "edit.selectAll" && crate::panels::effect_controls::select_all_keyframes(app) {
         return Ok(Value::Null);
@@ -1663,25 +1700,20 @@ pub fn shortcut_text(s: &str) -> String {
     Chord::parse(s).map(|c| c.display(Platform::current())).unwrap_or_else(|_| s.to_string())
 }
 
-/// Mod: Maku Editor's own re-creations of extension panels, grouped apart from CEP extensions.
-const NATIVE_GROUP: &str = "Maku (native)";
-
-/// Mod: where a panel's Window menu entry sits: Maku's native suite panels in their own group
-/// under Extensions, everyday editing panels directly in Window, the rest in submenus.
+/// Mod: where a panel's Window menu entry sits: the everyday editing panels directly in Window, Maku's
+/// own panels in function groups, the rest in submenus. Window ▸ Extensions is left to the CEP host.
 pub(crate) fn panel_menu_path(p: PanelKind) -> &'static [&'static str] {
     match p {
-        PanelKind::AnchorPoint
-        | PanelKind::Cutflow
-        | PanelKind::DownFlow
-        | PanelKind::CurveEditor
-        | PanelKind::Assets
-        | PanelKind::QuickTools
-        | PanelKind::DialogueLeveler
-        | PanelKind::FrameClipboard
-        | PanelKind::Notebook => &["Window", "Extensions", NATIVE_GROUP],
-        PanelKind::AudioClipMixer | PanelKind::AudioTrackMixer | PanelKind::AudioMeters | PanelKind::EssentialSound | PanelKind::TextToSpeech => {
-            &["Window", "Audio Panels"]
-        }
+        PanelKind::MediaBrowser | PanelKind::Assets => &["Window", "Media"],
+        PanelKind::QuickTools | PanelKind::Cutflow | PanelKind::DownFlow | PanelKind::FrameClipboard => &["Window", "Quick Editing"],
+        PanelKind::CurveEditor | PanelKind::AnchorPoint => &["Window", "Motion and Curves"],
+        PanelKind::Markers | PanelKind::Notebook | PanelKind::LabelColors | PanelKind::History | PanelKind::Info => &["Window", "Organization"],
+        PanelKind::AudioClipMixer
+        | PanelKind::AudioTrackMixer
+        | PanelKind::AudioMeters
+        | PanelKind::EssentialSound
+        | PanelKind::TextToSpeech
+        | PanelKind::DialogueLeveler => &["Window", "Audio Panels"],
         PanelKind::LumetriColor | PanelKind::LumetriScopes | PanelKind::EssentialGraphics | PanelKind::Properties | PanelKind::Text => {
             &["Window", "Color and Graphics"]
         }
@@ -1697,18 +1729,27 @@ pub(crate) fn panel_menu_path(p: PanelKind) -> &'static [&'static str] {
     }
 }
 
-/// Mod: order of panels in Window menu.
+/// Mod: order of panels in Window menu: the top-level panels, then each group's panels in group order.
 pub(crate) fn panel_menu_rank(p: PanelKind) -> usize {
-    const TOP: [PanelKind; 11] = [
+    const ORDER: [PanelKind; 20] = [
         PanelKind::Project,
-        PanelKind::MediaBrowser,
         PanelKind::Source,
         PanelKind::Program,
         PanelKind::Timeline,
         PanelKind::Tools,
         PanelKind::Effects,
         PanelKind::EffectControls,
+        PanelKind::MediaBrowser,
+        PanelKind::Assets,
+        PanelKind::QuickTools,
+        PanelKind::Cutflow,
+        PanelKind::DownFlow,
+        PanelKind::FrameClipboard,
+        PanelKind::CurveEditor,
+        PanelKind::AnchorPoint,
         PanelKind::Markers,
+        PanelKind::Notebook,
+        PanelKind::LabelColors,
         PanelKind::History,
         PanelKind::Info,
     ];
@@ -1718,7 +1759,7 @@ pub(crate) fn panel_menu_rank(p: PanelKind) -> usize {
         Some("More Panels") => 2,
         _ => 3,
     };
-    TOP.iter().position(|&k| k == p).unwrap_or(TOP.len() + group)
+    ORDER.iter().position(|&k| k == p).unwrap_or(ORDER.len() + group)
 }
 
 /// One Window ▸ Extensions entry for a CEP extension panel.

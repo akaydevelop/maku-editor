@@ -349,7 +349,7 @@ fn parse_slash_filter(raw: &str) -> (Option<FxPaletteTab>, &str) {
 /// Replace glyphs missing from egui's bundled font (e.g., `▸` in `.prfpset` folder chains) so no
 /// tofu boxes appear in FX Palette rows.
 fn sanitize_display(s: &str) -> String {
-    s.replace('▸', ">").replace('‣', ">").replace('▶', ">")
+    s.replace(['▸', '‣', '▶'], ">")
 }
 
 /// Fuzzy + acronym + substring scorer (returns `None` when no match).
@@ -452,6 +452,76 @@ fn item_display_name(item: &FxItemRef) -> String {
             other => other.to_string(),
         },
         FxItemRef::Chain { id } => id.clone(),
+    }
+}
+
+// Mod: split out of `build_catalog` to keep its cognitive complexity within the clippy limit
+fn push_effect_entries(entries: &mut Vec<Entry>, query: &str, show_legacy: bool) {
+    // 5. Video FX, Audio FX, Transitions
+    for d in effect_defs() {
+        if d.intrinsic || filmcraft_project::graphic::is_layer_id(d.id) {
+            continue;
+        }
+        let is_legacy = d.category.iter().any(|c| c.eq_ignore_ascii_case("Obsolete") || c.eq_ignore_ascii_case("Legacy"));
+        if is_legacy && !show_legacy && query.is_empty() {
+            continue;
+        }
+        let (tab, color, badge, icon, item) = match d.kind {
+            EffectKind::Video => (FxPaletteTab::Video, COL_VIDEO, tl!("Video FX"), Icon::Fx, FxItemRef::Effect { id: d.id.into() }),
+            EffectKind::Audio => (FxPaletteTab::Audio, COL_AUDIO, tl!("Audio FX"), Icon::Audio, FxItemRef::Effect { id: d.id.into() }),
+            EffectKind::VideoTransition => {
+                (FxPaletteTab::Transitions, COL_TRANSITION, tl!("Transition"), Icon::Rolling, FxItemRef::Transition { id: d.id.into() })
+            }
+            EffectKind::AudioTransition => {
+                (FxPaletteTab::Transitions, COL_TRANSITION, tl!("Transition"), Icon::Rolling, FxItemRef::Transition { id: d.id.into() })
+            }
+        };
+        let cat_path = d.category.iter().map(|c| crate::i18n::t(c)).collect::<Vec<_>>().join(" > ");
+        let aliases = search_aliases(d).join(" ");
+        entries.push(Entry {
+            item,
+            name: crate::i18n::t(d.name).to_string(),
+            canonical: d.name.to_string(),
+            subtitle: cat_path.clone(),
+            badge,
+            tab,
+            color,
+            swatch: None,
+            icon,
+            accelerated: d.accelerated,
+            search_extra: format!("{} {} {} {aliases}", d.id, d.name, cat_path),
+            score: 0,
+        });
+    }
+}
+
+// Mod: split out of `build_catalog` to keep its cognitive complexity within the clippy limit
+fn push_project_entries(app: &FilmcraftApp, entries: &mut Vec<Entry>) {
+    // 8. Project Items (clips & sequences)
+    for pi in app.session.project.items.values() {
+        let (badge, icon, extra_kind) = match &pi.kind {
+            ItemKind::Sequence(_) => (tl!("Sequence"), Icon::Sequence, "sequence sequencia"),
+            ItemKind::Media(m) => match m.info.kind {
+                filmcraft_media::MediaKind::AudioOnly => (tl!("Audio"), Icon::Audio, "audio sound sfx"),
+                filmcraft_media::MediaKind::Still => (tl!("Image"), Icon::Image, "image still photo"),
+                _ => (tl!("Video"), Icon::Film, "video clip footage"),
+            },
+            _ => (tl!("Project"), Icon::Folder, "project item"),
+        };
+        entries.push(Entry {
+            item: FxItemRef::ProjectItem { id: pi.id.0 },
+            name: sanitize_display(&pi.name),
+            canonical: String::new(),
+            subtitle: tl!("Project item").to_string(),
+            badge,
+            tab: FxPaletteTab::Project,
+            color: COL_PROJECT,
+            swatch: None,
+            icon,
+            accelerated: false,
+            search_extra: format!("project {extra_kind}"),
+            score: 0,
+        });
     }
 }
 
@@ -588,42 +658,7 @@ fn build_catalog(app: &FilmcraftApp, active_tab: FxPaletteTab, query: &str, sel:
         score: 0,
     });
 
-    // 5. Video FX, Audio FX, Transitions
-    for d in effect_defs() {
-        if d.intrinsic || filmcraft_project::graphic::is_layer_id(d.id) {
-            continue;
-        }
-        let is_legacy = d.category.iter().any(|c| c.eq_ignore_ascii_case("Obsolete") || c.eq_ignore_ascii_case("Legacy"));
-        if is_legacy && !show_legacy && query.is_empty() {
-            continue;
-        }
-        let (tab, color, badge, icon, item) = match d.kind {
-            EffectKind::Video => (FxPaletteTab::Video, COL_VIDEO, tl!("Video FX"), Icon::Fx, FxItemRef::Effect { id: d.id.into() }),
-            EffectKind::Audio => (FxPaletteTab::Audio, COL_AUDIO, tl!("Audio FX"), Icon::Audio, FxItemRef::Effect { id: d.id.into() }),
-            EffectKind::VideoTransition => {
-                (FxPaletteTab::Transitions, COL_TRANSITION, tl!("Transition"), Icon::Rolling, FxItemRef::Transition { id: d.id.into() })
-            }
-            EffectKind::AudioTransition => {
-                (FxPaletteTab::Transitions, COL_TRANSITION, tl!("Transition"), Icon::Rolling, FxItemRef::Transition { id: d.id.into() })
-            }
-        };
-        let cat_path = d.category.iter().map(|c| crate::i18n::t(c)).collect::<Vec<_>>().join(" > ");
-        let aliases = search_aliases(d).join(" ");
-        entries.push(Entry {
-            item,
-            name: crate::i18n::t(d.name).to_string(),
-            canonical: d.name.to_string(),
-            subtitle: cat_path.clone(),
-            badge,
-            tab,
-            color,
-            swatch: None,
-            icon,
-            accelerated: d.accelerated,
-            search_extra: format!("{} {} {} {aliases}", d.id, d.name, cat_path),
-            score: 0,
-        });
-    }
+    push_effect_entries(&mut entries, query, show_legacy);
 
     // 6. Effect Presets (user + imported .prfpset + built-in)
     for preset in app.session.presets.all() {
@@ -662,32 +697,7 @@ fn build_catalog(app: &FilmcraftApp, active_tab: FxPaletteTab, query: &str, sel:
         });
     }
 
-    // 8. Project Items (clips & sequences)
-    for pi in app.session.project.items.values() {
-        let (badge, icon, extra_kind) = match &pi.kind {
-            ItemKind::Sequence(_) => (tl!("Sequence"), Icon::Sequence, "sequence sequencia"),
-            ItemKind::Media(m) => match m.info.kind {
-                filmcraft_media::MediaKind::AudioOnly => (tl!("Audio"), Icon::Audio, "audio sound sfx"),
-                filmcraft_media::MediaKind::Still => (tl!("Image"), Icon::Image, "image still photo"),
-                _ => (tl!("Video"), Icon::Film, "video clip footage"),
-            },
-            _ => (tl!("Project"), Icon::Folder, "project item"),
-        };
-        entries.push(Entry {
-            item: FxItemRef::ProjectItem { id: pi.id.0 },
-            name: sanitize_display(&pi.name),
-            canonical: String::new(),
-            subtitle: tl!("Project item").to_string(),
-            badge,
-            tab: FxPaletteTab::Project,
-            color: COL_PROJECT,
-            swatch: None,
-            icon,
-            accelerated: false,
-            search_extra: format!("project {extra_kind}"),
-            score: 0,
-        });
-    }
+    push_project_entries(app, &mut entries);
 
     // 9. Labels (all 16 spectrum colors with real swatches)
     for label in Label::ALL {
@@ -739,9 +749,7 @@ fn build_catalog(app: &FilmcraftApp, active_tab: FxPaletteTab, query: &str, sel:
         }
         score += (prefs.usage_count(&e.item).min(20)) as i32;
         // Context-awareness boost based on active Timeline selection.
-        if sel.edit_points > 0 && e.tab == FxPaletteTab::Transitions {
-            score += 25;
-        } else if sel.video_clips == 0 && sel.audio_clips > 0 && e.tab == FxPaletteTab::Audio {
+        if (sel.edit_points > 0 && e.tab == FxPaletteTab::Transitions) || (sel.video_clips == 0 && sel.audio_clips > 0 && e.tab == FxPaletteTab::Audio) {
             score += 25;
         } else if sel.video_clips > 0 && matches!(e.tab, FxPaletteTab::Video | FxPaletteTab::Presets) {
             score += 10;
@@ -924,10 +932,8 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     if let Some(entry) = items.get(state.selected) {
                         trigger_apply = Some((entry.item.clone(), !app.session.prefs.fx_palette.close_on_apply));
                     }
-                } else if toggle_fav {
-                    if let Some(entry) = items.get(state.selected) {
-                        trigger_fav = Some(entry.item.clone());
-                    }
+                } else if toggle_fav && let Some(entry) = items.get(state.selected) {
+                    trigger_fav = Some(entry.item.clone());
                 }
                 // Alt+1..9 instant apply for top 9 rows.
                 const DIGITS: [Key; 9] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
@@ -1061,7 +1067,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                                 let active = effective_tab == tab;
                                 let (r_rect, r) = ui.allocate_exact_size(vec2(tw, 23.0), Sense::click());
                                 let active_t = if anim_on {
-                                    ctx.animate_bool_with_time(egui::Id::unique(("fxp-tab-anim", tab.id())), active, 0.14)
+                                    ctx.animate_bool_with_time(egui::Id::unique(("fxp-tab-anim", tab.id())), active, 0.08)
                                 } else if active {
                                     1.0
                                 } else {

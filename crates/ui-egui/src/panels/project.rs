@@ -1036,6 +1036,81 @@ fn drop_bin(app: &FilmcraftApp, panel: Panel, into: Option<&ProjectKey>) -> Opti
     (bin != app.session.project.root.id).then_some(bin.0)
 }
 
+// Mod: Cut / Copy / Paste of the panel's items and bins
+
+/// The panel the keyboard focus is in: the main Project panel or the focused bin panel.
+fn focused_panel(app: &FilmcraftApp) -> Panel {
+    match app.ui.focused {
+        PanelKind::Bin(n) => Panel::Bin(n),
+        _ => Panel::Main,
+    }
+}
+
+/// The selected items and bins, as the engine's clipboard commands take them.
+fn selected_entries(app: &FilmcraftApp) -> Vec<u64> {
+    app.ui
+        .project_panel
+        .selection
+        .items
+        .iter()
+        .map(|k| match k {
+            ProjectKey::Item(i) | ProjectKey::Bin(i) => *i,
+        })
+        .collect()
+}
+
+/// Whether Cut and Copy have something to take.
+pub(crate) fn has_selection(app: &FilmcraftApp) -> bool {
+    !app.ui.project_panel.selection.items.is_empty()
+}
+
+/// Where Paste puts what was cut or copied: the bin selected alone in the panel, else the bin the panel shows (`None`:
+/// the root).
+fn paste_bin(app: &FilmcraftApp, panel: Panel) -> Option<u64> {
+    let keys = &app.ui.project_panel.selection.items;
+    let selected = keys.iter().find_map(|k| if let ProjectKey::Bin(b) = k { Some(*b) } else { None });
+    let shown = shown_bin_of(app, panel);
+    let own = (shown != app.session.project.root.id).then_some(shown.0);
+    if keys.iter().all(|k| matches!(k, ProjectKey::Bin(_))) { selected.or(own) } else { own }
+}
+
+/// The bin the open context menu's panel shows (`None`: the root), where its Paste puts things.
+pub(crate) fn menu_bin(app: &FilmcraftApp) -> Option<u64> {
+    let panel = app.ui.project_panel.menu.as_ref().map_or(Panel::Main, |m| m.panel);
+    let shown = shown_bin_of(app, panel);
+    (shown != app.session.project.root.id).then_some(shown.0)
+}
+
+/// Edit ▸ Cut, Copy and Paste with a Project panel focused: `project.cut`, `project.copy` and `project.paste` on what the
+/// panel has selected, pasting into [`paste_bin`].
+pub(crate) fn clipboard(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Result<Value, String> {
+    let panel = focused_panel(app);
+    let result = match id {
+        "edit.paste" => {
+            let bin = paste_bin(app, panel);
+            app.session.execute("project.paste", json!({"bin": bin}))
+        }
+        _ => {
+            let items = selected_entries(app);
+            let names: Vec<String> = items
+                .iter()
+                .filter_map(|i| {
+                    let project = &app.session.project;
+                    project.item(ItemId(*i)).map(|it| it.name.clone()).or_else(|| project.root.find_bin(BinId(*i)).map(|b| b.name.clone()))
+                })
+                .collect();
+            let result = app.session.execute(if id == "edit.cut" { "project.cut" } else { "project.copy" }, json!({"items": items}));
+            // the names go on the system clipboard as text, as the Timeline's Copy does, so files or an image copied
+            // afterwards are told apart from this copy
+            if result.is_ok() {
+                ctx.copy_text(names.join("\n"));
+            }
+            result
+        }
+    };
+    result.map_err(|e| e.to_string())
+}
+
 fn ids_of(keys: &[ProjectKey]) -> Vec<u64> {
     keys.iter().map(|(ProjectKey::Bin(id) | ProjectKey::Item(id))| *id).collect()
 }

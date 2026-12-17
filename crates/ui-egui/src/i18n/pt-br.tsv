@@ -4684,3 +4684,26 @@
 	Brush size: drag sideways or scroll ([ and ] also work)	Tamanho do pincel: arraste para os lados ou role ([ e ] também funcionam)
 	Clear the strokes on this frame	Limpar os traços deste quadro
 	Turn the matte into an editable mask	Transformar a máscara de recorte em máscara editável
+	Hide caption tracks in Timeline	Ocultar faixas de legenda na Linha do tempo
+	Show caption tracks in Timeline	Mostrar faixas de legenda na Linha do tempo
+	Copy Effect	Copiar efeito
+	Copy All Effects	Copiar todos os efeitos
+	Copy Effects	Copiar efeitos
+	Paste Effects	Colar efeitos
+	Render in Place	Renderizar no local
+	Restore Nested Sequence	Restaurar sequência aninhada
+	Rendering nested sequence…	Renderizando sequência aninhada…
+	Select an unlocked nested sequence.	Selecione uma sequência aninhada desbloqueada.
+	Some media is offline. The nested sequence was kept.	Parte da mídia está offline. A sequência aninhada foi mantida.
+	Review files…	Revisar arquivos…
+	Render cancelled	Renderização cancelada
+	Cancelling render…	Cancelando renderização…
+	Cancel render	Cancelar renderização
+	No directory available for rendered media	Nenhuma pasta disponível para a mídia renderizada
+	Estimated render size: {mb} MB. Choose a scratch disk with more space.	Tamanho estimado da renderização: {mb} MB. Escolha um disco de trabalho com mais espaço.
+	Quick Editing	Edição rápida
+	Motion and Curves	Movimento e curvas
+	Organization	Organização
+	Effects Palette	Paleta de efeitos
+	Move the playhead inside the clip to add a keyframe.	Mova o cursor para dentro do clipe para adicionar um quadro-chave.
+	Move the playhead inside the clip to change an animated value.	Mova o cursor para dentro do clipe para alterar um valor animado.

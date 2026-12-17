@@ -90,6 +90,24 @@ fn menus_and_shortcuts_follow_premiere() {
 }
 
 #[test]
+fn effects_clipboard_pastes_to_multiple_clips_in_one_undo() {
+    let mut s = demo();
+    let clips = v1(&s);
+    let a = clips[0].id.0;
+    let targets = [clips[1].id.0, clips[2].id.0];
+    s.execute("effects.apply", json!({"clips":[a],"effect":"gaussian_blur"})).unwrap();
+    s.execute("effects.copy", json!({"clip":a,"all":true})).unwrap();
+    select(&mut s, &targets);
+    let counts = targets.map(|id| clip(&s, id).effects.iter().filter(|e| e.effect == "gaussian_blur").count());
+    s.execute("effects.paste", json!({})).unwrap();
+    for (id, count) in targets.into_iter().zip(counts) {
+        assert_eq!(clip(&s, id).effects.iter().filter(|e| e.effect == "gaussian_blur").count(), count + 1);
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(targets.map(|id| clip(&s, id).effects.iter().filter(|e| e.effect == "gaussian_blur").count()), counts);
+}
+
+#[test]
 fn label_commands_and_select_label_group() {
     let mut s = demo();
     assert!(s.execute("edit.label.rose", json!({})).is_err(), "disabled with nothing selected");
@@ -937,6 +955,39 @@ fn replace_from_source_match_frame_on_a_reversed_clip() {
     let got = clip(&s, c.id.0);
     assert_eq!(got.source_time_at(rate.tick_of(20)), rate.tick_of(50));
     assert_ne!(got.source_time_at(rate.tick_of(20)), rate.tick_of(69));
+}
+
+// Mod: keys keep their place in the sequence when a replace moves the clip's In point
+/// Replacing a clip whose In point is not the start of its media restarts it at the new item's In;
+/// its keyframes (kept in media time) move with the In point, so each key stays on the same
+/// sequence frame instead of sliding past the clip's end.
+#[test]
+fn replace_from_bin_keeps_keyframes_on_their_sequence_frames() {
+    let mut s = demo();
+    let rate = s.sequence_rate();
+    s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+    let c = v1(&s)[3].clone();
+    s.execute("timeline.trim", json!({"clip": c.id.0, "edge": "in", "mode": "regular", "deltaFrames": 30})).unwrap();
+    let trimmed = clip(&s, c.id.0);
+    assert!(trimmed.source_in > Tick::ZERO);
+    let at = trimmed.start + rate.tick_of(5);
+    s.execute("playhead.set", json!({"time": at.0})).unwrap();
+    s.execute("effects.addKeyframe", json!({"clip": c.id.0, "effect": "motion", "param": "scale"})).unwrap();
+    let key_frame = |s: &Session| {
+        let it = clip(s, c.id.0);
+        let keys = &it.effect("motion").unwrap().params["scale"].keyframes;
+        assert_eq!(keys.len(), 1);
+        it.start + Tick(keys[0].time.0 - it.source_in.0)
+    };
+    assert_eq!(key_frame(&s), at);
+    select(&mut s, &[c.id.0]);
+    let dunes = item_named(&s, "Desert_Dunes.mp4");
+    s.execute("project.select", json!({"items": [dunes.0]})).unwrap();
+    s.execute("clip.replaceFromBin", json!({})).unwrap();
+    assert_eq!(clip(&s, c.id.0).source_in, Tick::ZERO, "From Bin restarts at the item's In");
+    assert_eq!(key_frame(&s), at, "the key stays on its sequence frame");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!((clip(&s, c.id.0).source_in, key_frame(&s)), (trimmed.source_in, at), "undo puts the In and the key back");
 }
 
 /// Replace With Clip ▸ From Bin restarts the clip at the new item's In point (as Premiere does);

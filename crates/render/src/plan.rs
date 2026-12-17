@@ -39,6 +39,8 @@ pub struct PlanLayer {
     /// Maps frame pixels (0..w, 0..h) to output pixels — or, with [`fx`](Self::fx), working-image
     /// pixels (0..fx.size).
     pub matrix: Affine,
+    /// Preview placements across the shutter. Empty for a stationary layer.
+    pub motion_samples: Vec<Affine>,
     pub opacity: f32,
     /// How the layer combines with what is under it ([`crate::blend::composite`]).
     pub blend: Blend,
@@ -68,7 +70,7 @@ pub struct LayerFx {
 impl PlanLayer {
     /// A layer drawing `frame` directly.
     pub fn new(frame: Arc<VideoFrame>, matrix: Affine, opacity: f32, blend: Blend) -> Self {
-        Self { frame, matrix, opacity, blend, fx: None, input: None }
+        Self { frame, matrix, motion_samples: Vec::new(), opacity, blend, fx: None, input: None }
     }
 
     /// Size of the picture the matrix places: the working image with effects, else the frame.
@@ -312,8 +314,11 @@ pub fn gpu_transition(id: &str) -> bool {
 /// without effects or with effects off). None: the clip is rendered on the CPU.
 fn gpu_chain<'a>(project: &Project, item: &'a TrackItem, opts: RenderOptions) -> Option<Vec<&'a filmcraft_project::EffectInstance>> {
     let is_media = project.item(item.item).is_some_and(|p| matches!(p.kind, ItemKind::Media(_) | ItemKind::Subclip { .. }));
-    // Motion's motion blur is drawn on the CPU (`item_layer_ex`); the GPU places one picture
-    if !is_media || item.effect("motion").is_some_and(|m| m.enabled && m.param("motion_blur").is_some_and(|p| p.value.as_bool() == Some(true))) {
+    // Export retains the full-quality CPU shutter integration.
+    if !is_media
+        || !filmcraft_media::cancel::preview()
+            && item.effect("motion").is_some_and(|m| m.enabled && m.param("motion_blur").is_some_and(|p| p.value.as_bool() == Some(true)))
+    {
         return None;
     }
     if !opts.effects {
@@ -657,6 +662,14 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         let Some(src) = sources.source(item.item) else { return false };
         let Some(size) = crate::source_size(project, item.item) else { return false };
         let motion = motion_matrix(seq, item, size, crate::source_par(project, item.item), mt);
+        let shutter = |suffix: Affine, width: u32, height: u32| {
+            let Some(angle) = item.motion_blur_angle(mt) else { return Vec::new() };
+            let frame = seq.settings.frame_rate.frame_duration();
+            preview_shutter(frame, angle, width, height, |dt| {
+                let matrix = motion_matrix(seq, item, size, crate::source_par(project, item.item), item.effect_time_at(t + dt));
+                Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&matrix).then_apply(&suffix)
+            })
+        };
         let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());
         let want = (lin * opts.scale as f64).clamp(1.0 / 64.0, 1.0) as f32;
         let time = crate::video_source_time(item, t, src.info().frame_rate());
@@ -722,7 +735,8 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                     .then_apply(&motion)
                     .then_apply(&Affine::scale(1.0 / px_scale as f64, 1.0 / px_scale as f64));
                 let fx = LayerFx { size: (lw as u32, lh as u32), decimation: n as u32, turns, ops };
-                out.push(PlanLayer { frame, matrix: m, opacity: op * extra_opacity, blend: bl, fx: Some(Arc::new(fx)), input });
+                let motion_samples = shutter(Affine::scale(1.0 / px_scale as f64, 1.0 / px_scale as f64), fx.size.0, fx.size.1);
+                out.push(PlanLayer { frame, matrix: m, motion_samples, opacity: op * extra_opacity, blend: bl, fx: Some(Arc::new(fx)), input });
                 return true;
             }
         } else if plain {
@@ -740,7 +754,9 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                 .then_apply(&motion)
                 .then_apply(&Affine::scale(1.0 / px_scale, 1.0 / px_scale))
                 .then_apply(&quarter_turns(turns, frame.width as f64, frame.height as f64));
-            out.push(PlanLayer { input, ..PlanLayer::new(frame, m, op * extra_opacity, bl) });
+            let suffix = Affine::scale(1.0 / px_scale, 1.0 / px_scale).then_apply(&quarter_turns(turns, frame.width as f64, frame.height as f64));
+            let motion_samples = shutter(suffix, frame.width, frame.height);
+            out.push(PlanLayer { input, motion_samples, ..PlanLayer::new(frame, m, op * extra_opacity, bl) });
             return true;
         }
     }
@@ -875,6 +891,20 @@ fn turned(img: crate::Image, q: u8) -> crate::Image {
     crate::Image { w: ow, h: oh, px }
 }
 
+// Sample the actual keyframe curve. The midpoint also catches changes in direction.
+fn preview_shutter(frame: Tick, angle: f64, width: u32, height: u32, place: impl Fn(Tick) -> Affine) -> Vec<Affine> {
+    let span = frame.0 as f64 * angle / 360.0;
+    let at = |u: f64| place(Tick(((u - 0.5) * span).round() as i64));
+    let (first, mid, last) = (at(0.0), at(0.5), at(1.0));
+    let distance = |a, b| crate::corner_travel(a, b, width as f64, height as f64);
+    let travel = distance(&first, &mid) + distance(&mid, &last);
+    if travel < 0.25 {
+        return Vec::new();
+    }
+    let count = crate::shutter_sample_count(travel, crate::MOTION_BLUR_PREVIEW_SAMPLES);
+    (0..count).map(|i| at(i as f64 / (count - 1) as f64)).collect()
+}
+
 fn execute_layers(canvas: &mut crate::Image, layers: &[PlanLayer]) {
     let (width, height) = (canvas.w, canvas.h);
     for l in layers {
@@ -882,7 +912,17 @@ fn execute_layers(canvas: &mut crate::Image, layers: &[PlanLayer]) {
             Some(fx) => effect_image_with(&l.frame, fx, l.input.as_deref()),
             None => linear_image(&l.frame, 1, l.input.as_deref()),
         };
-        let placed = if l.matrix == Affine::scale(width as f64, height as f64) && src.w == 1 && src.h == 1 {
+        let placed = if !l.motion_samples.is_empty() {
+            let mut acc = crate::Image::new(width, height);
+            let weight = 1.0 / l.motion_samples.len() as f32;
+            for matrix in &l.motion_samples {
+                let sample = src.transformed(width, height, matrix);
+                for (out, pixel) in acc.px.iter_mut().zip(sample.px) {
+                    *out += pixel * weight;
+                }
+            }
+            acc
+        } else if l.matrix == Affine::scale(width as f64, height as f64) && src.w == 1 && src.h == 1 {
             crate::Image::filled(width, height, src.get(0, 0))
         } else {
             src.transformed(width, height, &l.matrix)

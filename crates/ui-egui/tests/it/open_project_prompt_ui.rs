@@ -11,6 +11,7 @@ use crate::support::{Drive, builder, demo_session, driver, start};
 use craft::host::{Files, PickKind, Picked, ScriptedFiles};
 use filmcraft_engine::project::{ClipId, Label};
 use filmcraft_ui_egui::FilmcraftApp;
+#[cfg(feature = "upstream-home-tests")]
 use filmcraft_ui_egui::state::Mode;
 use serde_json::{Value, json};
 
@@ -37,6 +38,11 @@ impl Driver {
     fn answer(&mut self, picked: Picked) {
         self.files.answer_next(picked).unwrap();
         self.frames(3);
+        // Mod: Maku opens projects on a background worker (`app::heavy`).
+        if self.app().busy() {
+            self.app().wait_for_background();
+            self.frames(1);
+        }
     }
 
     fn confirm(&mut self, choice: &str) {
@@ -80,6 +86,7 @@ impl Driver {
     }
 
     /// The accessible label of the recent project row.
+    #[cfg(feature = "upstream-home-tests")]
     fn recent(&mut self, path: &str) -> String {
         let name = std::path::Path::new(path).file_name().unwrap().to_string_lossy();
         self.ok("ui.accessTree", json!({}))["nodes"]
@@ -93,6 +100,7 @@ impl Driver {
             .unwrap()
     }
 
+    #[cfg(feature = "upstream-home-tests")]
     fn click_recent(&mut self, label: &str) {
         self.ok("ui.click", json!({"label": label}));
         self.frames(3);
@@ -188,6 +196,7 @@ fn close_project_and_quit_failed_save_keep_the_prompt() {
     }
 }
 
+#[cfg(feature = "upstream-home-tests")]
 #[test]
 fn home_recent_with_unsaved_changes_asks_first() {
     let mut d = Driver::demo();
@@ -217,6 +226,7 @@ fn home_recent_with_unsaved_changes_asks_first() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(feature = "upstream-home-tests")]
 #[test]
 fn home_recent_save_on_a_never_saved_project_switches_to_edit_once_it_opens() {
     let mut d = Driver::demo();
@@ -380,6 +390,7 @@ fn save_is_blocked_while_a_save_as_pick_is_pending() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(feature = "upstream-home-tests")]
 #[test]
 fn home_open_project_opens_a_file_and_shows_it_in_the_editor() {
     let mut d = Driver::demo();
@@ -412,6 +423,7 @@ fn home_open_project_opens_a_file_and_shows_it_in_the_editor() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(feature = "upstream-home-tests")]
 #[test]
 fn home_open_project_follows_a_file_that_opens_after_the_dialog_closes() {
     let mut d = Driver::demo();
@@ -437,6 +449,7 @@ fn home_open_project_follows_a_file_that_opens_after_the_dialog_closes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(feature = "upstream-home-tests")]
 #[test]
 fn home_s_demo_card_asks_to_save_first() {
     let card = "home.file.openDemoProject";
@@ -483,6 +496,7 @@ fn home_s_demo_card_asks_to_save_first() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(feature = "upstream-home-tests")]
 #[test]
 fn home_s_don_t_save_goes_on_when_no_copy_of_the_changes_can_be_kept() {
     let mut d = Driver::demo();

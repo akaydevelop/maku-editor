@@ -934,7 +934,12 @@ impl MediaPool {
                     MediaRef::File { path } if m.offline => {
                         let slate: SharedSource = Arc::new(SlateSource::new(m.info.clone(), &file_name(path), OfflineReason::MadeOffline));
                         let made_offline = OfflineStatus { reason: OfflineReason::MadeOffline, path: path.clone(), error: "made offline".to_string() };
-                        self.commit_slate(item, seen, CachedSource { key: key.clone(), source: slate.clone(), reopened_for: None }, OfflineChange::Set(made_offline));
+                        self.commit_slate(
+                            item,
+                            seen,
+                            CachedSource { key: key.clone(), source: slate.clone(), reopened_for: None },
+                            OfflineChange::Set(made_offline),
+                        );
                         return Some(slate);
                     }
                     // Develop the refreshed or relinked file on first use. A numbered sequence still

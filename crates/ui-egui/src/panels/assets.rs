@@ -33,7 +33,7 @@ const MAX_FILES: usize = 5000;
 /// How deep a scan goes below the chosen folder.
 const MAX_DEPTH: usize = 8;
 const SIDEBAR_W: f32 = 190.0;
-const PROBE_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+const PROBE_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Folder names a scan and the sidebar skip: system, cache and tool folders, never media.
 const SKIP: [&str; 12] = [
@@ -165,11 +165,12 @@ fn subdirs(ctx: &egui::Context, sh: &SharedRef, dir: &str) -> Vec<String> {
         v.sort_by_key(|n| n.to_lowercase());
         let mut g = lock(&sh2);
         g.dirs_loading.remove(&dir_s);
-        if g.dirs.len() >= MAX_CACHED_DIRS && !g.dirs.contains_key(&dir_s) {
-            if let Some(oldest) = g.dir_order.first().cloned() {
-                g.dir_order.remove(0);
-                g.dirs.remove(&oldest);
-            }
+        if g.dirs.len() >= MAX_CACHED_DIRS
+            && !g.dirs.contains_key(&dir_s)
+            && let Some(oldest) = g.dir_order.first().cloned()
+        {
+            g.dir_order.remove(0);
+            g.dirs.remove(&oldest);
         }
         g.dir_order.retain(|k| k != &dir_s);
         g.dir_order.push(dir_s.clone());
@@ -392,16 +393,25 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let sh = shared(ui.ctx());
     crate::panels::media_browser::finish_drag(app, ui);
     let inner = rect.shrink(6.0);
-    let narrow = inner.width() < 460.0;
-    let (side, main) = if narrow { (Rect::NOTHING, inner) } else { inner.split_left_right_at_x(inner.left() + SIDEBAR_W) };
-    if !narrow {
+    let inner = Rect::from_min_size(inner.min, inner.size().max(vec2(0.0, 0.0)));
+    let folders_id = egui::Id::unique("assets-show-folders");
+    let user_folders = ui.ctx().data(|d| d.get_temp::<Option<bool>>(folders_id)).flatten();
+    let mut show_folders = user_folders.unwrap_or(rect.width() >= 420.0);
+    let sidebar_w = (inner.width() * 0.34).clamp(96.0, SIDEBAR_W).min((inner.width() - 88.0).max(0.0));
+    let draw_sidebar = show_folders && inner.width() >= 180.0 && sidebar_w >= 80.0;
+    let (side, main) = if draw_sidebar { inner.split_left_right_at_x(inner.left() + sidebar_w) } else { (Rect::NOTHING, inner) };
+    if draw_sidebar {
         let mut s = ui.new_child(egui::UiBuilder::new().max_rect(side).id_salt("assets-side"));
         sidebar(app, &mut s, &sh, &mut store);
         ui.painter().vline(side.right() + 3.0, side.y_range(), Stroke::new(1.0, app.tokens.separator));
     }
-    let main = main.with_min_x(main.left() + if narrow { 0.0 } else { 8.0 });
+    let main_min_x = (main.left() + if draw_sidebar { 8.0 } else { 0.0 }).min(main.right());
+    let main = Rect::from_min_max(pos2(main_min_x, main.top()), main.max);
     let mut m = ui.new_child(egui::UiBuilder::new().max_rect(main).id_salt("assets-main"));
-    browser(app, &mut m, &sh, &mut store, narrow);
+    let toggled = browser(app, &mut m, &sh, &mut store, &mut show_folders);
+    if toggled {
+        ui.ctx().data_mut(|d| d.insert_temp(folders_id, Some(show_folders)));
+    }
     crate::panel_store::save(ui.ctx(), app.session.prefs_path.as_deref(), "assets_library.json", store_id(), store);
 }
 
@@ -513,12 +523,19 @@ fn folder_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, sh: &SharedRef, store: 
     resp
 }
 
-fn browser(app: &mut FilmcraftApp, ui: &mut egui::Ui, sh: &SharedRef, store: &mut Store, narrow: bool) {
+fn browser(app: &mut FilmcraftApp, ui: &mut egui::Ui, sh: &SharedRef, store: &mut Store, show_folders: &mut bool) -> bool {
     let t = app.tokens;
     let ctx = ui.ctx().clone();
+    let mut toggled = false;
     // toolbar
-    ui.horizontal(|ui| {
-        if narrow {
+    ui.horizontal_wrapped(|ui| {
+        let toggle = icons::button(ui, Icon::Folder, 22.0, *show_folders, &t, tl!("Show/hide folders"));
+        app.auto.add("assets.toggleFolders", toggle.rect, tl!("Show/hide folders"));
+        if toggle.clicked() {
+            *show_folders = !*show_folders;
+            toggled = true;
+        }
+        if !*show_folders {
             // no sidebar: pick a library folder here
             let names: Vec<String> = store.roots.clone();
             let shown = store.current.as_deref().map(mb::base_name).unwrap_or_else(|| tl!("Favorites").to_string());
@@ -534,7 +551,8 @@ fn browser(app: &mut FilmcraftApp, ui: &mut egui::Ui, sh: &SharedRef, store: &mu
                 }
             });
         }
-        let s = ui.add(egui::TextEdit::singleline(&mut store.search).hint_text(tl!("Search files")).desired_width(150.0));
+        let search_w = (ui.available_width() * 0.45).clamp(90.0, 170.0);
+        let s = ui.add(egui::TextEdit::singleline(&mut store.search).hint_text(tl!("Search files")).desired_width(search_w));
         app.auto.add("assets.search", s.rect, tl!("Search files"));
         for (k, label) in [("all", tl!("All")), ("video", tl!("Video")), ("audio", tl!("Audio")), ("image", tl!("Images"))] {
             let r = ui.selectable_label(store.kind == k, label);
@@ -544,7 +562,7 @@ fn browser(app: &mut FilmcraftApp, ui: &mut egui::Ui, sh: &SharedRef, store: &mu
             }
         }
     });
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let sub = ui.checkbox(&mut store.subfolders, tl!("Include sub-folders"));
         app.auto.add("assets.subfolders", sub.rect, tl!("Include sub-folders"));
         let re = ui.button(tl!("Refresh")).on_hover_text(tl!("Scan the folders again"));
@@ -559,6 +577,7 @@ fn browser(app: &mut FilmcraftApp, ui: &mut egui::Ui, sh: &SharedRef, store: &mu
             g.fav_entries.clear();
             g.fav_loading.clear();
         }
+        ui.spacing_mut().slider_width = (ui.available_width() * 0.35).clamp(64.0, 110.0);
         let sz = ui.add(egui::Slider::new(&mut store.size, 96.0..=280.0).show_value(false)).on_hover_text(tl!("Preview size"));
         app.auto.add("assets.size", sz.rect, tl!("Preview size"));
     });
@@ -581,67 +600,81 @@ fn browser(app: &mut FilmcraftApp, ui: &mut egui::Ui, sh: &SharedRef, store: &mu
     entries.retain(|e| (store.kind == "all" || e.kind == store.kind) && (q.is_empty() || e.name.to_lowercase().contains(&q)));
     // footer
     let footer_h = 30.0;
-    let grid = Rect::from_min_max(ui.cursor().min, pos2(ui.max_rect().right(), ui.max_rect().bottom() - footer_h));
-    let mut g = ui.new_child(egui::UiBuilder::new().max_rect(grid).id_salt("assets-grid"));
-    g.set_clip_rect(grid.intersect(ui.clip_rect()));
-    if entries.is_empty() {
-        let msg = if running {
-            tl!("Looking for media…").to_string()
-        } else if let Some(e) = error {
-            e
-        } else if store.favorites_only {
-            tl!("Star files to keep them here.").to_string()
+    let grid_min = ui.cursor().min;
+    let grid_right = ui.max_rect().right().max(grid_min.x);
+    let grid_bottom = (ui.max_rect().bottom() - footer_h).max(grid_min.y);
+    let grid = Rect::from_min_max(grid_min, pos2(grid_right, grid_bottom));
+    if grid.width() >= 1.0 && grid.height() >= 1.0 {
+        let mut g = ui.new_child(egui::UiBuilder::new().max_rect(grid).id_salt("assets-grid"));
+        g.set_clip_rect(grid.intersect(ui.clip_rect()));
+        if entries.is_empty() {
+            let msg = if running {
+                tl!("Looking for media…").to_string()
+            } else if let Some(e) = error {
+                e
+            } else if store.favorites_only {
+                tl!("Star files to keep them here.").to_string()
+            } else {
+                tl!("No video, audio or image files here.").to_string()
+            };
+            g.painter().text(grid.center(), Align2::CENTER_CENTER, msg, Tokens::ui(13.0), t.text_dim);
         } else {
-            tl!("No video, audio or image files here.").to_string()
-        };
-        g.painter().text(grid.center(), Align2::CENTER_CENTER, msg, Tokens::ui(13.0), t.text_dim);
-    } else {
-        cards(app, &mut g, store, &entries);
-    }
-    let foot = Rect::from_min_max(pos2(grid.left(), grid.bottom() + 4.0), ui.max_rect().right_bottom());
-    let mut f = ui.new_child(egui::UiBuilder::new().max_rect(foot).layout(egui::Layout::left_to_right(egui::Align::Center)).id_salt("assets-foot"));
-    let mut count = tlf!("{n} file(s)", n = entries.len());
-    if running {
-        count.push_str(&format!(" · {}", tl!("scanning…")));
-    }
-    if truncated {
-        count.push_str(&format!(" · {}", tlf!("first {n} shown", n = MAX_FILES)));
-    }
-    f.label(egui::RichText::new(count).color(t.text_faint).size(11.0));
-    store.selection.retain(|p| entries.iter().any(|e| e.path == *p));
-    let n = store.selection.len();
-    f.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let ins = ui.add_enabled(n > 0, egui::Button::new(tlf!("Insert ({n})", n = n)));
-        app.auto.add("assets.insertSelected", ins.rect, tl!("Insert"));
-        let imp = ui.add_enabled(n > 0, egui::Button::new(tlf!("Import ({n})", n = n)));
-        app.auto.add("assets.importSelected", imp.rect, tl!("Import"));
-        if ins.clicked() {
-            let paths = store.selection.clone();
-            insert(app, &ctx, &paths);
+            cards(app, &mut g, store, &entries);
         }
-        if imp.clicked() {
-            let paths = store.selection.clone();
-            if let Some(r) = run(app, &ctx, "mediaBrowser.import", json!({"paths": paths})) {
-                app.ui.status = tlf!("Imported {n} file(s)", n = r["items"].as_array().map_or(0, Vec::len));
+    }
+    let foot_top = (grid.bottom() + 4.0).min(ui.max_rect().bottom());
+    let foot = Rect::from_min_max(pos2(grid.left(), foot_top), pos2(grid_right, ui.max_rect().bottom().max(foot_top)));
+    if foot.width() >= 1.0 && foot.height() >= 1.0 {
+        let mut f = ui.new_child(egui::UiBuilder::new().max_rect(foot).layout(egui::Layout::left_to_right(egui::Align::Center)).id_salt("assets-foot"));
+        let mut count = tlf!("{n} file(s)", n = entries.len());
+        if running {
+            count.push_str(&format!(" · {}", tl!("scanning…")));
+        }
+        if truncated {
+            count.push_str(&format!(" · {}", tlf!("first {n} shown", n = MAX_FILES)));
+        }
+        f.add(egui::Label::new(egui::RichText::new(count).color(t.text_faint).size(11.0)).truncate());
+        store.selection.retain(|p| entries.iter().any(|e| e.path == *p));
+        let n = store.selection.len();
+        f.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let ins = ui.add_enabled(n > 0, egui::Button::new(tlf!("Insert ({n})", n = n)));
+            app.auto.add("assets.insertSelected", ins.rect, tl!("Insert"));
+            let imp = ui.add_enabled(n > 0, egui::Button::new(tlf!("Import ({n})", n = n)));
+            app.auto.add("assets.importSelected", imp.rect, tl!("Import"));
+            if ins.clicked() {
+                let paths = store.selection.clone();
+                insert(app, &ctx, &paths);
             }
-        }
-    });
+            if imp.clicked() {
+                let paths = store.selection.clone();
+                if let Some(r) = run(app, &ctx, "mediaBrowser.import", json!({"paths": paths})) {
+                    app.ui.status = tlf!("Imported {n} file(s)", n = r["items"].as_array().map_or(0, Vec::len));
+                }
+            }
+        });
+    }
+    toggled
 }
 
 /// The grid of preview cards (only the rows in view are drawn).
 fn cards(app: &mut FilmcraftApp, ui: &mut egui::Ui, store: &mut Store, entries: &[Entry]) {
     let ctx = ui.ctx().clone();
-    let size = store.size;
-    let th_h = size * 9.0 / 16.0;
-    let cell = vec2(size + 12.0, th_h + 44.0);
-    let per_row = ((ui.available_width() - 4.0) / cell.x).floor().max(1.0) as usize;
+    let avail = (ui.available_width() - 8.0).max(80.0);
+    let gap = 8.0_f32;
+    let tile_size = store.size.clamp(64.0, 280.0);
+    let per_row = ((avail + gap) / (tile_size + gap)).floor().max(1.0) as usize;
+    let card_w = ((avail - gap * (per_row as f32 - 1.0)) / per_row as f32).max(72.0);
+    let thumb_w = (card_w - 4.0).max(40.0);
+    let th_h = thumb_w * 9.0 / 16.0;
+    let card_h = th_h + 38.0;
+    let row_h = card_h + gap;
     let rows = entries.len().div_ceil(per_row);
     let mut action: Option<(&'static str, Vec<String>)> = None;
-    egui::ScrollArea::vertical().id_salt("assets-scroll").auto_shrink([false, false]).show_rows(ui, cell.y, rows, |ui, range| {
+    egui::ScrollArea::vertical().id_salt("assets-scroll").auto_shrink([false, false]).show_rows(ui, row_h, rows, |ui, range| {
         for row_i in range {
-            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), cell.y), Sense::hover());
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
             for (k, e) in entries.iter().skip(row_i * per_row).take(per_row).enumerate() {
-                let card = Rect::from_min_size(pos2(row.left() + k as f32 * cell.x, row.top()), vec2(size + 4.0, cell.y - 6.0));
+                let card = Rect::from_min_size(pos2(row.left() + k as f32 * (card_w + gap), row.top()), vec2(card_w, card_h));
                 if let Some(a) = card_ui(app, ui, store, entries, e, card) {
                     action = Some(a);
                 }
@@ -677,16 +710,16 @@ fn cards(app: &mut FilmcraftApp, ui: &mut egui::Ui, store: &mut Store, entries: 
 fn card_ui(app: &mut FilmcraftApp, ui: &mut egui::Ui, store: &mut Store, entries: &[Entry], e: &Entry, card: Rect) -> Option<(&'static str, Vec<String>)> {
     let t = app.tokens;
     let ctx = ui.ctx().clone();
-    let size = store.size;
-    let th_h = size * 9.0 / 16.0;
+    let thumb_w = (card.width() - 4.0).max(40.0);
+    let th_h = thumb_w * 9.0 / 16.0;
     let mut action: Option<(&'static str, Vec<String>)> = None;
-    let tr = Rect::from_min_size(card.min + vec2(2.0, 2.0), vec2(size, th_h));
+    let tr = Rect::from_min_size(card.min + vec2(2.0, 2.0), vec2(thumb_w, th_h));
     let resp = ui.interact(card, egui::Id::unique(("asset-card", &e.path)), Sense::click_and_drag());
     let sel = store.selection.contains(&e.path);
     let fav = store.favorites.contains(&e.path);
     ui.painter().rect_filled(
         card,
-        6.0,
+        t.radius,
         if sel {
             t.row_selected
         } else if resp.hovered() {
@@ -695,12 +728,12 @@ fn card_ui(app: &mut FilmcraftApp, ui: &mut egui::Ui, store: &mut Store, entries
             t.control_well
         },
     );
-    ui.painter().rect_filled(tr, 4.0, Color32::from_gray(12));
+    ui.painter().rect_filled(tr, t.radius * 0.5, Color32::from_gray(12));
     if sel {
-        ui.painter().rect_stroke(card, 6.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
+        ui.painter().rect_stroke(card, t.radius, Stroke::new(2.0, t.accent), StrokeKind::Inside);
     }
     if resp.has_focus() {
-        ui.painter().rect_stroke(card.expand(1.0), 6.0, Stroke::new(2.0, t.focus), StrokeKind::Outside);
+        ui.painter().rect_stroke(card.expand(1.0), t.radius, Stroke::new(2.0, t.focus), StrokeKind::Outside);
     }
     // the preview (hover scrubs)
     let mut drawn = false;
@@ -708,10 +741,10 @@ fn card_ui(app: &mut FilmcraftApp, ui: &mut egui::Ui, store: &mut Store, entries
         if mb::probe_background(&mut app.session, &e.path).is_none() {
             ctx.request_repaint_after(PROBE_POLL);
         }
-        let frac =
-            if resp.hovered() && e.kind == "video" { ctx.pointer_hover_pos().map_or(0.3, |p| ((p.x - tr.min.x) / tr.width()).clamp(0.0, 1.0)) } else { 0.3 };
+        let hot_thumb = e.kind == "video" && (resp.hovered() || ui.rect_contains_pointer(tr));
+        let frac = if hot_thumb { ctx.pointer_hover_pos().map_or(0.3, |p| ((p.x - tr.min.x) / tr.width()).clamp(0.0, 1.0)) } else { 0.3 };
         drawn = crate::panels::media_browser::draw_preview(app, ui, &ctx, e, tr, frac);
-        if drawn && resp.hovered() && e.kind == "video" {
+        if drawn && hot_thumb {
             let x = tr.min.x + tr.width() * frac;
             ui.painter().line_segment([pos2(x, tr.min.y), pos2(x, tr.max.y)], Stroke::new(1.0, t.accent));
         }

@@ -114,6 +114,23 @@ fn review_unused_saved_palette_warns_for_lossy_exports() {
 }
 
 #[test]
+fn merging_a_rendered_nest_remaps_its_restore_source() {
+    let rate = FrameRate::FPS_25;
+    let mut target = Project::new("target");
+    let unrelated = sequence(&mut target, "Unrelated", rate, false);
+    let mut fragment = Project::new("fragment");
+    let original = sequence(&mut fragment, "Original nest", rate, false);
+    let render = media(&mut fragment, "/m/render.mov", true, false, rate);
+    fragment.item_mut(render).unwrap().set_rendered_nest_source(original);
+    assert_eq!(original, unrelated, "exercise a collision in the old project IDs");
+    let [imported] = merge_into(&mut target, filmcraft_interchange::Imported { project: fragment, sequences: vec![original] }, None)[..] else {
+        panic!("expected one imported sequence");
+    };
+    let rendered = target.items.values().find(|item| item.as_media().is_some()).unwrap();
+    assert_eq!(rendered.rendered_nest_source(), Some(imported));
+}
+
+#[test]
 fn review_palette_import_fills_missing_names_at_capacity_without_orphans() {
     use filmcraft_project::HexColor;
     let unnamed = HexColor([1, 0, 0]);

@@ -242,7 +242,13 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(DialogButtonLook::Filled);
     env.values.set(NumberLook::Inline);
     env.values.set(DropdownArrow::Triangle);
-    env.values.set(CommandHighlight::Hover);
+    // Mod (`B3`): Maku menus use a soft pink active wash (`accent.soft` + `accent.border`) and
+    // concentric 4 px rounded corners inside the 8 px dropdown.
+    env.values.set(CommandHighlight::SoftAccent);
+    env.values.set(craft::ui::list::CommandRowCorners::Rounded);
+    // Mod: low-latency snappy Craft motion profile (`hover: 45 ms`, `open: 80 ms`, `move: 85 ms`,
+    // tooltip `0.30 s`) so animations stay fluid while mouse and keyboard interactions feel instant.
+    env.values.set(craft::ui::runtime::env::MotionSpeed::Snappy);
     env.values.set(DialogTitleAlign::Centre);
     // Production's dialogs were egui windows: the title on a title bar of the hover fill with a rule under it across the
     // window, the body a row under it, and Cancel then OK at the start of the foot, OK in the look of the others.
@@ -311,6 +317,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     // Production's timeline: the focus-ink playhead with a pentagon head on the ticks, the grey work-area bar, a fit
     // with room past the end, a docked zoom bar, a marching-ants marquee, thick light clip outlines, names in a top band.
     env.values.set(craft::timeline::ui::TimelineLook::Video);
+    // Mod: Maku's Timeline marquee uses Maku pink (`accent.solid` + `accent.soft`) instead of white marching ants.
+    env.values.set(craft::timeline::ui::MarqueeStyle::Accent);
     // Production's locked tracks still let a click or the menu pick a clip; only its drags were refused.
     env.values.set(craft::timeline::ui::LockedClips::Pickable);
     // Production's transport: its own media glyphs, larger than a tool strip's on roomier buttons set apart, lit toggles in
@@ -858,7 +866,8 @@ mod tests {
         let themes = builtins();
         let system = craft::ui::runtime::env::system_appearance(&egui::Context::default());
         let env = root_env(&chosen(theme, mode), &system, DEFAULT_HIGHLIGHT);
-        let def = themes.iter().find(|def| &def.id == env.theme_id()).unwrap_or_else(|| panic!("{theme} is a built-in theme"));
+        // Mod: Maku's own dark theme is a library theme, not a built-in one (see `root_env`).
+        let def = themes.iter().chain(MAKU_THEME.as_deref()).find(|def| &def.id == env.theme_id()).unwrap_or_else(|| panic!("{theme} is a known theme"));
         let appearance = Appearance { mode, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::default(), reduced_motion: false };
         resolve(def, appearance, Some(&app)).tokens
     }
