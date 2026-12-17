@@ -224,7 +224,7 @@ pub(crate) fn desktop_file_content(app_id: &str, name: &str, quoted_exe: &str) -
 
 /// Everything that can keep the dev icon out of the taskbar; logged, never fatal.
 #[derive(Debug)]
-enum DevIconError {
+pub(crate) enum DevIconError {
     Io(std::io::Error),
     NoHome,
     BadExecPath,
